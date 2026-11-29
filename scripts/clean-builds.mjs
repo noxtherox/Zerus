@@ -49,7 +49,10 @@ function remove(dir, reason) {
   if (inUse(dir)) { console.log(`skip (build running)  ${dir}`); return; }
   const bytes = sizeOf(dir);
   console.log(`${dryRun ? 'would remove' : 'remove'}  ${(bytes / 1e9).toFixed(2)} GB  ${dir}  (${reason})`);
-  if (!dryRun) rmSync(dir, { recursive: true, force: true });
+  if (!dryRun) {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+    catch { execFileSync('rm', ['-rf', dir]); } // large Xcode trees can race Node's rmSync
+  }
   freed += bytes;
 }
 function cleanCheckout(root, reason) {
