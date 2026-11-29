@@ -176,6 +176,7 @@ private struct MacAppearanceSettingsPane: View {
     @AppStorage("zerus.mac.appearance") private var appearance = "light"
     @AppStorage("zerus.mac.interfaceZoom") private var interfaceZoom = 100
     @AppStorage(MacInterfaceText.key) private var interfaceTextSize = 100
+    @AppStorage(MacSidebarItem.key) private var hiddenSidebarItems = ""
     @Environment(\.macTheme) private var theme
     @State private var colours = false
     var body: some View {
@@ -190,6 +191,13 @@ private struct MacAppearanceSettingsPane: View {
                     ForEach(MacInterfaceText.options, id: \.self) { Text("\($0)%").tag($0) }
                 } label: { Text("Interface text"); MacSettingsHelp("Resize text in navigation, lists, panes and settings without changing button or control sizes. Note content uses its own size.") }
             }
+            Section {
+                ForEach(MacSidebarItem.allCases) { item in
+                    Toggle(isOn: Binding(get: { !MacSidebarItem.hidden(hiddenSidebarItems).contains(item) }, set: { hiddenSidebarItems = MacSidebarItem.toggled(item, visible: $0, in: hiddenSidebarItems) })) {
+                        Label(item.rawValue, systemImage: item.icon)
+                    }.disabled(!item.hideable)
+                }
+            } header: { Text("Sidebar") } footer: { MacSettingsHelp("Choose which shortcuts appear at the top of the sidebar. All Notes is always shown. Hidden items stay available through shortcuts such as ⌘F, links and tabs.") }
             Section("Colours") {
                 LabeledContent {
                     HStack(spacing: 10) {
@@ -213,8 +221,57 @@ private struct MacEditorSettingsPane: View {
     @AppStorage("zerus.mac.noteTextSize") private var noteTextSize = 100
     @AppStorage("zerus.mac.noteWidth") private var noteWidth = 100
     @AppStorage("zerus.mac.noteAlignment") private var noteAlignment = "center"
+    @AppStorage(MacTypography.keys.family) private var family = MacTypography.Family.system.rawValue
+    @AppStorage(MacTypography.keys.lineHeight) private var lineHeight = 1.5
+    @AppStorage(MacTypography.keys.paragraphSpacing) private var paragraphSpacing = 0.5
+    @AppStorage(MacTypography.keys.justified) private var justified = false
+    @AppStorage(MacTypography.keys.hyphenation) private var hyphenation = false
+    @AppStorage(MacTypography.keys.firstLineIndent) private var firstLineIndent = 0.0
+    @AppStorage(MacTypography.keys.headingSpacing) private var headingSpacing = 0.0
+    @AppStorage(MacTypography.keys.tightLists) private var tightLists = false
+    @AppStorage("zerus.mac.advancedTypography") private var advancedTypography = false
+    private var preset: Binding<String> {
+        Binding(get: { MacTypography.Preset.allCases.first { $0.lineHeight == MacTypography.nearest(lineHeight, in: MacTypography.lineHeights) && $0.paragraphSpacing == MacTypography.nearest(paragraphSpacing, in: MacTypography.paragraphSpacings) }?.rawValue ?? "custom" },
+                set: { if let preset = MacTypography.Preset(rawValue: $0) { lineHeight = preset.lineHeight; paragraphSpacing = preset.paragraphSpacing } })
+    }
+    private func ems(_ value: Double) -> String { value == 0 ? "None" : value.formatted(.number.precision(.fractionLength(0...2))) + " em" }
     var body: some View {
         Form {
+            Section("Typography") {
+                Picker(selection: preset) {
+                    ForEach(MacTypography.Preset.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
+                    if preset.wrappedValue == "custom" { Text("Custom").tag("custom") }
+                } label: { Text("Spacing"); MacSettingsHelp("Presets set line height and paragraph spacing together. Adjust either one for a custom mix.") }
+                .pickerStyle(.segmented).fixedSize()
+                Picker("Font", selection: Binding(get: { MacTypography.Family(rawValue: family)?.rawValue ?? "system" }, set: { family = $0 })) {
+                    Text("System").tag("system"); Text("Serif").tag("serif"); Text("Rounded").tag("rounded")
+                }.pickerStyle(.segmented).fixedSize()
+                Picker("Line height", selection: Binding(get: { MacTypography.nearest(lineHeight, in: MacTypography.lineHeights) }, set: { lineHeight = $0 })) {
+                    ForEach(MacTypography.lineHeights, id: \.self) { Text($0.formatted(.number.precision(.fractionLength(1))) + "×").tag($0) }
+                }
+                Picker(selection: Binding(get: { MacTypography.nearest(paragraphSpacing, in: MacTypography.paragraphSpacings) }, set: { paragraphSpacing = $0 })) {
+                    ForEach(MacTypography.paragraphSpacings, id: \.self) { Text(ems($0)).tag($0) }
+                } label: { Text("Paragraph spacing"); MacSettingsHelp("Space after each paragraph, relative to the text size.") }
+                DisclosureGroup("Advanced typography", isExpanded: $advancedTypography) {
+                    Picker("Text alignment", selection: $justified) {
+                        Label("Left", systemImage: "text.alignleft").tag(false)
+                        Label("Justified", systemImage: "text.justify").tag(true)
+                    }.pickerStyle(.segmented).fixedSize()
+                    Toggle(isOn: $hyphenation) { Text("Hyphenation"); MacSettingsHelp("Break long words at line ends. Most useful with justified text or a narrow column.") }
+                        .toggleStyle(.switch)
+                    Picker(selection: Binding(get: { MacTypography.nearest(firstLineIndent, in: MacTypography.firstLineIndents) }, set: { firstLineIndent = $0 })) {
+                        ForEach(MacTypography.firstLineIndents, id: \.self) { Text(ems($0)).tag($0) }
+                    } label: { Text("First-line indent"); MacSettingsHelp("Indent the first line of body paragraphs, book style. Lists, quotes and headings keep their own indents.") }
+                    Picker(selection: Binding(get: { MacTypography.nearest(headingSpacing, in: MacTypography.headingSpacings) }, set: { headingSpacing = $0 })) {
+                        ForEach(MacTypography.headingSpacings, id: \.self) { Text(ems($0)).tag($0) }
+                    } label: { Text("Space above headings"); MacSettingsHelp("Extra space before each heading, on top of the previous paragraph's spacing.") }
+                    Toggle(isOn: $tightLists) { Text("Tight lists"); MacSettingsHelp("Keep list items close together instead of using paragraph spacing.") }
+                        .toggleStyle(.switch)
+                    Button("Reset typography") {
+                        for key in [MacTypography.keys.family, MacTypography.keys.lineHeight, MacTypography.keys.paragraphSpacing, MacTypography.keys.justified, MacTypography.keys.hyphenation, MacTypography.keys.firstLineIndent, MacTypography.keys.headingSpacing, MacTypography.keys.tightLists] { UserDefaults.standard.removeObject(forKey: key) }
+                    }
+                }
+            }
             Section("Layout") {
                 Picker(selection: Binding(get: { MacInterfaceZoom.validated(noteTextSize) }, set: { noteTextSize = $0 })) {
                     ForEach(MacInterfaceZoom.options, id: \.self) { Text("\($0)%").tag($0) }

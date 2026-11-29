@@ -11,6 +11,7 @@ struct MacWorkspaceView: View {
     @AppStorage("zerus.mac.dateFormat") private var dateFormat = "DD/MM/YYYY"
     @AppStorage("zerus.mac.codeBlocks") private var codeBlocks = false
     @AppStorage("zerus.mac.interfaceZoom") private var interfaceZoom = 100
+    @AppStorage(MacSidebarItem.key) private var hiddenSidebarItems = ""
     /// In full screen the traffic lights leave the title bar, so it needs no
     /// room for them.
     @State private var fullScreen = false
@@ -255,12 +256,15 @@ struct MacWorkspaceView: View {
                     Button(MacRecentVaults.menuTitle(path, among: store.recentVaults)) { Task { await store.openRecentVault(path) } }
                 }
             } label: { Label(store.vaultTitle, systemImage: "books.vertical.fill").macFont(.system(size: 14, weight: .semibold)) }.menuStyle(.borderlessButton).padding(.horizontal, 8).padding(.top, 14)
-            Button { store.showSearch = true } label: {
-                HStack { Image(systemName: "magnifyingglass"); Text("Search"); Spacer(); Text("⌘F").macFont(.caption) }.foregroundStyle(theme.color(.sidebarFg).opacity(0.72)).padding(8).background(theme.color(.sidebarFg).opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-            }.buttonStyle(MacBoxButtonStyle()).padding(.vertical, 8)
+            if !hiddenItems.contains(.search) {
+                Button { store.showSearch = true } label: {
+                    HStack { Image(systemName: "magnifyingglass"); Text("Search"); Spacer(); Text("⌘F").macFont(.caption) }.foregroundStyle(theme.color(.sidebarFg).opacity(0.72)).padding(8).background(theme.color(.sidebarFg).opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                }.buttonStyle(MacBoxButtonStyle()).padding(.vertical, 8)
+                    .contextMenu { sidebarItemsMenu(hiding: .search) }
+            } else { Spacer().frame(height: 8) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach([("All Notes", "doc.text"), ("Tasks", "checkmark.square"), ("Links", "link"), ("Files", "doc.on.doc"), ("External Notes", "arrow.up.right.square")], id: \.0) { name, icon in navigationRow(name, icon: icon) }
+                    ForEach(MacSidebarItem.navigation.filter { !hiddenItems.contains($0) }) { item in navigationRow(item.rawValue, icon: item.icon, item: item) }
                     HStack { Text("Types").macFont(.caption).foregroundStyle(.secondary); Spacer(); Button { ask(.folder) } label: { Image(systemName: "plus") }.buttonStyle(MacBoxButtonStyle()).help("Create folder") }.padding(.horizontal, 8).padding(.top, 15)
                     if let message = store.folderIconIssue { Text(message).macFont(.caption).foregroundStyle(.secondary).padding(.horizontal, 8) }
                     LazyVStack(spacing: 2) {
@@ -313,12 +317,27 @@ struct MacWorkspaceView: View {
                 Button("Reveal in Finder") { if let root = store.root { NSWorkspace.shared.activateFileViewerSelecting([root.appendingPathComponent(folder)]) } }
             }
     }
-    private func navigationRow(_ name: String, icon: String) -> some View {
+    private var hiddenItems: Set<MacSidebarItem> { MacSidebarItem.hidden(hiddenSidebarItems) }
+    /// Right-click menu for the top sidebar shortcuts: hide this one, or
+    /// choose which shortcuts are shown. All Notes cannot be hidden.
+    @ViewBuilder private func sidebarItemsMenu(hiding item: MacSidebarItem?) -> some View {
+        if let item, item.hideable { Button("Hide \(item.rawValue) from Sidebar") { hiddenSidebarItems = MacSidebarItem.toggled(item, visible: false, in: hiddenSidebarItems) } }
+        Menu("Show in Sidebar") {
+            ForEach(MacSidebarItem.allCases.filter(\.hideable)) { option in
+                Toggle(option.rawValue, isOn: Binding(get: { !hiddenItems.contains(option) }, set: { hiddenSidebarItems = MacSidebarItem.toggled(option, visible: $0, in: hiddenSidebarItems) }))
+            }
+        }
+    }
+    private func navigationRow(_ name: String, icon: String, item: MacSidebarItem? = nil) -> some View {
         Button { compactLibrary = false; store.navigate(name) } label: {
             HStack(spacing: 9) { Image(systemName: icon).frame(width: 16).foregroundStyle(macAccent).accessibilityHidden(true); Text(name); Spacer() }
                 .padding(.horizontal, 8).padding(.vertical, 6).background(!store.folderCollection && store.destination == name ? macAccent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(MacBoxButtonStyle()).accessibilityAddTraits(!store.folderCollection && store.destination == name ? .isSelected : []).overlay(MacAlternateOpen { store.navigate(name, newTab: true) }.accessibilityHidden(true))
-            .contextMenu { Button("Open in tab") { store.navigate(name, newTab: true) }; if name == "Trash" { Button("Deleted folders and revisions…") { trashBrowser = true } } }
+            .contextMenu {
+                Button("Open in tab") { store.navigate(name, newTab: true) }
+                if name == "Trash" { Button("Deleted folders and revisions…") { trashBrowser = true } }
+                if item != nil { Divider(); sidebarItemsMenu(hiding: item) }
+            }
     }
     /// Wide layouts (table, board, gallery, calendar) get one toolbar row and a
     /// floating selection bar; the narrow List column keeps its stacked header.

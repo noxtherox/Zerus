@@ -87,7 +87,10 @@ final class MacListContext: NSObject {
         style.firstLineHeadIndent += inherited
         style.headIndent += inherited + CGFloat(suffix.filter { $0 == ">" }.count * 18)
         if continuation { style.firstLineHeadIndent = style.headIndent }
-        if MacBlockPrefix(textBlock)?.heading == true { style.paragraphSpacing = 12 }
+        if MacBlockPrefix(textBlock)?.heading == true {
+            let heading = MacTypography.current.style(heading: true)
+            style.paragraphSpacing = heading.paragraphSpacing; style.paragraphSpacingBefore = heading.paragraphSpacingBefore; style.alignment = heading.alignment
+        }
         return style
     }
     func replacing(source: String, quoteParents: [MacListContext]? = nil) -> MacListContext {
@@ -361,7 +364,7 @@ enum MacMarkdown {
     static func font(_ block: String) -> NSFont {
         let block = MacBlockPrefix(block)?.marker ?? block
         let size: CGFloat = block.hasPrefix("# ") ? 32 : block.hasPrefix("## ") ? 23 : block.hasPrefix("### ") ? 19 : 15
-        return NSFont.systemFont(ofSize: size, weight: block.hasPrefix("#") ? .bold : .regular)
+        return MacTypography.current.font(size: size, weight: block.hasPrefix("#") ? .bold : .regular)
     }
     static func displayPrefix(_ block: String) -> String {
         MacBlockPrefix(block)?.display ?? ""
@@ -373,7 +376,7 @@ enum MacMarkdown {
     }
     static func paragraphStyle(_ block: String) -> NSParagraphStyle {
         if let prefix = MacBlockPrefix(block) { return prefix.style }
-        let style = NSMutableParagraphStyle(); style.paragraphSpacing = 7; style.lineSpacing = 5; return style
+        return MacTypography.current.style(root: block.isEmpty)
     }
     static func inlineBold(_ attrs: [NSAttributedString.Key: Any], block: String) -> Bool {
         if let explicit = attrs[.macStrong] as? Bool { return explicit }
@@ -685,7 +688,7 @@ enum MacMarkdown {
             var effective = CFRange()
             let attrs = CFAttributedStringGetAttributes(canonical as CFAttributedString, offset, &effective) as NSDictionary
             let range = NSRange(location: effective.location, length: effective.length)
-            let font = attrs.object(forKey: keys.font) as? NSFont ?? NSFont.systemFont(ofSize: 15)
+            let font = attrs.object(forKey: keys.font) as? NSFont ?? MacMarkdown.font("")
             let traits = NSFontManager.shared.traits(of: font).intersection([.boldFontMask, .italicFontMask, .fixedPitchFontMask]).rawValue
             let context = attrs.object(forKey: keys.context) as? MacListContext
             var semantic = Data(); semantic.reserveCapacity(128)
@@ -1446,8 +1449,8 @@ enum MacMarkdown {
             let image = MacInlineImage(imageNode)
             return renderImage(image, literal: image.markdown, attributes: attrs, root: root, path: path, images: images)
         }
-        if node is Strong { attrs[.macStrong] = true; attrs[.font] = NSFontManager.shared.convert(attrs[.font] as? NSFont ?? .systemFont(ofSize: 15), toHaveTrait: .boldFontMask) }
-        if node is Emphasis { attrs[.font] = NSFontManager.shared.convert(attrs[.font] as? NSFont ?? .systemFont(ofSize: 15), toHaveTrait: .italicFontMask) }
+        if node is Strong { attrs[.macStrong] = true; attrs[.font] = NSFontManager.shared.convert(attrs[.font] as? NSFont ?? MacMarkdown.font(""), toHaveTrait: .boldFontMask) }
+        if node is Emphasis { attrs[.font] = NSFontManager.shared.convert(attrs[.font] as? NSFont ?? MacMarkdown.font(""), toHaveTrait: .italicFontMask) }
         if node is Strikethrough { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if let link = node as? Markdown.Link, let destination = link.destination { attrs[.link] = destination; attrs[.macLinkTitle] = link.title; attrs[.foregroundColor] = accent }
         let output = NSMutableAttributedString(), tags = NativeInlineHTML.paired(in: node)
@@ -2585,6 +2588,15 @@ struct MacRichEditor: NSViewRepresentable {
     @AppStorage("zerus.mac.codeBlocks") private var codeBlocks = false
     @AppStorage("zerus.mac.noteWidth") private var noteWidth = 100
     @AppStorage("zerus.mac.noteAlignment") private var noteAlignment = "center"
+    // Observed only so SwiftUI refreshes the editor; MacTypography reads them.
+    @AppStorage(MacTypography.keys.family) private var typographyFamily = ""
+    @AppStorage(MacTypography.keys.lineHeight) private var typographyLineHeight = 1.5
+    @AppStorage(MacTypography.keys.paragraphSpacing) private var typographyParagraphSpacing = 0.5
+    @AppStorage(MacTypography.keys.justified) private var typographyJustified = false
+    @AppStorage(MacTypography.keys.hyphenation) private var typographyHyphenation = false
+    @AppStorage(MacTypography.keys.firstLineIndent) private var typographyFirstLineIndent = 0.0
+    @AppStorage(MacTypography.keys.headingSpacing) private var typographyHeadingSpacing = 0.0
+    @AppStorage(MacTypography.keys.tightLists) private var typographyTightLists = false
     let markdown: String
     let source: Bool
     let editable: Bool
@@ -2638,6 +2650,7 @@ struct MacRichEditor: NSViewRepresentable {
             context.coordinator.environment.colorScheme = colorScheme
             context.coordinator.updateInteraction()
             view.setNoteLayout(MacNoteLayout(width: noteWidth, alignment: noteAlignment))
+            context.coordinator.applyTypography()
             if isCurrent(), !context.coordinator.lastMarkdown.utf8.elementsEqual(document.markdown.utf8) || context.coordinator.source != document.source { context.coordinator.load(document.markdown, source: document.source) }
             context.coordinator.refreshImages(force: true, includingStored: true)
             context.coordinator.observeImageViewport(scroll.contentView); context.coordinator.scheduleRemoteImages(); context.coordinator.scheduleVisibleHeading()
@@ -2724,6 +2737,7 @@ struct MacRichEditor: NSViewRepresentable {
         context.coordinator.updateInteraction()
         guard isCurrent() else { return }
         (view as? MacEditorTextView)?.setNoteLayout(MacNoteLayout(width: noteWidth, alignment: noteAlignment))
+        context.coordinator.applyTypography()
         let document = resolvedDocument
         if !context.coordinator.lastMarkdown.utf8.elementsEqual(document.markdown.utf8) || context.coordinator.source != document.source { context.coordinator.load(document.markdown, source: document.source) }
         context.coordinator.applyTheme(theme)
@@ -3213,6 +3227,7 @@ struct MacRichEditor: NSViewRepresentable {
             exported = nil; view.textStorage?.delegate = self
             abandonComposition(); view.breakUndoCoalescing(); editorUndo.removeAllActions(); typingAfterBlockFormat = false
             self.source = source; lastMarkdown = markdown; view.isRichText = !source; displayedImages = parent.images
+            MacTypography.refresh(); appliedTypography = MacTypography.current
             let selected = view.selectedRange()
             var initialExport: MacMarkdown.Export?
             let value = source ? NSAttributedString(string: markdown, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular), .foregroundColor: NSColor.labelColor]) : MacMarkdown.render(markdown, root: parent.root, path: parent.path, images: parent.images, initialExport: { initialExport = $0 })
@@ -3221,7 +3236,7 @@ struct MacRichEditor: NSViewRepresentable {
             // Do not repeat that work on the first ordinary prose keystroke.
             dirtyCodeBlocks = []
             view.setSelectedRange(NSRange(location: min(selected.location, value.length), length: 0))
-            var typing: [NSAttributedString.Key: Any] = [.font: source ? NSFont.monospacedSystemFont(ofSize: 14, weight: .regular) : NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor]
+            var typing: [NSAttributedString.Key: Any] = [.font: source ? NSFont.monospacedSystemFont(ofSize: 14, weight: .regular) : MacMarkdown.font(""), .foregroundColor: NSColor.labelColor]
             let cursor = view.selectedRange().location
             if !source, value.length > 0, cursor < value.length || !value.string.hasSuffix("\n") {
                 let raw = value.string as NSString, row = raw.paragraphRange(for: NSRange(location: min(cursor, value.length - 1), length: 0))
@@ -3483,6 +3498,18 @@ struct MacRichEditor: NSViewRepresentable {
             view.layoutManager?.invalidateDisplay(forCharacterRange: NSRange(location: 0, length: storage.length))
             view.needsDisplay = true
         }
+        private var appliedTypography: MacTypography?
+        /// Re-render the current draft when typography preferences change.
+        /// Rendering reads them, so the Markdown and selection are unchanged.
+        func applyTypography() {
+            MacTypography.refresh()
+            guard let view, let appliedTypography, appliedTypography != MacTypography.current,
+                  !source, !loading, !pasting, !view.hasMarkedText(), selectionComposition == nil else { return }
+            let selected = view.selectedRange(), origin = retainedScroll?.contentView.bounds.origin
+            load(lastMarkdown, source: false)
+            view.setSelectedRange(NSRange(location: min(selected.location, view.string.utf16.count), length: min(selected.length, max(0, view.string.utf16.count - selected.location))))
+            if let origin, let clip = retainedScroll?.contentView { clip.scroll(to: origin); retainedScroll?.reflectScrolledClipView(clip) }
+        }
         private func publish() {
             guard active, parent.isCurrent(), selectionComposition == nil, let view else { return }
             if !source, let storage = view.textStorage {
@@ -3727,7 +3754,7 @@ struct MacRichEditor: NSViewRepresentable {
             for key in [NSAttributedString.Key.link, .macLinkTitle, .macOriginal, .macSignature, .macParagraphID, .macParagraphSource, .macParagraphSignature, .macLiteral, .attachment] { typing.removeValue(forKey: key) }
             var selection = request.range
             if source {
-                let literal = changedLabel || request.label.length == 0 ? MacMarkdown.markdown(NSAttributedString(string: fallback, attributes: [.font: NSFont.systemFont(ofSize: 15)])) : request.sourceLabel ?? fallback
+                let literal = changedLabel || request.label.length == 0 ? MacMarkdown.markdown(NSAttributedString(string: fallback, attributes: [.font: MacMarkdown.font("")])) : request.sourceLabel ?? fallback
                 let markdown: String
                 if let destination {
                     if let url = URL(string: destination), let reference = NoteReference(url: url) { markdown = reference.markdown(label: fallback, formattedLabel: literal == fallback ? nil : literal) }

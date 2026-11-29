@@ -80,10 +80,21 @@ struct MacBlockPrefix {
     }
     var toggledChecklist: String { replacingMarker(marker.contains("[ ]") ? marker.replacingOccurrences(of: "[ ]", with: "[x]") : marker.replacingOccurrences(of: "[x]", with: "[ ]").replacingOccurrences(of: "[X]", with: "[ ]")) }
     var style: NSParagraphStyle {
-        let style = NSMutableParagraphStyle(); style.paragraphSpacing = heading ? 12 : 7; style.lineSpacing = 5
+        let style = MacTypography.current.style(heading: heading, list: list)
         let offset = CGFloat(depth * 18 + indent * 9)
-        // Wrapped lines of a list item start where its marker does; no hanging indent.
-        style.firstLineHeadIndent = offset; style.headIndent = offset
+        style.firstLineHeadIndent = offset; style.headIndent = offset + (list ? Self.markerWidth(display) : 0)
         return style
+    }
+    /// Wrapped lines align with the item's text, so the hanging indent is the
+    /// rendered width of the visible marker (list markers use the body font).
+    private static let markerWidthLock = NSLock()
+    nonisolated(unsafe) private static var markerWidths: [String: CGFloat] = [:]
+    static func markerWidth(_ display: String) -> CGFloat {
+        let font = MacMarkdown.font("- "), key = font.fontName + "\u{0}" + display
+        markerWidthLock.lock(); defer { markerWidthLock.unlock() }
+        if let width = markerWidths[key] { return width }
+        let width = (display as NSString).size(withAttributes: [.font: font]).width
+        markerWidths[key] = width
+        return width
     }
 }
