@@ -61,7 +61,7 @@ same vault with a text editor, Git, sync software, or any other Markdown tool.
   Hiding an inverse field affects its visibility only. Backlinks from note text
   appear alongside relations, above the heading outline. Values remain readable
   YAML frontmatter.
-- **Global search** — press ⌘F (Ctrl+F on Windows) or use Search everything to
+- **Global search** — press ⌘F (Ctrl+F on Windows) or use Search to
   find notes, external notes, files, saved links, tasks, and AI conversations.
   Matches include note bodies and frontmatter keys/values, with titles ranked
   first and typo-tolerant fallback. Filter by collection, date, archived state,

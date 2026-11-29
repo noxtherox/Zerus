@@ -82,7 +82,8 @@ struct MacBlockPrefix {
     var style: NSParagraphStyle {
         let style = NSMutableParagraphStyle(); style.paragraphSpacing = heading ? 12 : 7; style.lineSpacing = 5
         let offset = CGFloat(depth * 18 + indent * 9)
-        style.firstLineHeadIndent = offset; style.headIndent = offset + (list ? CGFloat(max(20, display.utf16.count * 8)) : 0)
+        // Wrapped lines of a list item start where its marker does; no hanging indent.
+        style.firstLineHeadIndent = offset; style.headIndent = offset
         return style
     }
 }
