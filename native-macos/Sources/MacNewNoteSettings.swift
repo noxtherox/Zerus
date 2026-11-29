@@ -1,6 +1,8 @@
 import SwiftUI
 
-/// Like the desktop preference, this is local to this Mac and vault location.
+/// The default folder itself is saved in the vault (see `NativeDefaultNoteFolder`).
+/// Earlier versions kept it per Mac and vault location under `key`; that value
+/// is migrated into the vault once and then removed.
 enum MacNewNotePreferences {
     static func key(_ root: URL) -> String { "zerus.mac.defaultNoteFolder." + NativeHistory.hash(root.resolvingSymlinksInPath().standardizedFileURL.path) }
     static func ordinary(_ path: String) -> Bool {
@@ -9,42 +11,54 @@ enum MacNewNotePreferences {
             !$0.isEmpty && !$0.hasPrefix(".") && $0.range(of: #"[:\\\x00-\x1F]"#, options: .regularExpression) == nil
         }
     }
-    static func folder(_ root: URL) -> String {
-        guard let saved = UserDefaults.standard.object(forKey: key(root)) as? String, ordinary(saved) else { return "Inbox" }
-        return saved
+    static func legacy(_ root: URL, folders: [String]) -> String? {
+        NativeDefaultNoteFolder.legacyPreference(UserDefaults.standard.string(forKey: key(root)), folders: folders)
     }
 }
 
 extension MacWorkspace {
-    var inboxNoteFolder: String {
-        if folders.contains("Inbox") { return "Inbox" }
-        return folders.sorted().first { $0.caseInsensitiveCompare("Inbox") == .orderedSame } ?? "Inbox"
-    }
     var defaultNoteFolder: String {
         _ = preferenceRevision
-        guard let root else { return "Inbox" }
-        let saved = MacNewNotePreferences.folder(root)
-        return saved.caseInsensitiveCompare("Inbox") == .orderedSame && !folders.contains(saved) ? inboxNoteFolder : saved
+        guard let root else { return NativeDefaultNoteFolder.fallback }
+        return NativeDefaultNoteFolder.resolve(stored: NativeDefaultNoteFolder.stored(noteDefaultsBytes), legacy: MacNewNotePreferences.legacy(root, folders: folders), folders: folders)
     }
     var defaultNoteFolderOptions: [String] {
-        Set(folders + [inboxNoteFolder, defaultNoteFolder]).filter(MacNewNotePreferences.ordinary).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        Set(folders + [defaultNoteFolder]).filter(MacNewNotePreferences.ordinary).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
-    func setDefaultNoteFolder(_ folder: String, workspace expected: UUID) throws {
-        guard expected == workspaceID, root != nil, !busy, !preparingToClose else { throw VaultFailure(message: "The vault changed or is busy. Reopen New notes settings.") }
-        guard MacNewNotePreferences.ordinary(folder), folder == inboxNoteFolder || folders.contains(folder) || folder == defaultNoteFolder else { throw VaultFailure(message: "Choose an available note folder.") }
-        persistDefaultNoteFolder(folder)
+    func setDefaultNoteFolder(_ folder: String, workspace expected: UUID) async throws {
+        guard expected == workspaceID, root != nil, !busy, !preparingToClose, let io else { throw VaultFailure(message: "The vault changed or is busy. Reopen New notes settings.") }
+        let value = try NativeDefaultNoteFolder.clean(folder)
+        busy = true; defer { busy = false }
+        let bytes = try await io.setDefaultNoteFolder(value)
+        guard expected == workspaceID, let root else { return }
+        UserDefaults.standard.removeObject(forKey: MacNewNotePreferences.key(root))
+        adoptNoteDefaults(bytes)
     }
-    private func persistDefaultNoteFolder(_ folder: String) {
-        guard let root else { return }
+    /// Writes this Mac's earlier per-vault choice into the vault file once.
+    func migrateLegacyDefaultNoteFolder() async {
+        guard let root, let io, !preparingToClose else { return }
         let key = MacNewNotePreferences.key(root)
-        UserDefaults.standard.set(folder, forKey: key)
-        // There is no cached copy for a peer to overwrite with an older value.
-        for peer in Self.windows.compactMap(\.value) where peer.root.map(MacNewNotePreferences.key) == key { peer.preferenceRevision &+= 1 }
+        guard UserDefaults.standard.object(forKey: key) != nil else { return }
+        let origin = workspaceID
+        do {
+            if NativeDefaultNoteFolder.stored(noteDefaultsBytes) == nil, let legacy = MacNewNotePreferences.legacy(root, folders: folders) {
+                let bytes = try await io.migrateDefaultNoteFolder(legacy)
+                guard origin == workspaceID else { return }
+                adoptNoteDefaults(bytes)
+            }
+            UserDefaults.standard.removeObject(forKey: key)
+        } catch { if origin == workspaceID { issue = error.localizedDescription } }
     }
-    func remapDefaultNoteFolder(from source: String, to destination: String?) {
-        let current = defaultNoteFolder
-        guard current == source || current.hasPrefix(source + "/") else { return }
-        persistDefaultNoteFolder(destination.map { NativeFolderPath.remap(current, from: source, to: $0) } ?? "Inbox")
+    /// Keeps the default with a renamed or moved folder, or forgets a trashed one.
+    func updateDefaultNoteFolder(from source: String, to destination: String?, effective: String) async {
+        guard let io, let root else { return }
+        let origin = workspaceID, key = MacNewNotePreferences.key(root)
+        if destination == nil, let legacy = UserDefaults.standard.string(forKey: key), NativeDefaultNoteFolder.within(legacy, folder: source) { UserDefaults.standard.removeObject(forKey: key) }
+        do {
+            try await io.updateDefaultNoteFolder(effective: effective, from: source, to: destination)
+            guard origin == workspaceID else { return }
+            adoptNoteDefaults(await io.noteDefaultsBytes())
+        } catch { if origin == workspaceID { issue = "The default folder for new notes could not be updated. " + error.localizedDescription } }
     }
 }
 
@@ -53,28 +67,38 @@ struct MacNewNoteSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var issue: String?
     @State private var workspaceID: UUID
+    @State private var newFolder = ""
+    @State private var saving = false
     @Environment(\.macSettingsEmbedded) private var embedded
     init(workspace: MacWorkspace) { self.workspace = workspace; _workspaceID = State(initialValue: workspace.workspaceID) }
+    private var unavailable: Bool { workspace.workspaceID != workspaceID || workspace.busy || workspace.preparingToClose || saving }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if !embedded { Text("New notes").macFont(.title2.bold()) }
-            Text("Choose the default folder for this vault on this Mac. It is used in All Notes and other sections without a selected folder.").foregroundStyle(.secondary)
-            Picker("Default folder", selection: Binding(get: { workspace.defaultNoteFolder }, set: {
-                do { try workspace.setDefaultNoteFolder($0, workspace: workspaceID); issue = nil }
-                catch { issue = error.localizedDescription }
-            })) {
+            Text("Choose the default folder for new notes. It is used in All Notes and other sections without a selected folder.").foregroundStyle(.secondary)
+            Picker("Default folder", selection: Binding(get: { workspace.defaultNoteFolder }, set: choose)) {
                 ForEach(workspace.defaultNoteFolderOptions, id: \.self) { folder in
-                    Text(folder == workspace.inboxNoteFolder ? folder + " (default)" : folder.replacingOccurrences(of: "/", with: " / ")).tag(folder)
+                    Text(folder.replacingOccurrences(of: "/", with: " / ")).tag(folder)
                 }
-            }.disabled(workspace.workspaceID != workspaceID || workspace.busy || workspace.preparingToClose)
-            Text("When you are browsing a folder, new notes stay in that folder. Explicit destinations such as Create linked note take precedence.").macFont(.caption).foregroundStyle(.secondary)
-            if !workspace.folders.contains(workspace.defaultNoteFolder), workspace.defaultNoteFolder != workspace.inboxNoteFolder {
-                Text("The saved folder is currently absent. Creating a note will recreate it.").macFont(.caption).foregroundStyle(.secondary)
-            }
+            }.disabled(unavailable)
+            HStack {
+                TextField("New folder", text: $newFolder, prompt: Text("Folder name, such as Notes or Work/Projects")).onSubmit { choose(newFolder) }
+                Button("Use Folder") { choose(newFolder) }.disabled(unavailable || newFolder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.disabled(unavailable)
+            Text("Saved in this vault and shared by all your devices. A folder that does not exist yet is created when a note is first saved there. When you are browsing a folder, new notes stay in that folder. Explicit destinations such as Create linked note take precedence.").macFont(.caption).foregroundStyle(.secondary)
             if workspace.workspaceID != workspaceID { Text("The vault changed. Close and reopen New notes settings.").macFont(.caption).foregroundStyle(.red) }
             if let issue { Text(issue).macFont(.caption).foregroundStyle(.red) }
             if !embedded { HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }
         }.macSettingsChrome(width: 460)
+    }
+    private func choose(_ folder: String) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do { try await workspace.setDefaultNoteFolder(folder, workspace: workspaceID); issue = nil; newFolder = "" }
+            catch { issue = error.localizedDescription }
+        }
     }
 }
 

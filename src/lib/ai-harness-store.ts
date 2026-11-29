@@ -1,5 +1,6 @@
 import { notesInAiScope, type AiKnowledgeScope } from "./ai-context";
 import {
+  getDefaultNoteType,
   getNotes,
   getVaultBackend,
   getPropertySchemas,
@@ -61,6 +62,7 @@ export function notesAgentPort(
           ? scope.noteId === note.id
           : scopedIds().has(note.id)),
     permitsCreate: permitsType,
+    defaultNoteType: getDefaultNoteType,
     notes: getNotes,
     schemas: getPropertySchemas,
     hydrate: async () => {

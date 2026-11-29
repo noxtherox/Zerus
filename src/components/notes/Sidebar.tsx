@@ -32,9 +32,12 @@ import {
   Trash2,
 } from "@/lib/icons";
 import { cn } from "@/lib/utils";
+import {
+  defaultNoteTypeAfterRename,
+  deletingTypeRemovesDefault,
+} from "@/lib/note-defaults";
 import { ZerusLogo } from "@/components/ZerusLogo";
 import {
-  DEFAULT_TYPE,
   MAX_TYPE_DEPTH,
   type Note,
   type TypeNode,
@@ -107,7 +110,8 @@ interface SidebarProps {
   vaultLocation: string | null;
   defaultNoteType: string[];
   hideSubtypeNotes: boolean;
-  onDefaultNoteTypeChange: (typePath: string[]) => void;
+  /** Saves the vault-wide default type; `null` removes it so it falls back. */
+  onDefaultNoteTypeChange: (typePath: string[] | null) => void;
   onHideSubtypeNotesChange: (hidden: boolean) => void;
   onTypeOrderChange: (order: string[]) => void;
   onOpenFilterInNewTab: (filter: NoteFilter) => void;
@@ -656,13 +660,12 @@ export function Sidebar({
             : key,
       ),
     );
-    const defaultKey = typeKey(defaultNoteType);
-    if (defaultKey === oldKey || defaultKey.startsWith(`${oldKey}/`)) {
-      onDefaultNoteTypeChange([
-        ...newPath,
-        ...defaultNoteType.slice(oldPath.length),
-      ]);
-    }
+    const renamedDefault = defaultNoteTypeAfterRename(
+      defaultNoteType,
+      oldPath,
+      newPath,
+    );
+    if (renamedDefault) onDefaultNoteTypeChange(renamedDefault);
     if (filter.kind === "type") {
       const activeKey = typeKey(filter.path);
       if (activeKey === oldKey || activeKey.startsWith(`${oldKey}/`)) {
@@ -694,9 +697,8 @@ export function Sidebar({
     onKeptOpenTypesChange(
       keptOpenTypes.filter((type) => type !== key && !type.startsWith(`${key}/`)),
     );
-    const defaultKey = typeKey(defaultNoteType);
-    if (defaultKey === key || defaultKey.startsWith(`${key}/`)) {
-      onDefaultNoteTypeChange(DEFAULT_TYPE);
+    if (deletingTypeRemovesDefault(defaultNoteType, deleteTarget.path)) {
+      onDefaultNoteTypeChange(null);
     }
     const activeKey = filter.kind === "type" ? typeKey(filter.path) : null;
     if (activeKey && (activeKey === key || activeKey.startsWith(`${key}/`))) {

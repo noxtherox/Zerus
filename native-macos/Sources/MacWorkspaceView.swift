@@ -497,7 +497,7 @@ struct MacWorkspaceView: View {
             Button(note.archived ? "Unarchive" : "Archive", systemImage: "archivebox") { Task { await store.flag([note.path], archived: !note.archived) } }
             Button("Duplicate", systemImage: "square.on.square") { Task { await store.duplicate(note) } }
             Button("Rename…", systemImage: "pencil") { Task { await store.openNote(note.path); ask(.rename, value: note.title) } }
-            Menu("Move to Folder", systemImage: "folder") { Button("Vault root (Inbox)") { Task { await store.move(note, folder: "") } }; ForEach(store.folders, id: \.self) { folder in Button(folder) { Task { await store.move(note, folder: folder) } } } }
+            Menu("Move to Folder", systemImage: "folder") { Button(NativeVaultRoot.label) { Task { await store.move(note, folder: "") } }; ForEach(store.folders, id: \.self) { folder in Button(folder) { Task { await store.move(note, folder: folder) } } } }
             if note.fileHub == nil && !note.trashed {
                 Button("Link Document…", systemImage: "paperclip") {
                     Task { do { let request = try await store.prepareFileHub(note); hubInitialSource = nil; fileHubRequest = request } catch { store.issue = error.localizedDescription } }
@@ -525,7 +525,7 @@ struct MacWorkspaceView: View {
         Button(note.archived ? "Unarchive" : "Archive") { Task { await store.flag([note.path], archived: !note.archived) } }
         Button("Duplicate") { Task { await store.duplicate(note) } }
         Button("Rename…") { Task { await store.openNote(note.path); ask(.rename, value: note.title) } }
-        Menu("Move to folder") { Button("Vault root (Inbox)") { Task { await store.move(note, folder: "") } }; ForEach(store.folders, id: \.self) { folder in Button(folder) { Task { await store.move(note, folder: folder) } } } }
+        Menu("Move to folder") { Button(NativeVaultRoot.label) { Task { await store.move(note, folder: "") } }; ForEach(store.folders, id: \.self) { folder in Button(folder) { Task { await store.move(note, folder: folder) } } } }
         if !note.trashed {
             // Closed context menus are evaluated for ordinary collection rows.
             // A hub requires its ID; avoid reparsing the note when the cached
@@ -713,7 +713,7 @@ struct MacWorkspaceView: View {
                         let found = reference?.targets(in: store.notes) ?? []
                         let target = found.count == 1 ? found[0] : nil
                         let title = target?.title ?? (reference?.explicitLabel == true ? reference!.label : text)
-                        MacInspectorNoteLink(title: title, detail: target?.folder, available: target != nil, icon: target.flatMap { store.folderIcon($0.folder) },
+                        MacInspectorNoteLink(title: title, detail: target.map { NativeVaultRoot.label($0.folder) }, available: target != nil, icon: target.flatMap { store.folderIcon($0.folder) },
                                              removeHelp: "Remove from " + definition.name,
                                              remove: store.busy ? nil : { Task { relationRemoval = await store.prepareRelationRemoval(definition.name, reference: text, title: title) } }) {
                             if let target { Task { await store.openNote(target.path) } }
@@ -725,7 +725,7 @@ struct MacWorkspaceView: View {
                 MacInspectorGroupHeader(title: "Backlinks", count: store.backlinks.count, icon: "arrow.uturn.left")
                 if store.backlinks.isEmpty { Text("No notes link here yet").macFont(.system(size: 12)).foregroundStyle(.quaternary).padding(.horizontal, 6) }
                 ForEach(store.backlinks) { linked in
-                    MacInspectorNoteLink(title: linked.title, detail: linked.folder, icon: store.folderIcon(linked.folder)) { Task { await store.openNote(linked.path) } }
+                    MacInspectorNoteLink(title: linked.title, detail: NativeVaultRoot.label(linked.folder), icon: store.folderIcon(linked.folder)) { Task { await store.openNote(linked.path) } }
                 }
             }
             .confirmationDialog("Remove relation?", isPresented: Binding(get: { relationRemoval != nil }, set: { if !$0 { relationRemoval = nil } })) {

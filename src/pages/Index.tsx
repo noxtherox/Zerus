@@ -43,6 +43,7 @@ import {
   openExternalNotes,
   prioritizeNoteLoad,
   refreshVaultFromDisk,
+  setDefaultNoteType,
   setNoteProperty,
   saveTypeViewPreset,
   updateTypeView,
@@ -68,16 +69,14 @@ import {
   type NoteFilter,
   type NoteListFilters,
 } from "@/lib/filters";
-import { DEFAULT_TYPE, typeKey } from "@/lib/note-utils";
+import { typeKey } from "@/lib/note-utils";
 import type { AiKnowledgeScope } from "@/lib/ai-context";
 import { noteCreationType } from "@/lib/note-creation";
 import { typeViewConfigFor, type SavedTypeView } from "@/lib/note-views";
 import {
-  loadDefaultNoteType,
   loadHideSubtypeNotes,
   loadKeptOpenNoteTypes,
   loadNoteTypeOrder,
-  saveDefaultNoteType,
   saveHideSubtypeNotes,
   saveKeptOpenNoteTypes,
   saveNoteTypeOrder,
@@ -181,7 +180,7 @@ const Index = () => {
   const [aiOpen, setAiOpen] = useState(false);
   const { chooseStorage, storageDialogProps } = useFileStorageChoice();
   const [searchChatRequest, setSearchChatRequest] = useState<SearchChatRequest | null>(null);
-  const [defaultNoteType, setDefaultNoteType] = useState<string[]>(DEFAULT_TYPE);
+  const defaultNoteType = vault.defaultNoteType;
   const [typeOrder, setTypeOrder] = useState<string[]>([]);
   const [keptOpenTypes, setKeptOpenTypes] = useState<string[]>([]);
   const [hideSubtypeNotes, setHideSubtypeNotes] = useState(false);
@@ -399,15 +398,13 @@ const Index = () => {
   const selectedNote = notes.find((note) => note.id === selectedNoteId) ?? null;
 
   useEffect(() => {
-    setDefaultNoteType(loadDefaultNoteType(vault.location));
     setTypeOrder(loadNoteTypeOrder(vault.location));
     setKeptOpenTypes(loadKeptOpenNoteTypes(vault.location));
     setHideSubtypeNotes(loadHideSubtypeNotes(vault.location));
   }, [vault.location]);
 
-  const handleDefaultNoteTypeChange = (typePath: string[]) => {
-    setDefaultNoteType(typePath);
-    saveDefaultNoteType(vault.location, typePath);
+  const handleDefaultNoteTypeChange = (typePath: string[] | null) => {
+    void setDefaultNoteType(typePath);
   };
 
   const handleTypeOrderChange = (order: string[]) => {

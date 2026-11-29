@@ -7,6 +7,7 @@ on:
       - 'native-ios/**'
       - 'packages/apple/**'
       - 'scripts/native-ios.mjs'
+      - 'scripts/build-paths.mjs'
       - 'scripts/verify-native-ios-config.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -16,6 +17,7 @@ on:
       - 'native-ios/**'
       - 'packages/apple/**'
       - 'scripts/native-ios.mjs'
+      - 'scripts/build-paths.mjs'
       - 'scripts/verify-native-ios-config.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -33,6 +35,8 @@ jobs:
     name: Shared Swift core tests and native Simulator build
     runs-on: macos-26
     timeout-minutes: 30
+    env:
+      ZERUS_DERIVED_DATA_DIR: ${{ github.workspace }}/artifacts/derived-data
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4
@@ -72,8 +76,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            artifacts/native-ios/simulator/SourcePackages
-            artifacts/native-ios/simulator/CompilationCache
+            artifacts/derived-data/ios-simulator/SourcePackages
+            artifacts/derived-data/ios-simulator/CompilationCache
           key: native-ios-sim-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('native-ios/project.yml', 'packages/apple/**/Package.swift', 'packages/apple/**/Package.resolved') }}
           restore-keys: |
             native-ios-sim-${{ runner.os }}-${{ steps.xcode.outputs.version }}-

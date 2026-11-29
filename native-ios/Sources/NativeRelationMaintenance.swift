@@ -27,7 +27,7 @@ extension NativeSchemaSnapshot {
         let owners = parts.isEmpty ? [""] : (1...parts.count).map { parts.prefix($0).joined(separator: "/") }
         for owner in owners {
             let values = try definitions(owner: owner)
-            guard Set(values.map(\.id)).count == values.count else { throw VaultFailure(message: "\(owner.isEmpty ? "Inbox" : owner) has duplicate definitions. Resolve them before changing relations.") }
+            guard Set(values.map(\.id)).count == values.count else { throw VaultFailure(message: "\(NativeVaultRoot.label(owner)) has duplicate definitions. Resolve them before changing relations.") }
         }
         return try effective(notePath: notePath)
     }
@@ -141,7 +141,7 @@ private final class NativeRelationMaintenance {
                 }
             } else {
                 try add(raw(definition), owner: destinationOwner)
-                summaries.append("Keep \(definition.name) as a relation on \(destinationOwner.isEmpty ? "Inbox" : destinationOwner).")
+                summaries.append("Keep \(definition.name) as a relation on \(NativeVaultRoot.label(destinationOwner)).")
             }
         }
         let index = notes.firstIndex { $0.path == source }!
@@ -166,7 +166,7 @@ private final class NativeRelationMaintenance {
                 let left = key.split(separator: "/"), right = destinationOwner.split(separator: "/")
                 let common = zip(left, right).prefix(while: { $0.0 == $0.1 }).map { String($0.0) }.joined(separator: "/")
                 owned[index]["relationTypeKey"] = common
-                summaries.append("\(owner.isEmpty ? "Inbox" : owner) · \(owned[index]["name"] as? String ?? "Relation") will accept \(common.isEmpty ? "any folder" : common) so these notes can be linked again.")
+                summaries.append("\(NativeVaultRoot.label(owner)) · \(owned[index]["name"] as? String ?? "Relation") will accept \(common.isEmpty ? "any folder" : common) so these notes can be linked again.")
             }
             object[owner] = owned
         }
@@ -227,7 +227,7 @@ private final class NativeRelationMaintenance {
                 for path in targets { try reconcile(path, name: candidate.name) }
                 let pairs = Set(try schema.definitions(owner: candidate.owner).filter { $0.id == id }.compactMap(\.relationPairID))
                 try broaden(pairs: pairs, sourceOwners: Set(choices.map { $0.0.owner }), destinationOwner: candidate.owner)
-                summaries.append("Restore \(candidate.name) on \(candidate.owner.isEmpty ? "Inbox" : candidate.owner) and synchronize its paired links.")
+                summaries.append("Restore \(candidate.name) on \(NativeVaultRoot.label(candidate.owner)) and synchronize its paired links.")
             } catch { notes = savedNotes; bytes = savedBytes; reads = savedReads; summaries = Array(summaries.prefix(savedSummaryCount)); issues.append(issue(error.localizedDescription)) }
         }
         return try finish(issues: issues)

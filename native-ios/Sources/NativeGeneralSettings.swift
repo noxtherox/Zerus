@@ -33,20 +33,13 @@ struct NativeDateText: View {
     }
 }
 
+/// Before the vault file (`NativeDefaultNoteFolder`), this device saved the
+/// default folder per vault. The value is migrated into the vault once.
 enum NativeNoteDefaults {
     static func key(_ vault: UUID) -> String { "zerus.native.defaultNoteFolder." + vault.uuidString.lowercased() }
-    static func folder(_ raw: String) throws -> String {
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = value.split(separator: "/", omittingEmptySubsequences: false)
-        guard !value.isEmpty, value.utf8.count <= 500, parts.count <= 8,
-              !parts.contains(where: { $0.isEmpty || $0.hasPrefix(".") || $0.contains("\\") || $0.contains(":") || $0.utf8.count > 100 || $0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) }) else {
-            throw VaultFailure(message: "Use a folder path such as Work/Projects, with up to eight folder names. Hidden folders, empty names and parent paths are unavailable.")
-        }
-        return value
-    }
-    static func load(_ vault: UUID?) -> String {
-        guard let vault, let saved = UserDefaults.standard.string(forKey: key(vault)) else { return "Inbox" }
-        return (try? folder(saved)) ?? "Inbox"
+    static func legacy(_ vault: UUID?, folders: [String]) -> String? {
+        guard let vault else { return nil }
+        return NativeDefaultNoteFolder.legacyPreference(UserDefaults.standard.string(forKey: key(vault)), folders: folders)
     }
 }
 
@@ -55,13 +48,10 @@ struct NativeGeneralSettingsView: View {
     @AppStorage(NativeDateFormat.key) private var dateFormat = NativeDateFormat.dayFirst.rawValue
     @AppStorage("zerus.native.noteLinkShortcuts") private var noteLinkShortcuts = true
     @AppStorage("zerus.native.codeBlocks") private var codeBlocks = false
-    @AppStorage private var folder: String
+    @AppStorage(NativeNoteSort.preferenceKey) private var defaultSort = NativeNoteSort.fallback.rawValue
     let vaultID: UUID
     let workspaceID: UUID
-    init(vaultID: UUID, workspaceID: UUID) {
-        self.vaultID = vaultID; self.workspaceID = workspaceID
-        _folder = AppStorage(wrappedValue: "Inbox", NativeNoteDefaults.key(vaultID))
-    }
+    init(vaultID: UUID, workspaceID: UUID) { self.vaultID = vaultID; self.workspaceID = workspaceID }
     private var active: Bool { vault.activeVaultID == vaultID && vault.workspaceID == workspaceID && !vault.switchingVault }
     var body: some View {
         Form {
@@ -79,11 +69,20 @@ struct NativeGeneralSettingsView: View {
             }
             Section {
                 NavigationLink {
-                    NativeDefaultFolderView(selection: $folder, folders: vault.folders).disabled(!active)
-                } label: { LabeledContent("Default folder", value: (try? NativeNoteDefaults.folder(folder)) ?? "Inbox") }
+                    NativeDefaultFolderView(selection: vault.defaultNoteFolder, folders: vault.folders) { folder in
+                        try await vault.setDefaultNoteFolder(folder, workspace: workspaceID)
+                    }.disabled(!active)
+                } label: { LabeledContent("Default folder", value: vault.defaultNoteFolder) }
                     .accessibilityIdentifier("settings.defaultFolder")
             } header: { Text("New notes") } footer: {
-                Text("Used when creating a note from All notes. Saved for this vault on this device. Inbox is the vault’s root; a new folder is created only when you save a note there.")
+                Text("Used when creating a note from All notes. Saved in this vault and shared by all your devices. A folder that does not exist yet is created when a note is first saved there.")
+            }
+            Section {
+                Picker("Default sort", selection: Binding(get: { NativeNoteSort(rawValue: defaultSort)?.rawValue ?? NativeNoteSort.fallback.rawValue }, set: { defaultSort = $0 })) {
+                    ForEach(NativeNoteSort.allCases) { Text($0.rawValue).tag($0.rawValue) }
+                }.accessibilityIdentifier("settings.defaultSort")
+            } header: { Text("Note lists") } footer: {
+                Text("Note lists open with this order on this device. You can still change the sort for a list from its filters; Clear all filters returns to this order.")
             }
         }.navigationTitle("General").navigationBarTitleDisplayMode(.inline).disabled(!active)
     }
@@ -91,18 +90,28 @@ struct NativeGeneralSettingsView: View {
 
 private struct NativeDefaultFolderView: View {
     @Environment(\.dismiss) private var dismiss
-    @Binding var selection: String
+    let selection: String
     let folders: [String]
+    let choose: (String) async throws -> Void
     @State private var path = ""
     @State private var issue: String?
+    @State private var saving = false
     private var choices: [String] {
-        Array(Set(["Inbox", selection] + folders)).filter { (try? NativeNoteDefaults.folder($0)) != nil }.sorted()
+        Array(Set([selection] + folders)).filter { NativeDefaultNoteFolder.validated($0) != nil }.sorted()
+    }
+    private func use(_ folder: String) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do { try await choose(folder); dismiss() } catch { issue = error.localizedDescription }
+        }
     }
     var body: some View {
         Form {
             Section("Choose a folder") {
                 ForEach(choices, id: \.self) { folder in
-                    Button { selection = folder; dismiss() } label: {
+                    Button { use(folder) } label: {
                         HStack { Label(folder, systemImage: "folder"); Spacer(); if selection == folder { Image(systemName: "checkmark") } }
                     }.accessibilityIdentifier("settings.folder." + folder)
                 }
@@ -112,9 +121,9 @@ private struct NativeDefaultFolderView: View {
                     .accessibilityLabel("New default folder path").accessibilityIdentifier("settings.folder.path")
                 if let issue { Text(issue).font(.caption).foregroundStyle(.red).accessibilityIdentifier("settings.folder.error") }
                 Button("Use this folder") {
-                    do { selection = try NativeNoteDefaults.folder(path); dismiss() }
+                    do { use(try NativeDefaultNoteFolder.clean(path)) }
                     catch { issue = error.localizedDescription }
-                }.disabled(path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("settings.folder.use")
+                }.disabled(saving || path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("settings.folder.use")
             } header: { Text("Another folder") } footer: { Text("Separate nested folder names with /. Your notes stay where they are.") }
         }.navigationTitle("Default folder").navigationBarTitleDisplayMode(.inline)
     }

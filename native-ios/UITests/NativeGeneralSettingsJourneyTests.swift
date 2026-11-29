@@ -55,9 +55,9 @@ final class NativeGeneralSettingsJourneyTests: NativeJourneyTestCase {
         let day = formatter.string(from: Date()); XCTAssertTrue(property.label.contains(day), property.label)
         tap(app.buttons["note.info.done"]); tap(app.buttons["Close note"])
         vaults(); createVault(b); general()
-        XCTAssertTrue(app.buttons["settings.defaultFolder"].label.contains("Inbox"))
+        XCTAssertTrue(app.buttons["settings.defaultFolder"].label.contains("Notes"))
         XCTAssertTrue(app.staticTexts["settings.dateExample"].label.hasSuffix("2026-12-31"), "The date preference applies across vaults on this device")
-        closeSettings(); create(other, expected: "Inbox")
+        closeSettings(); create(other, expected: "Notes")
         if app.buttons["Dismiss keyboard"].exists { tap(app.buttons["Dismiss keyboard"]) }
         tap(app.buttons["Close note"]); vaults()
         tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "vault.saved.", a)).firstMatch)

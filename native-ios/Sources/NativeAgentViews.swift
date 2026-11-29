@@ -21,7 +21,7 @@ struct NativeAgentPermissionsView: View {
             Form {
                 Section {
                     Picker("Read context", selection: $scope) { ForEach(NativeAgentScopeChoice.allCases) { Text($0.rawValue).tag($0) } }.accessibilityIdentifier("agent.scope")
-                    if scope == .folder { Picker("Folder", selection: $folder) { ForEach(folders, id: \.self) { Text($0.isEmpty ? "Inbox" : $0).tag($0) } }.accessibilityIdentifier("agent.folder") }
+                    if scope == .folder { Picker("Folder", selection: $folder) { ForEach(folders, id: \.self) { Text(NativeVaultRoot.label($0)).tag($0) } }.accessibilityIdentifier("agent.folder") }
                     Text(scope == .selected ? "Only notes explicitly selected beside the prompt are available to the tools." : scope == .folder ? "The selected folder and its child folders are readable. New notes may be created in this folder." : "Notes across this vault are readable. Review and Edit may create ordinary Markdown notes in its folders.")
                         .font(.caption).foregroundStyle(.secondary)
                 } header: { Text("Context shared when you send") }
@@ -37,7 +37,7 @@ struct NativeAgentPermissionsView: View {
                         Text("The agent can read the context above, but only this note can be changed. New-note creation is disabled.").font(.caption).foregroundStyle(.secondary)
                     } else if scope == .selected {
                         Toggle("Allow new notes", isOn: $create).accessibilityIdentifier("agent.allowCreate")
-                        if create { Picker("Creation folder", selection: $creationFolder) { ForEach(folders, id: \.self) { Text($0.isEmpty ? "Inbox" : $0).tag($0) } }.accessibilityIdentifier("agent.createFolder") }
+                        if create { Picker("Creation folder", selection: $creationFolder) { ForEach(folders, id: \.self) { Text(NativeVaultRoot.label($0)).tag($0) } }.accessibilityIdentifier("agent.createFolder") }
                     }
                     Text("Ask always stays read-only. Archived notes, managed collections and connected documents cannot be edited by these note tools.").font(.caption).foregroundStyle(.secondary)
                 } header: { Text("Write boundary") }
@@ -122,7 +122,7 @@ private struct NativeAgentRunView: View {
                 LabeledContent("Context", value: record.run.scopeLabel)
                 LabeledContent("Read notes", value: String(record.run.readIDs.count))
                 LabeledContent("Writable notes", value: String(record.run.writeIDs.count))
-                if !record.run.createFolders.isEmpty { LabeledContent("New notes", value: record.run.createFolders.map { $0 == "*" ? "Any ordinary folder" : $0.isEmpty ? "Inbox" : $0 }.joined(separator: ", ")) }
+                if !record.run.createFolders.isEmpty { LabeledContent("New notes", value: record.run.createFolders.map { $0 == "*" ? "Any ordinary folder" : NativeVaultRoot.label($0) }.joined(separator: ", ")) }
                 Text(record.run.mode.explanation).font(.caption).foregroundStyle(.secondary)
                 DisclosureGroup("Exact note permissions") {
                     ForEach(record.run.readIDs, id: \.self) { id in

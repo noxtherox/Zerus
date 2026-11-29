@@ -4,6 +4,13 @@ enum NativeNoteSort: String, CaseIterable, Identifiable, Sendable {
     case updatedDescending = "Recently updated", updatedAscending = "Least recently updated"
     case createdDescending = "Newest", createdAscending = "Oldest", titleAscending = "Title: A–Z", titleDescending = "Title: Z–A"
     var id: String { rawValue }
+    /// The user's favourite order, shared by iOS and macOS settings. New and
+    /// reset views start with it; Newest applies until a choice is saved.
+    static let preferenceKey = "zerus.native.defaultSort"
+    static let fallback = NativeNoteSort.createdDescending
+    static var preferred: NativeNoteSort {
+        UserDefaults.standard.string(forKey: preferenceKey).flatMap(NativeNoteSort.init(rawValue:)) ?? fallback
+    }
 }
 enum NativeNoteDate: String, CaseIterable, Identifiable, Sendable {
     case any = "Any time", today = "Today", week = "Last 7 days", month = "Last 30 days"
@@ -165,14 +172,14 @@ struct NativeCollectionPropertyOption: Identifiable {
     var id: String { name.lowercased() }
 }
 struct NativeCollectionFilters: Equatable, Sendable {
-    var sort: NativeNoteSort = .updatedDescending
+    var sort: NativeNoteSort = .preferred
     var date: NativeNoteDate = .any
     var includeArchived = false
     var folders: Set<String> = []
     var extensions: Set<String> = []
     var matchAnyProperty = false
     var properties: [NativeCollectionPropertyFilter] = []
-    var activeCount: Int { (sort == .updatedDescending ? 0 : 1) + (date == .any ? 0 : 1) + (includeArchived ? 1 : 0) + folders.count + extensions.count + properties.count }
+    var activeCount: Int { (sort == .preferred ? 0 : 1) + (date == .any ? 0 : 1) + (includeArchived ? 1 : 0) + folders.count + extensions.count + properties.count }
     /// A query without whitespace cannot match across the joining spaces, so
     /// each part is searched in place instead of building a joined copy of
     /// every note. A spaced query keeps the joined form and its exact result.
@@ -220,7 +227,7 @@ struct NativeCollectionFilters: Equatable, Sendable {
         return paths.filter { path in
             let parent = (path as NSString).deletingLastPathComponent
             return (query.isEmpty || path.localizedStandardContains(query)) &&
-                (folders.isEmpty || folders.contains(parent.isEmpty ? "Inbox" : parent)) &&
+                (folders.isEmpty || folders.contains(parent)) &&
                 (extensions.isEmpty || extensions.contains((path as NSString).pathExtension.lowercased())) &&
                 (date == .any || (dates[path]?.modified ?? .distantPast) >= threshold)
         }.sorted { a, b in

@@ -80,12 +80,13 @@ struct NoteDocument: Identifiable, Hashable, Sendable {
         }
         return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
     }
+    /// The parent folder path; empty for notes at the vault root
+    /// (displayed through `NativeVaultRoot.label`).
     var folder: String {
         let logical = trashed ? String(path.dropFirst(7)) : path
         if logical.hasPrefix(".zerus/links/") { return "Saved links" }
         if logical.hasPrefix(".zerus/files/") { return "Files" }
-        let parent = (logical as NSString).deletingLastPathComponent
-        return parent.isEmpty ? "Inbox" : parent
+        return (logical as NSString).deletingLastPathComponent
     }
     var pinned: Bool { property("zerus-pinned")?.lowercased() == "true" }
     var archived: Bool { property("zerus-archived")?.lowercased() == "true" }
@@ -125,6 +126,8 @@ struct VaultSnapshot: Sendable {
     var folders: [String] = []
     var folderIcons: [String: String] = [:]
     var folderIssue: String?
+    /// `.zerus/note-defaults.json`, read with every scan.
+    var noteDefaultsBytes: Data?
     #if os(macOS)
     var macFolderIconBytes: Data?
     #endif
@@ -443,12 +446,12 @@ actor VaultFiles {
         var icons: [String: String] = [:], folderIssue: String?, iconBytes: Data?
         do { let snapshot = try folderIconSnapshot(); icons = snapshot.icons; iconBytes = snapshot.bytes }
         catch { folderIssue = "Folder icons could not be read. Their original file is preserved. " + error.localizedDescription }
-        return VaultSnapshot(notes: notes.sorted { $0.modified > $1.modified }, files: files.sorted(), fileDates: fileDates, folders: folders.sorted(), folderIcons: icons, folderIssue: folderIssue, macFolderIconBytes: iconBytes)
+        return VaultSnapshot(notes: notes.sorted { $0.modified > $1.modified }, files: files.sorted(), fileDates: fileDates, folders: folders.sorted(), folderIcons: icons, folderIssue: folderIssue, noteDefaultsBytes: noteDefaultsBytes(), macFolderIconBytes: iconBytes)
         #else
         var icons: [String: String] = [:], folderIssue: String?
         do { icons = try folderIconSnapshot().icons }
         catch { folderIssue = "Folder icons could not be read. Their original file is preserved. " + error.localizedDescription }
-        return VaultSnapshot(notes: notes.sorted { $0.modified > $1.modified }, files: files.sorted(), fileDates: fileDates, folders: folders.sorted(), folderIcons: icons, folderIssue: folderIssue)
+        return VaultSnapshot(notes: notes.sorted { $0.modified > $1.modified }, files: files.sorted(), fileDates: fileDates, folders: folders.sorted(), folderIcons: icons, folderIssue: folderIssue, noteDefaultsBytes: noteDefaultsBytes())
         #endif
     }
 }

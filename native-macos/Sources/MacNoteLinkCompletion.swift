@@ -94,7 +94,7 @@ extension VaultFiles {
         let matches = snapshot.notes.filter { !$0.trashed && $0.title.localizedCaseInsensitiveCompare(title) == .orderedSame }
         if matches.count == 1 { return matches[0] }
         guard matches.isEmpty else { throw VaultFailure(message: "More than one note has this title. Choose a specific note from the suggestions.") }
-        let directory = folder.isEmpty || folder.hasPrefix(".") ? "Inbox" : folder
+        let directory = folder.isEmpty || folder.hasPrefix(".") ? NativeDefaultNoteFolder.resolve(stored: NativeDefaultNoteFolder.stored(snapshot.noteDefaultsBytes), legacy: nil, folders: snapshot.folders) : folder
         let filename = NativeNoteRename.suggestedFilename(title, path: "Untitled.md"), path = directory + "/" + filename
         guard !snapshot.notes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) else { throw VaultFailure(message: "That filename already exists. Choose another title.") }
         let content = "---\nzerus-id: " + UUID().uuidString.lowercased() + "\n---\n# " + title + "\n\n"

@@ -14,7 +14,7 @@ struct NativeExternalTransferSheet: View {
     let workspaceID: UUID
     var pending: NativeExternalMoveRecord? = nil
     var originalRemoved: () -> Void = {}
-    @State private var folder = "Inbox"
+    @State private var folder = ""
     @State private var review: NativeExternalTransferReview?
     @State private var outcome: NativeExternalTransferOutcome?
     @State private var issue: String?
@@ -69,7 +69,7 @@ struct NativeExternalTransferSheet: View {
                         Text(mode == .copy ? "Create an independent note in the open vault, including its local images and linked files." : "Move this Markdown file into the open vault after reviewing its portable copy.").foregroundStyle(.secondary)
                         if pending == nil {
                             Picker("Folder", selection: $folder) {
-                                ForEach(Array(Set(["Inbox", folder] + vault.folders)).sorted(), id: \.self) { Text($0).tag($0) }
+                                ForEach(Array(Set(["", folder] + vault.folders)).sorted(), id: \.self) { Text(NativeVaultRoot.label($0)).tag($0) }
                             }.accessibilityIdentifier("external.transfer.folder")
                         }
                         Button("Review " + (mode == .copy ? "copy" : "move")) { prepare() }.accessibilityIdentifier("external.transfer.review")
@@ -82,7 +82,7 @@ struct NativeExternalTransferSheet: View {
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(outcome == nil ? "Cancel" : "Done") { work?.cancel(); dismiss() }.disabled(committing).accessibilityIdentifier("external.transfer.done") } }
             .interactiveDismissDisabled(committing)
-            .task { if pending == nil { folder = NativeNoteDefaults.load(vault.activeVaultID) } }
+            .task { if pending == nil { folder = vault.defaultNoteFolder } }
             .task(id: review?.id) { await loadPreviewImages() }
             .fullScreenCover(item: $openedCopy) { NativeNoteNavigationView(navigation: $0.navigation) }
             .onDisappear { if !committing { work?.cancel() } }

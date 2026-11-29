@@ -46,7 +46,7 @@ extension VaultFiles {
         if let raw = args["title"] { guard let text = raw as? String else { throw VaultFailure(message: "Use a single-line title.") }; title = try NativeNoteRename.cleanTitle(text) } else { title = nil }
         var destination = source.path
         if let raw = args["typePath"] {
-            guard let parts = raw as? [String], parts.count <= 8, parts.allSatisfy({ !$0.isEmpty && !$0.contains("/") && !$0.contains("\\") }) else { throw VaultFailure(message: "Use a folder path array, or [] for Inbox.") }
+            guard let parts = raw as? [String], parts.count <= 8, parts.allSatisfy({ !$0.isEmpty && !$0.contains("/") && !$0.contains("\\") }) else { throw VaultFailure(message: "Use a folder path array, or [] for the vault root.") }
             let folder = parts.joined(separator: "/"); try NativePropertyDefinition.validateOwner(folder)
             destination = (folder.isEmpty ? "" : folder + "/") + (source.path as NSString).lastPathComponent
             if destination != source.path {

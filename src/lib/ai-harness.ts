@@ -1,3 +1,4 @@
+import { FALLBACK_DEFAULT_FOLDER } from "./note-defaults";
 import {
   getNoteProperties,
   noteBody,
@@ -46,6 +47,8 @@ export interface NotesAgentPort {
   permitsRead?: (note: Note) => boolean;
   permitsWrite?: (note: Note) => boolean;
   permitsCreate?: (typePath: string[]) => boolean;
+  /** Vault default type for notes created without an explicit type. */
+  defaultNoteType?: () => string[];
   notes(): Note[];
   hydrate(): Promise<void>;
   writable(): Promise<boolean>;
@@ -294,7 +297,7 @@ export class NotesAgentRuntime {
       const typePath =
         call.arguments.typePath ??
         (this.run.createTypes[0] === "*"
-          ? ["inbox"]
+          ? (this.port.defaultNoteType?.() ?? [FALLBACK_DEFAULT_FOLDER])
           : this.run.createTypes[0]?.split("/"));
       if (
         !typePath?.length ||

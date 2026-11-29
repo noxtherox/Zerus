@@ -148,6 +148,7 @@ private struct MacSettingsHelp: View {
 
 private struct MacGeneralSettingsPane: View {
     @AppStorage("zerus.mac.dateFormat") private var dateFormat = "DD/MM/YYYY"
+    @AppStorage(NativeNoteSort.preferenceKey) private var defaultSort = NativeNoteSort.fallback.rawValue
     private var version: String {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "—"
@@ -160,6 +161,16 @@ private struct MacGeneralSettingsPane: View {
                 Picker(selection: Binding(get: { MacNumericDateFormat.validated(dateFormat).rawValue }, set: { dateFormat = $0 })) {
                     ForEach(MacNumericDateFormat.allCases, id: \.self) { format in Text(format.rawValue + " · " + format.calendarDay("2026-12-31")).tag(format.rawValue) }
                 } label: { Text("Date format"); MacSettingsHelp("Used for date and completion date fields on this Mac.") }
+            }
+            Section("Notes") {
+                Picker(selection: Binding(get: { NativeNoteSort(rawValue: defaultSort)?.rawValue ?? NativeNoteSort.fallback.rawValue }, set: { next in
+                    let previous = NativeNoteSort.preferred
+                    defaultSort = next
+                    MacWorkspace.adoptPreferredSort(replacing: previous)
+                })) {
+                    ForEach(NativeNoteSort.allCases) { Text($0.rawValue).tag($0.rawValue) }
+                } label: { Text("Default sort"); MacSettingsHelp("Used by note lists that have no sort of their own. Folder views keep the sort saved in the vault.") }
+                .accessibilityIdentifier("settings.defaultSort")
             }
             Section {
                 LabeledContent("Notes") { Text("Markdown files in your vault") }

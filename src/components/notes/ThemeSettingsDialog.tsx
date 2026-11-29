@@ -73,7 +73,8 @@ import {
   saveInterfaceZoom,
   type InterfaceZoom,
 } from "@/lib/interface-preferences";
-import { DEFAULT_TYPE, noteTitle, typeKey } from "@/lib/note-utils";
+import { noteTitle, typeKey } from "@/lib/note-utils";
+import { defaultNoteTypeOptions, FALLBACK_DEFAULT_FOLDER } from "@/lib/note-defaults";
 import {
   DEFAULT_NOTE_ALIGNMENT,
   DEFAULT_NOTE_WIDTH,
@@ -136,7 +137,7 @@ interface ThemeSettingsDialogProps {
   defaultNoteType: string[];
   hideSubtypeNotes: boolean;
   existingTypePaths: string[][];
-  onDefaultNoteTypeChange: (typePath: string[]) => void;
+  onDefaultNoteTypeChange: (typePath: string[] | null) => void;
   onHideSubtypeNotesChange: (hidden: boolean) => void;
 }
 
@@ -304,15 +305,7 @@ export function ThemeSettingsDialog({
     (saved) =>
       saved.name.toLocaleLowerCase() === cleanThemeName.toLocaleLowerCase(),
   );
-  const typeOptions = [
-    DEFAULT_TYPE,
-    ...existingTypePaths,
-    defaultNoteType,
-  ].filter(
-    (path, index, paths) =>
-      paths.findIndex((candidate) => typeKey(candidate) === typeKey(path)) ===
-      index,
-  );
+  const typeOptions = defaultNoteTypeOptions(defaultNoteType, existingTypePaths);
 
   const reviewMetadata = async (installCli: boolean) => {
     if (!isDesktop || !location || status !== "ready" || cliBusy) return;
@@ -670,8 +663,10 @@ export function ThemeSettingsDialog({
               Default type
             </label>
             <p className="mb-3 mt-0.5 text-xs text-muted-foreground">
-              Used when you create a note from All Notes. If you do not choose
-              one, Inbox is used.
+              Used when you create a note from All Notes. Saved in the vault
+              and shared by all devices; the folder is created when a note is
+              first saved there. If you don't choose one,{" "}
+              {FALLBACK_DEFAULT_FOLDER} is used.
             </p>
             <Select
               value={defaultTypeKey}
@@ -688,8 +683,8 @@ export function ThemeSettingsDialog({
                   const key = typeKey(path);
                   return (
                     <SelectItem key={key} value={key}>
-                      {key === typeKey(DEFAULT_TYPE)
-                        ? "Inbox (default)"
+                      {key === defaultTypeKey
+                        ? `${path.join(" / ")} (default)`
                         : path.join(" / ")}
                     </SelectItem>
                   );

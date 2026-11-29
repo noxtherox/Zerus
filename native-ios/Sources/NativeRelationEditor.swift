@@ -10,6 +10,7 @@ struct NativeRelationEditor: View {
     @Environment(VaultStore.self) private var vault
     @Environment(\.dismiss) private var dismiss
     let edit: NativeRelationEdit
+    var openNote: ((NoteDocument) -> Void)? = nil
     @State private var snapshot: NativeRelationSnapshot?
     @State private var definition: NativePropertyDefinition?
     @State private var selected = Set<String>()
@@ -22,6 +23,10 @@ struct NativeRelationEditor: View {
     @State private var failure: String?
     @State private var plan: NativeRelationPlan?
     @State private var reviewing = false
+    @State private var initialSelection = Set<String>()
+    @State private var initialRetained = Set<String>()
+    @State private var pendingOpen: NoteDocument?
+    private var hasChanges: Bool { selected != initialSelection || retained != initialRetained }
     private var selectedNotes: [NoteDocument] { (snapshot?.notes ?? []).filter { selected.contains($0.path) }.sorted { ($0.title, $0.path) < ($1.title, $1.path) } }
     private var candidates: [NoteDocument] {
         guard let snapshot, let definition else { return [] }
@@ -44,7 +49,7 @@ struct NativeRelationEditor: View {
                     Section {
                         if selectedNotes.isEmpty && retained.isEmpty { Text("No linked notes").foregroundStyle(.secondary) }
                         ForEach(selectedNotes) { note in
-                            Button { selected.remove(note.path); searchFocused = false } label: { row(note, selected: true) }.buttonStyle(.plain).accessibilityIdentifier("relation.selected." + note.path)
+                            row(note, selected: true, identifier: "relation.selected." + note.path) { selected.remove(note.path); searchFocused = false }
                         }
                         ForEach(unresolved.filter { retained.contains($0) }, id: \.self) { reference in
                             HStack {
@@ -52,16 +57,16 @@ struct NativeRelationEditor: View {
                                 Spacer(); Button { retained.remove(reference) } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove unresolved reference " + reference)
                             }
                         }
-                    } header: { Text("Selected") } footer: { Text("Tap a selected note to unlink it. Its other relations stay intact. Unresolved references are retained unless you remove them.") }
+                    } header: { Text("Selected") } footer: { Text("Tap a selected note to unlink it" + (openNote == nil ? "" : ", or tap the arrow to open it") + ". Its other relations stay intact. Unresolved references are retained unless you remove them.") }
                     Section {
                         Toggle("Include archived notes", isOn: $archived).accessibilityIdentifier("relation.archived")
                         if candidates.isEmpty { Text(query.isEmpty ? "No more eligible notes" : "No matching notes").foregroundStyle(.secondary) }
                         ForEach(candidates) { note in
-                            Button {
+                            row(note, selected: false, identifier: "relation.target." + note.path) {
                                 if definition.relationMultiple { selected.insert(note.path) }
                                 else { selected = [note.path]; retained = [] }
                                 searchFocused = false
-                            } label: { row(note, selected: false) }.buttonStyle(.plain).accessibilityIdentifier("relation.target." + note.path)
+                            }
                         }
                     } header: { Text("Choose notes") }
                 } else if failure == nil { ProgressView("Loading relation…") }
@@ -92,6 +97,10 @@ struct NativeRelationEditor: View {
                 }
             }
             .interactiveDismissDisabled(busy)
+            .confirmationDialog("Discard relation changes?", isPresented: Binding(get: { pendingOpen != nil }, set: { if !$0 { pendingOpen = nil } }), titleVisibility: .visible, presenting: pendingOpen) { note in
+                Button("Discard and open \(note.title)", role: .destructive) { pendingOpen = nil; open(note, confirmed: true) }
+                Button("Cancel", role: .cancel) { pendingOpen = nil }
+            } message: { _ in Text("Your unsaved changes to this relation will be lost.") }
             .task { await reload() }
             .confirmationDialog("Update this relation?", isPresented: $reviewing, titleVisibility: .visible) {
                 Button("Save paired links") { commit() }
@@ -101,14 +110,31 @@ struct NativeRelationEditor: View {
             }
         }
     }
-    private func row(_ note: NoteDocument, selected: Bool) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(note.title).foregroundStyle(.primary)
-                Text(note.folder + (note.trashed ? " · Recently Deleted" : note.archived ? " · Archived" : "")).font(.caption).foregroundStyle(.secondary)
+    private func row(_ note: NoteDocument, selected: Bool, identifier: String, toggle: @escaping () -> Void) -> some View {
+        HStack(spacing: 14) {
+            Button(action: toggle) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(note.title).foregroundStyle(.primary)
+                        Text(NativeVaultRoot.label(note.folder) + (note.trashed ? " · Recently Deleted" : note.archived ? " · Archived" : "")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? Color.accentColor : .secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.borderless).accessibilityIdentifier(identifier)
+            if openNote != nil {
+                Button { open(note) } label: { Image(systemName: "arrow.up.right.circle").font(.title3).foregroundStyle(.secondary) }
+                    .buttonStyle(.borderless).accessibilityLabel("Open " + note.title).accessibilityIdentifier("relation.open." + note.path)
             }
-            Spacer(); Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? Color.accentColor : .secondary)
-        }.contentShape(Rectangle())
+        }
+        .contextMenu { if openNote != nil { Button("Open note", systemImage: "arrow.up.right") { open(note) } } }
+    }
+    private func open(_ note: NoteDocument, confirmed: Bool = false) {
+        guard let openNote, !busy else { return }
+        if hasChanges && !confirmed { pendingOpen = note; return }
+        searchFocused = false
+        dismiss()
+        openNote(note)
     }
     private func reload() async {
         busy = true
@@ -118,6 +144,7 @@ struct NativeRelationEditor: View {
             let selection = try value.selection()
             definition = try value.definition(); snapshot = value
             selected = selection.paths; unresolved = selection.unresolved; retained = Set(selection.unresolved); failure = nil
+            initialSelection = selected; initialRetained = retained
         } catch { snapshot = nil; definition = nil; failure = error.localizedDescription }
     }
     private func prepare() {

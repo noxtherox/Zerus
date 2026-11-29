@@ -52,6 +52,7 @@
     "macos:native:appcast": "node scripts/native-macos-appcast.mjs",
     "macos:native:channel": "node scripts/native-macos.mjs channel",
     "macos:release": "node scripts/macos-release.mjs",
+    "clean:builds": "node scripts/clean-builds.mjs",
     "macos:tauri:build": "node scripts/desktop-build.mjs",
     "macos:tauri:build:local": "node scripts/desktop-build.mjs --local",
     "macos:tauri:verify": "node scripts/verify-macos-build.mjs",
@@ -71,6 +72,9 @@
     "ios:tauri:new-build": "node scripts/ios-new-build.mjs",
     "ios:tauri:testflight": "node scripts/testflight.mjs",
     "ios:native:verify": "node scripts/verify-native-ios-config.mjs",
+    "ios:preview": "node scripts/ios-preview.mjs",
+    "ios:preview:status": "node scripts/ios-preview.mjs status",
+    "ios:preview:release": "node scripts/ios-preview.mjs release",
     "ios:shared:test": "swift test --package-path packages/apple/ChatGPTCore"
   },
   "dependencies": {

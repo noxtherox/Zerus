@@ -23,7 +23,7 @@ extension MacWorkspace {
         guard origin == workspaceID, external.selected === session, !session.dirty, !session.conflict, session.failure == nil else {
             throw VaultFailure(message: session.failure ?? "The file or destination changed. Save the original and review the copy again.")
         }
-        let review = try await io.prepareExternalTransfer(session.snapshot, project: session.project, folder: folder, mode: mode, workspaceID: origin, inboxIsRoot: false)
+        let review = try await io.prepareExternalTransfer(session.snapshot, project: session.project, folder: folder, mode: mode, workspaceID: origin)
         try Task.checkCancellation()
         guard origin == workspaceID, external.selected === session, !session.dirty,
               session.snapshot.bytes == review.source.bytes else { throw VaultFailure(message: "The file or vault changed while preparing the copy. Review it again.") }
@@ -163,7 +163,7 @@ struct MacExternalTransferView: View {
                 Text(mode == .copy ? "Create an independent note in the open vault, including its local images and linked files. Save changes to the original before preparing this copy." : "Move this Markdown file into the open vault. Review the destination and attachments before removing the original.").foregroundStyle(.secondary)
                 LabeledContent("Vault", value: workspace.vaultTitle)
                 if pending == nil {
-                    Picker("Folder", selection: $folder) { ForEach(folders, id: \.self) { MacFolderLabel(path: $0.isEmpty ? "Vault root" : $0, icon: workspace.folderIcon($0)).tag($0) } }.disabled(!newFolder.isEmpty)
+                    Picker("Folder", selection: $folder) { ForEach(folders, id: \.self) { MacFolderLabel(path: NativeVaultRoot.label($0), icon: workspace.folderIcon($0)).tag($0) } }.disabled(!newFolder.isEmpty)
                     TextField("New folder (optional, e.g. Projects/Research)", text: $newFolder).textFieldStyle(.roundedBorder)
                 }
                 Button(mode == .copy ? "Review copy" : "Review move") { prepare() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)

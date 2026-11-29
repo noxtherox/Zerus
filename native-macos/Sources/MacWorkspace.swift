@@ -41,6 +41,8 @@ final class MacWorkspace {
     private(set) var fileMappings: NativeFileMappings?
     private(set) var folderIcons: [Data: String] = [:]
     private var folderIconBytes: Data?
+    /// `.zerus/note-defaults.json` from the latest scan (see `defaultNoteFolder`).
+    private(set) var noteDefaultsBytes: Data?
     private(set) var folderIconIssue: String?
     var settingsImport: MacDesktopSettingsReview?
     var printRequest: MacExportRequest?
@@ -597,7 +599,7 @@ final class MacWorkspace {
             let savedNavigation: Data?
             if let current = UserDefaults.standard.data(forKey: key) { savedNavigation = current }
             else { savedNavigation = try MacNavigationArchive.data(forKey: key) }
-            navigationState = savedNavigation.flatMap { try? JSONDecoder().decode(MacNavigationState.self, from: $0) } ?? .init()
+            navigationState = (savedNavigation.flatMap { try? JSONDecoder().decode(MacNavigationState.self, from: $0) } ?? .init(followsPreferredSort: true)).migratingPreferredSort()
             if cached == nil { navigationState = navigationState.validated(notes: notes, folders: folders) }
             tabs = navigationState.tabs; pinnedTabs = (navigationState.pinnedTabs ?? []).intersection(Set(tabs)); restoreCollection(navigationState.currentCollection, folder: navigationState.currentCollectionIsFolder); inspector = navigationState.inspector; keptFolders = navigationState.keptFolders; collapsedFolders = navigationState.collapsedFolders
             let restoredActive = navigationState.active
@@ -627,6 +629,7 @@ final class MacWorkspace {
     func apply(_ snapshot: VaultSnapshot, cache: Bool = true) {
         snapshotRevision += 1
         adoptFolderIcons(snapshot)
+        if noteDefaultsBytes != snapshot.noteDefaultsBytes { noteDefaultsBytes = snapshot.noteDefaultsBytes }
         // String equality is Unicode-canonical; inventory identity must retain
         // exact spellings even when a provider preserves modification dates.
         let sameNotes = notes.elementsEqual(snapshot.notes) { left, right in
@@ -646,7 +649,7 @@ final class MacWorkspace {
     }
     private func cacheCurrentSnapshot() {
         guard let identity = startupIdentity else { return }
-        let value = MacStartupSnapshot(snapshot: .init(notes: notes, files: files, fileDates: collectionFileDates, folders: folders, folderIssue: folderIconIssue, macFolderIconBytes: folderIconBytes), schema: schema?.bytes, views: sharedViews?.bytes, tasks: startupTaskData)
+        let value = MacStartupSnapshot(snapshot: .init(notes: notes, files: files, fileDates: collectionFileDates, folders: folders, folderIssue: folderIconIssue, noteDefaultsBytes: noteDefaultsBytes, macFolderIconBytes: folderIconBytes), schema: schema?.bytes, views: sharedViews?.bytes, tasks: startupTaskData)
         let previous = cacheWrite, requested = DispatchTime.now().uptimeNanoseconds
         cacheWrite = Task { await previous?.value; await MacStartupCache.shared.store(value, identity: identity, requested: requested) }
     }
@@ -756,6 +759,7 @@ final class MacWorkspace {
             }
 
         } catch { if origin == generation, epoch == metadataEpoch { issue = error.localizedDescription } }
+        if origin == generation { await migrateLegacyDefaultNoteFolder() }
         if origin == generation { await refreshPaneLayout(); cacheCurrentSnapshot() }
     }
     func adoptCLISetupSnapshot(_ snapshot: VaultSnapshot, changes: [VaultFileChange]) async {
@@ -961,14 +965,19 @@ final class MacWorkspace {
             "workspace": workspaceID.uuidString, "folders": folders,
             "navigation": try encoder.encode(navigationState).base64EncodedString(),
             "savedNavigation": UserDefaults.standard.data(forKey: MacNavigationState.key(root))?.base64EncodedString() ?? "",
-            "defaultFolder": UserDefaults.standard.object(forKey: MacNewNotePreferences.key(root)) ?? NSNull(),
+            "defaultFolder": defaultNoteFolder,
             "order": UserDefaults.standard.object(forKey: MacFolderOrdering.key(root)) ?? NSNull()
         ]
         return try JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
     }
-    func applyImportedVaultPreferences(_ source: MacDesktopSettingsSnapshot.Vault) {
-        guard let root else { return }
-        UserDefaults.standard.set(source.defaultNoteFolder, forKey: MacNewNotePreferences.key(root))
+    func applyImportedVaultPreferences(_ source: MacDesktopSettingsSnapshot.Vault) async throws {
+        guard let root, let io else { return }
+        // The default folder is a vault setting shared by every device.
+        let origin = workspaceID
+        let bytes = try await io.setDefaultNoteFolder(try NativeDefaultNoteFolder.clean(source.defaultNoteFolder))
+        guard origin == workspaceID else { return }
+        UserDefaults.standard.removeObject(forKey: MacNewNotePreferences.key(root))
+        adoptNoteDefaults(bytes)
         let order = source.folderOrder.filter { path in folders.contains { MacFolderOrdering.samePath($0, path) } }
         persistFolderOrder(order)
         for peer in Self.windows.compactMap(\.value) where peer.root.map(MacFolderOrdering.key) == MacFolderOrdering.key(root) {
@@ -981,6 +990,19 @@ final class MacWorkspace {
             peer.collapsedFolders = peer.collapsedFolders.filter { parent in !peer.keptFolders.contains { MacFolderOrdering.within($0, parent) } }
             if peer.folderCollection { peer.hideSubtypes = source.hideSubtypeNotes }
             peer.restoringNavigation = previous; peer.persistNavigation(); peer.preferenceRevision &+= 1
+        }
+    }
+    /// Views still showing the previous favourite sort follow the new one;
+    /// views with a different, explicitly chosen sort keep it.
+    static func adoptPreferredSort(replacing previous: NativeNoteSort) {
+        let next = NativeNoteSort.preferred
+        guard next != previous else { return }
+        for window in windows.compactMap(\.value) {
+            for (key, state) in window.navigationState.collections where key.hasPrefix("view:") && state.sort == previous.rawValue {
+                window.navigationState.collections[key]?.sort = nil
+            }
+            if !window.folderCollection && window.filters.sort == previous { window.filters.sort = next }
+            window.persistNavigation()
         }
     }
     func persistNavigation(deferWrite: Bool = false) {
@@ -1019,7 +1041,7 @@ final class MacWorkspace {
         let stored = navigationState.collections[(folder ? "folder:" : "view:") + value]
         let state = stored ?? .init(hideSubtypes: folder ? navigationState.importedHideSubtypes ?? false : false)
         collectionLayout = (folder ? sharedViews?.layout(value) : nil) ?? state.layout ?? .init()
-        destination = value; folderCollection = folder; query = state.query; filters = (folder ? sharedViews?.filters(value) : nil) ?? stored?.filters ?? (folder ? .init(sort: .createdDescending) : state.filters); viewMode = (folder ? sharedViews?.mode(value) : nil) ?? state.mode; hideSubtypes = state.hideSubtypes
+        destination = value; folderCollection = folder; query = state.query; filters = (folder ? sharedViews?.filters(value) : nil) ?? stored?.filters ?? state.filters; viewMode = (folder ? sharedViews?.mode(value) : nil) ?? state.mode; hideSubtypes = state.hideSubtypes
         clearCollectionSelection(); filterDraft = false; savedViews = folder ? namedViews?.entries(value) ?? [] : []; restoringNavigation = current
     }
     private func adoptSharedView(_ snapshot: MacViewSnapshot, owner: String) {
@@ -1198,7 +1220,7 @@ final class MacWorkspace {
         guard await save(), let note = notes.first(where: { $0.path == path }) else { return }
         persistNavigation()
         if !preserveCollection, !collection.contains(where: { $0.path == path }) {
-            // Root notes display “Inbox”, but do not live in an Inbox directory.
+            // Root notes have no folder collection of their own.
             // Imported root notes must open in a collection that includes them.
             let filed = note.path.contains("/")
             let target = note.trashed ? "Trash" : note.folder == "Saved links" ? "Links" : note.folder == "Files" ? "Files" : filed ? note.folder : "All Notes"
@@ -1353,8 +1375,9 @@ final class MacWorkspace {
         let origin = generation
         do {
             let name = try NativeNoteRename.cleanTitle(title)
-            var path = directory + "/" + name + ".md", number = 2
-            while notes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) { path = directory + "/" + name + " \(number).md"; number += 1 }
+            let parent = directory.isEmpty ? "" : directory + "/"
+            var path = parent + name + ".md", number = 2
+            while notes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) { path = parent + name + " \(number).md"; number += 1 }
             let noteID = UUID().uuidString.lowercased()
             let text = "---\nzerus-id: \(noteID)\n---\n# \(name)\n\n"
             try await io.write(path, data: Data(text.utf8), expected: nil)
@@ -1369,6 +1392,14 @@ final class MacWorkspace {
         } catch { issue = error.localizedDescription; return nil }
     }
     func folderIcon(_ folder: String) -> String? { folderIcons[Data(folder.utf8)] }
+    /// Publishes a written `.zerus/note-defaults.json` to every window of this vault.
+    func adoptNoteDefaults(_ bytes: Data?) {
+        for peer in Self.windows.compactMap(\.value) where peer.root?.resolvingSymlinksInPath().standardizedFileURL == root?.resolvingSymlinksInPath().standardizedFileURL {
+            guard peer.noteDefaultsBytes != bytes else { continue }
+            peer.snapshotRevision += 1; peer.refreshID = nil
+            peer.noteDefaultsBytes = bytes; peer.cacheCurrentSnapshot()
+        }
+    }
     private func adoptFolderIcons(_ snapshot: VaultSnapshot) {
         if folderIconBytes != snapshot.macFolderIconBytes {
             let icons = (try? MacFolderIconSnapshot(root: root ?? URL(fileURLWithPath: "/"), bytes: snapshot.macFolderIconBytes))?.icons ?? [:]
@@ -1439,9 +1470,10 @@ final class MacWorkspace {
         guard !busy, !preparingToClose else { throw VaultFailure(message: "Finish the current change before renaming a folder.") }
         busy = true; defer { busy = false }
         guard plan.snapshot.schema.root == root, plan.snapshot.schema.workspaceID == generation, let io, await save(), plan.snapshot.schema.workspaceID == generation else { throw VaultFailure(message: "The vault changed or saving is blocked. Review the folder again.") }
+        let previousDefault = defaultNoteFolder
         let snapshot = try await io.applyFolderRename(plan)
         guard plan.snapshot.schema.workspaceID == generation, plan.snapshot.schema.root == root else { throw VaultFailure(message: "The folder was renamed in its original vault. Reopen that vault to refresh its folders.") }
-        remapDefaultNoteFolder(from: plan.source, to: plan.destination)
+        await updateDefaultNoteFolder(from: plan.source, to: plan.destination, effective: previousDefault)
         persistFolderOrder(folderOrder.map { NativeFolderPath.remap($0, from: plan.source, to: plan.destination) })
         restoringNavigation = true
         let source = plan.source, target = plan.destination, oldSelected = selection
@@ -1466,11 +1498,12 @@ final class MacWorkspace {
         guard !busy, !preparingToClose else { throw VaultFailure(message: "Finish the current change before changing a folder.") }
         busy = true; defer { busy = false }
         guard plan.root == root, plan.workspaceID == generation, let io, await save(), plan.workspaceID == generation else { throw VaultFailure(message: "The vault changed or saving is blocked. Review the folder again.") }
+        let previousDefault = defaultNoteFolder
         let snapshot = try await io.applyFolderTrash(plan)
         guard plan.workspaceID == generation, plan.root == root else { throw VaultFailure(message: "The folder change was saved in its original vault. Reopen that vault to refresh its folders.") }
         apply(snapshot)
         if plan.action == .trash {
-            remapDefaultNoteFolder(from: plan.entry.record.folder, to: nil)
+            await updateDefaultNoteFolder(from: plan.entry.record.folder, to: nil, effective: previousDefault)
             let path = plan.entry.record.folder
             persistFolderOrder(folderOrder.filter { $0 != path && !$0.hasPrefix(path + "/") })
             keptFolders = keptFolders.filter { $0 != path && !$0.hasPrefix(path + "/") }

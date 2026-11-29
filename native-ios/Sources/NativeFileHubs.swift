@@ -145,7 +145,7 @@ extension VaultFiles {
     func saveFileHub(basis: VaultSnapshot, note: NoteDocument?, original: NativeFileHub?, reference: NativeFileHub?, title: String, folder: String, source: NativeFileLease?, storage: NativeFileStorage, locations: NativeFileLocations? = nil) throws -> NoteDocument {
         let id = note?.stableID ?? UUID().uuidString.lowercased()
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: #"[\r\n]+"#, with: " ", options: .regularExpression)
-        var path = note?.path ?? ((folder == "Inbox" ? "" : folder + "/") + Self.fileNoteName(clean.isEmpty ? "Document" : clean) + ".md")
+        var path = note?.path ?? ((NativeVaultRoot.isRoot(folder) ? "" : folder + "/") + Self.fileNoteName(clean.isEmpty ? "Document" : clean) + ".md")
         if note == nil {
             let base = String(path.dropLast(3)); var count = 2
             while try basis.notes.contains(where: { $0.path == path }) || FileManager.default.fileExists(atPath: url(for: path).path) { path = base + " \(count).md"; count += 1 }

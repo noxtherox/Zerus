@@ -975,4 +975,29 @@ final class NativeVaultTests: XCTestCase {
         XCTAssertFalse(deleted, "Deleting a stale task must not remove a newly linked note relationship")
         let unchanged = try await vault.read(".zerus/tasks.json"); XCTAssertEqual(unchanged, changedBytes)
     }
+
+    func testInventoryCacheSurvivesRelaunchAndRereadsChangedNotes() async throws {
+        let cacheDirectory = root.appendingPathComponent(".cache-test", isDirectory: true), vault = root.appendingPathComponent("Vault café", isDirectory: true), key = vault.standardizedFileURL.path
+        let stamp = Date(timeIntervalSinceReferenceDate: 800_000_000.123456)
+        let entry = NativeInventoryEntry(path: "Inbox/Note.md", modified: stamp, created: nil, changed: stamp, size: 12)
+        let other = NativeInventoryEntry(path: "Other.md", modified: stamp, created: nil, changed: stamp, size: 3)
+        let text = "\u{FEFF}# Note\r\nbody"
+        let first = NativeInventoryCache(directory: cacheDirectory), now = Date()
+        XCTAssertTrue(first.needsFullRead(root: key, now: now))
+        first.store(root: key, entries: [entry, other], notes: [.init(path: entry.path, content: text, modified: stamp), .init(path: other.path, content: "abc", modified: stamp)], full: true, now: now)
+        first.drain()
+
+        // A new process reuses unchanged notes without a full read.
+        let relaunched = NativeInventoryCache(directory: cacheDirectory), later = now.addingTimeInterval(3600)
+        XCTAssertFalse(relaunched.needsFullRead(root: key, now: later))
+        XCTAssertEqual(relaunched.content(root: key, entry: entry, now: later)?.unicodeScalars.elementsEqual(text.unicodeScalars), true)
+        let touched = NativeInventoryEntry(path: other.path, modified: stamp, created: nil, changed: stamp.addingTimeInterval(1), size: 3)
+        XCTAssertNil(relaunched.content(root: key, entry: touched, now: later))
+        XCTAssertNil(relaunched.content(root: "/elsewhere", entry: entry, now: later))
+        // The periodic full read still applies after the restored copy ages.
+        XCTAssertTrue(relaunched.needsFullRead(root: key, now: later.addingTimeInterval(NativeInventoryCache.fullReadInterval)))
+
+        relaunched.forget(vault); relaunched.drain()
+        XCTAssertTrue(NativeInventoryCache(directory: cacheDirectory).needsFullRead(root: key, now: later))
+    }
 }

@@ -130,6 +130,7 @@ import {
   getLegacyNoteFlags,
   getPropertySchemas,
   getNoteConflict,
+  getDefaultNoteType,
   initStore,
   moveExternalNoteToVault,
   moveNotesToType,
@@ -143,6 +144,7 @@ import {
   restoreNote,
   savePastedImage,
   saveTypeViewPreset,
+  setDefaultNoteType,
   setNoteType,
   synchronizeDesktopFiles,
   switchDesktopVault,
@@ -1338,6 +1340,57 @@ describe("external note store workflow", () => {
       deleteTypeViewPreset("work", added.id);
       expect(await flushPendingWrites()).toBe(true);
       expect(JSON.parse(await readFile(presetsPath, "utf8"))).toEqual({ other: [other] });
+    } finally {
+      await switchDesktopVault(vault);
+    }
+  });
+
+  it("keeps the default type in the vault, migrating this device's legacy value once", async () => {
+    const defaultsVault = join(root, "defaults-vault");
+    const defaultsPath = join(defaultsVault, ".zerus", "note-defaults.json");
+    const legacyKey = `zerus.defaultNoteType.${defaultsVault}`;
+    await mkdir(join(defaultsVault, "Inbox"), { recursive: true });
+    await mkdir(join(defaultsVault, ".zerus"), { recursive: true });
+    await writeFile(join(defaultsVault, "Inbox", "Kept.md"), "# Kept\n", "utf8");
+    // An invalid vault value is ignored, but its unknown keys survive writes.
+    await writeFile(
+      defaultsPath,
+      JSON.stringify({ zeta: { b: 2, a: 1 }, defaultFolder: "assets", version: 1 }),
+      "utf8",
+    );
+    storage.set(legacyKey, JSON.stringify(["Work", "Drafts"]));
+    try {
+      await expect(switchDesktopVault(defaultsVault)).resolves.toBe(true);
+      expect(getDefaultNoteType()).toEqual(["Work", "Drafts"]);
+      await waitFor(() => !storage.has(legacyKey));
+      const migrated = await readFile(defaultsPath, "utf8");
+      expect(JSON.parse(migrated)).toEqual({
+        defaultFolder: "Work/Drafts",
+        version: 1,
+        zeta: { a: 1, b: 2 },
+      });
+      expect(Object.keys(JSON.parse(migrated))).toEqual(["defaultFolder", "version", "zeta"]);
+
+      const created = await createNote(undefined, "# Uses default\n");
+      expect(created?.path).toBe("Work/Drafts/Uses default.md");
+
+      await expect(setDefaultNoteType(["Projects"])).resolves.toBe(true);
+      expect(getDefaultNoteType()).toEqual(["Projects"]);
+      expect(JSON.parse(await readFile(defaultsPath, "utf8")).defaultFolder).toBe("Projects");
+
+      // Reopening reads the shared file; the device key stays gone.
+      await switchDesktopVault(vault);
+      await switchDesktopVault(defaultsVault);
+      expect(getDefaultNoteType()).toEqual(["Projects"]);
+      expect(storage.has(legacyKey)).toBe(false);
+
+      // Without a vault value an existing Inbox keeps its real spelling.
+      await expect(setDefaultNoteType(null)).resolves.toBe(true);
+      expect(getDefaultNoteType()).toEqual(["Inbox"]);
+      expect(JSON.parse(await readFile(defaultsPath, "utf8"))).toEqual({
+        version: 1,
+        zeta: { a: 1, b: 2 },
+      });
     } finally {
       await switchDesktopVault(vault);
     }

@@ -292,7 +292,7 @@ struct NativeLocalAIActionView: View {
 
     private func create(title: String, body: String) {
         Task {
-            let folder = request.path.map { ($0 as NSString).deletingLastPathComponent }.flatMap { $0.isEmpty ? nil : $0 } ?? "Inbox"
+            let folder = request.path.map { ($0 as NSString).deletingLastPathComponent }.flatMap { $0.isEmpty ? nil : $0 } ?? vault.defaultNoteFolder
             let name = title.isEmpty ? "Untitled" : title
             if let note = await vault.createNote(title: name, folder: folder, body: LocalAIActions.bodyWithoutTitle(body, title: name) + "\n", workspace: vault.workspaceID) {
                 dismiss(); openNote(note)

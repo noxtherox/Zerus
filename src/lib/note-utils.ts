@@ -10,7 +10,6 @@ import {
 
 export const TRASH_DIR = ".trash";
 export const MAX_TYPE_DEPTH = 8;
-export const DEFAULT_TYPE: string[] = ["inbox"];
 
 /**
  * A note is a markdown file inside the vault. `path` is its vault-relative

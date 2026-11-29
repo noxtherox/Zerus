@@ -17,7 +17,7 @@ enum MacSharedFilters {
     }
     static func decode(_ value: Any?) -> NativeCollectionFilters {
         let raw = value as? [String: Any] ?? [:]
-        var filters = NativeCollectionFilters(sort: sorts.first { $0.value == raw["sort"] as? String }?.key ?? .createdDescending)
+        var filters = NativeCollectionFilters(sort: sorts.first { $0.value == raw["sort"] as? String }?.key ?? .preferred)
         switch raw["date"] as? String { case "today": filters.date = .today; case "last-7-days": filters.date = .week; case "last-30-days": filters.date = .month; default: break }
         filters.includeArchived = raw["showArchived"] as? Bool ?? false
         filters.matchAnyProperty = raw["propertyMatch"] as? String == "any"

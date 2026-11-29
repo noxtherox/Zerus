@@ -422,7 +422,7 @@ struct NativeChatView: View {
                     }
                     NativeChatAttachmentComposer(chat: chat, workspaceID: workspaceID)
                     HStack {
-                        Button { if scopeChoice == .selected { contextPicker = true } else { agentPermissions = true } } label: { Label(scopeChoice == .vault ? "Entire vault" : scopeChoice == .folder ? "Folder: " + (scopeFolder.isEmpty ? "Inbox" : scopeFolder) : context.isEmpty ? "Add note context" : "\(context.count) \(context.count == 1 ? "note" : "notes") selected", systemImage: "plus.circle") }.disabled(agent.running || chat.running || dictation.active || chat.importingAttachments).accessibilityIdentifier("chat.chooseContext")
+                        Button { if scopeChoice == .selected { contextPicker = true } else { agentPermissions = true } } label: { Label(scopeChoice == .vault ? "Entire vault" : scopeChoice == .folder ? "Folder: " + (NativeVaultRoot.label(scopeFolder)) : context.isEmpty ? "Add note context" : "\(context.count) \(context.count == 1 ? "note" : "notes") selected", systemImage: "plus.circle") }.disabled(agent.running || chat.running || dictation.active || chat.importingAttachments).accessibilityIdentifier("chat.chooseContext")
                         Spacer()
                         if focused {
                             Button("Done") { focused = false }.accessibilityLabel("Dismiss message keyboard").accessibilityIdentifier("chat.keyboard.dismiss")

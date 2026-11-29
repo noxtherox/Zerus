@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { prepareDerivedData } from './build-paths.mjs';
 import { parseDeveloperIdApplications, resolveSigningIdentity, resolveNotaryCredentials } from './macos-release-utils.mjs';
 import { verifyNativeMacApp, verifyNativeMacDmg } from './native-macos-artifact.mjs';
 import { prepareNativeCLI } from './native-macos-cli.mjs';
@@ -21,7 +22,7 @@ if (action === 'channel') {
   process.exit(0);
 }
 const output = resolve('artifacts/native-macos');
-const derived = resolve(output, 'DerivedData');
+const derived = prepareDerivedData('macos');
 const run = (cmd, args) => execFileSync(cmd, args, { stdio: 'inherit' });
 mkdirSync(output, { recursive: true });
 run('xcode-select', ['-p']);

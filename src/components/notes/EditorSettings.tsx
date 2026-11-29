@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { getDefaultNoteType } from "@/store/notes-store";
 import { saveCodeBlocksEnabled, useCodeBlocksEnabled, saveNoteLinkShortcutsEnabled, useNoteLinkShortcutsEnabled } from "@/lib/editor-preferences";
 
 export function EditorSettings({ desktopTransfer = false, vaultLocation }: { desktopTransfer?: boolean; vaultLocation?: string | null }) {
@@ -31,7 +32,7 @@ export function EditorSettings({ desktopTransfer = false, vaultLocation }: { des
     {desktopTransfer ? <div className="mt-3">
       <Button variant="outline" size="sm" disabled={exporting} onClick={async () => {
         setExporting(true); setMessage("");
-        try { const { exportDesktopSettings } = await import("@/lib/desktop-settings-transfer"); if (await exportDesktopSettings(vaultLocation) === "saved") setMessage("Settings exported. In the native Zerus app, choose File → Import Desktop Settings…"); }
+        try { const { exportDesktopSettings } = await import("@/lib/desktop-settings-transfer"); if (await exportDesktopSettings(vaultLocation, getDefaultNoteType()) === "saved") setMessage("Settings exported. In the native Zerus app, choose File → Import Desktop Settings…"); }
         catch { setMessage("Settings could not be exported. Try another destination."); }
         finally { setExporting(false); }
       }}>Export desktop settings…</Button>

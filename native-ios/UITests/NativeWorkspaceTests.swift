@@ -129,7 +129,7 @@ final class NativeWorkspaceTests: NativeJourneyTestCase {
         func create(_ title: String, stage: String) {
             XCTAssertTrue(app.buttons["navigation.newNote"].waitForExistence(timeout: 15)); app.buttons["navigation.newNote"].tap()
             let field = app.textFields["note.title"]; XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap(); field.typeText(title)
-            app.buttons["note.folder"].tap(); app.buttons["Inbox"].tap(); app.buttons["note.create"].tap()
+            app.buttons["note.create"].tap()
             let editor = app.textViews["note.editor"]; XCTAssertTrue(editor.waitForExistence(timeout: 5)); editor.typeText("Collection body must stay intact.")
             app.buttons["Dismiss keyboard"].tap(); app.buttons["Note information"].tap(); app.buttons["property.add"].tap()
             let name = app.textFields["property.name"]; XCTAssertTrue(name.waitForExistence(timeout: 5)); name.tap(); name.typeText("Stage")
@@ -162,20 +162,20 @@ final class NativeWorkspaceTests: NativeJourneyTestCase {
         XCTAssertTrue(beta.waitForExistence(timeout: 5)); XCTAssertTrue(alpha.waitForExistence(timeout: 5))
         XCTAssertLessThan(beta.frame.minY, alpha.frame.minY)
         openNativeFilters(app); app.buttons["collection.folders"].tap()
-        let inbox = app.switches["collection.folder.Inbox"]; XCTAssertTrue(inbox.waitForExistence(timeout: 5)); inbox.switches.firstMatch.tap()
+        let notes = app.switches["collection.folder.Notes"]; XCTAssertTrue(notes.waitForExistence(timeout: 5)); notes.switches.firstMatch.tap()
         app.navigationBars["Folders"].buttons.firstMatch.tap(); closeNativeFilters(app)
         XCTAssertTrue(alpha.waitForExistence(timeout: 5)); alpha.tap()
         let editor = app.textViews["note.editor"]; XCTAssertTrue(editor.waitForExistence(timeout: 5)); XCTAssertTrue((editor.value as? String ?? "").contains("Collection body must stay intact."))
         app.buttons["Close note"].tap(); app.terminate(); app.launch()
         XCTAssertTrue(app.buttons["navigation.newNote"].waitForExistence(timeout: 15))
         openNativeLibrary(app)
-        let folder = app.buttons.containing(.staticText, identifier: "Inbox").firstMatch
+        let folder = app.buttons.containing(.staticText, identifier: "Notes").firstMatch
         XCTAssertTrue(folder.waitForExistence(timeout: 5)); folder.tap()
         openNativeCollectionSettings(app)
         XCTAssertTrue(app.buttons["collection.filters"].waitForExistence(timeout: 5))
         attach(app, name: "Library folder collection has native sort and filters in Settings")
         app.navigationBars["Settings"].buttons["Done"].tap()
-        app.navigationBars["Inbox"].buttons.firstMatch.tap()
+        app.navigationBars["Notes"].buttons.firstMatch.tap()
         app.buttons["library.links"].tap(); openNativeFilters(app)
         XCTAssertTrue(app.buttons["collection.sort"].waitForExistence(timeout: 5)); closeNativeFilters(app)
         app.navigationBars["Saved links"].buttons.firstMatch.tap()
@@ -595,7 +595,7 @@ final class NativeWorkspaceTests: NativeJourneyTestCase {
         let editor = app.textViews["note.editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 5)); editor.typeText("First draft body."); app.buttons["Dismiss keyboard"].tap()
         func history() {
-            app.buttons["Note actions"].tap(); app.buttons["note.history"].tap()
+            app.buttons["Note actions"].tap(); app.buttons["note.historyMenu"].tap(); app.buttons["note.history"].tap()
             XCTAssertTrue(app.navigationBars["Version history"].waitForExistence(timeout: 10))
         }
         history()
@@ -656,7 +656,7 @@ final class NativeWorkspaceTests: NativeJourneyTestCase {
             XCTAssertTrue(editor.waitForExistence(timeout: 5)); editor.typeText("Kept with every revision."); app.buttons["Dismiss keyboard"].tap()
         }
         func revisions() {
-            app.buttons["Note actions"].tap(); app.buttons["note.revisions"].tap()
+            app.buttons["Note actions"].tap(); app.buttons["note.historyMenu"].tap(); app.buttons["note.revisions"].tap()
             let ready = app.buttons["revision.create"].waitForExistence(timeout: 10)
             if !ready { attach(app, name: "Revision presentation after restoring a whole note failed") }
             XCTAssertTrue(ready, app.debugDescription)
@@ -759,7 +759,7 @@ final class NativeWorkspaceTests: NativeJourneyTestCase {
         let editor = app.textViews["note.editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 5)); editor.typeText("Before milestone."); app.buttons["Dismiss keyboard"].tap()
         func revisions() {
-            app.buttons["Note actions"].tap(); app.buttons["note.revisions"].tap()
+            app.buttons["Note actions"].tap(); app.buttons["note.historyMenu"].tap(); app.buttons["note.revisions"].tap()
             XCTAssertTrue(app.buttons["revision.create"].waitForExistence(timeout: 10))
         }
         let confirm = app.buttons["revision.confirm"]

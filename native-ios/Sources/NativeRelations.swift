@@ -94,7 +94,7 @@ private final class NativeRelationPlanner {
         for owner in owners {
             guard let raw = schemas[owner] as? [[String: Any]] else { continue }
             let names = raw.compactMap { ($0["name"] as? String)?.lowercased() }
-            guard Set(names).count == names.count else { throw VaultFailure(message: "\(owner.isEmpty ? "Inbox" : owner) has duplicate property definitions. Resolve them before changing relations.") }
+            guard Set(names).count == names.count else { throw VaultFailure(message: "\(NativeVaultRoot.label(owner)) has duplicate property definitions. Resolve them before changing relations.") }
         }
         return try NativePropertyDefinition.effective(path: path, data: schemaData())
     }

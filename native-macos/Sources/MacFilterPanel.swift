@@ -25,7 +25,7 @@ struct MacFilterPanel: View {
                     }.padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
                 }
                 if showsFolders { DisclosureGroup("Folders") {
-                    VStack(alignment: .leading, spacing: 6) { ForEach(Array(Set(notes.filter { !$0.trashed }.map(\.folder))).sorted(), id: \.self) { folder in Toggle(folder, isOn: Binding(get: { filters.folders.contains(folder) }, set: { enabled in if enabled { filters.folders.insert(folder) } else { filters.folders.remove(folder) } })) } }.macFont(.caption).padding(.top, 6)
+                    VStack(alignment: .leading, spacing: 6) { ForEach(Array(Set(notes.filter { !$0.trashed }.map(\.folder))).sorted(), id: \.self) { folder in Toggle(NativeVaultRoot.label(folder), isOn: Binding(get: { filters.folders.contains(folder) }, set: { enabled in if enabled { filters.folders.insert(folder) } else { filters.folders.remove(folder) } })) } }.macFont(.caption).padding(.top, 6)
                 } }
                 Text("Filters affect this collection. Match any combines property filters with OR; the other controls still apply.").macFont(.caption2).foregroundStyle(.secondary)
             }.padding(20)

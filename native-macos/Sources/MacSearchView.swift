@@ -52,8 +52,8 @@ struct MacSearchView: View {
         guard model.filters.collection == nil || model.filters.collection == .notes else { return [] }
         return semantic.compactMap { hit in
             guard let note = workspace.notes.first(where: { $0.path == hit.path }), !note.trashed, model.filters.archived || !note.archived else { return nil }
-            return NativeSearchItem(id: "semantic:" + hit.path, collection: .notes, title: note.title, text: note.parts.body, location: note.folder,
-                                    folder: note.folder, modified: note.modified, archived: note.archived,
+            return NativeSearchItem(id: "semantic:" + hit.path, collection: .notes, title: note.title, text: note.parts.body, location: NativeVaultRoot.label(note.folder),
+                                    folder: NativeVaultRoot.label(note.folder), modified: note.modified, archived: note.archived,
                                     target: .note(path: note.path, stableID: note.stableID), preview: hit.passage)
         }
     }

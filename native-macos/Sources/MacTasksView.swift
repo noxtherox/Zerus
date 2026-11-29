@@ -162,7 +162,7 @@ private struct MacTaskForm: View {
                         Toggle(isOn: Binding(get: { MacTaskNotes.isLinked(note, ids: task.linkedNoteIDs, notes: store.notes) }, set: { enabled in
                             if enabled { task.linkedNoteIDs.append(MacTaskNotes.token(note, notes: store.notes)) }
                             else { task.linkedNoteIDs.removeAll { token in let matches = MacTaskNotes.matches(token, notes: store.notes); return matches.count == 1 && matches[0].path == note.path } }
-                        })) { VStack(alignment: .leading) { Text(note.title); Text(note.folder).macFont(.caption2).foregroundStyle(.secondary) } }
+                        })) { VStack(alignment: .leading) { Text(note.title); Text(NativeVaultRoot.label(note.folder)).macFont(.caption2).foregroundStyle(.secondary) } }
                     }
                 } }.frame(height: 160)
             }

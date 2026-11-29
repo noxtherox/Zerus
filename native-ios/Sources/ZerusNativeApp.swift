@@ -249,7 +249,7 @@ struct WorkspaceView: View {
     }
     private var compositionFolder: String {
         if tab == 0, case .folder(let folder) = notesPath.last { return folder }
-        return NativeNoteDefaults.load(vault.activeVaultID)
+        return vault.defaultNoteFolder
     }
     private func showLibrary() { libraryOpen = true }
     private func selectLibraryRoute(_ route: NativeNotesRoute) {
@@ -463,13 +463,13 @@ struct NoteRow: View {
             Group {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label(note.folder, systemImage: "folder").fixedSize(horizontal: false, vertical: true)
+                        Label(NativeVaultRoot.label(note.folder), systemImage: "folder").fixedSize(horizontal: false, vertical: true)
                         Text(note.modified, style: .relative).fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
                     HStack(spacing: 6) {
                         Image(systemName: "folder").font(.caption2)
-                        Text(note.folder).lineLimit(1)
+                        Text(NativeVaultRoot.label(note.folder)).lineLimit(1)
                         Text("·")
                         Text(note.modified, style: .relative).lineLimit(1)
                     }
@@ -499,19 +499,22 @@ struct NewNoteView: View {
     @Environment(VaultStore.self) private var vault
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
-    @State private var folder: String
+    @State private var folder: String?
     @State private var creating = false
     @FocusState private var focused: Bool
     let open: (NoteDocument) -> Void
-    init(workspaceID: UUID, folder: String = "Inbox", open: @escaping (NoteDocument) -> Void) {
+    /// `folder` nil starts with the vault's default note folder.
+    init(workspaceID: UUID, folder: String? = nil, open: @escaping (NoteDocument) -> Void) {
         self.workspaceID = workspaceID; self.open = open
-        _folder = State(initialValue: (try? NativeNoteDefaults.folder(folder)) ?? "Inbox")
+        _folder = State(initialValue: folder)
     }
     var body: some View {
         NavigationStack {
             Form {
                 TextField("Give your note a title", text: $title).focused($focused).accessibilityIdentifier("note.title")
-                Picker("Folder", selection: $folder) { ForEach(Array(Set(["Inbox", folder] + vault.folders)).sorted(), id: \.self) { Text($0) } }.accessibilityIdentifier("note.folder")
+                Picker("Folder", selection: Binding(get: { folder ?? vault.defaultNoteFolder }, set: { folder = $0 })) {
+                    ForEach(Array(Set(["", folder ?? vault.defaultNoteFolder] + vault.folders)).sorted(), id: \.self) { Text(NativeVaultRoot.label($0)).tag($0) }
+                }.accessibilityIdentifier("note.folder")
             }
             .navigationTitle("New note").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -701,7 +704,7 @@ struct NoteEditorScreen: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.vertical, 8)
             } else {
                 statusLayout {
-                    Label(session.document.folder, systemImage: "folder")
+                    Label(NativeVaultRoot.label(session.document.folder), systemImage: "folder")
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         .fixedSize(horizontal: false, vertical: true)
                     if !dynamicTypeSize.isAccessibilitySize { Spacer() }
@@ -752,37 +755,48 @@ struct NoteEditorScreen: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     if navigation.history.count > 1 { NativeNoteNavigationMenu(visitID: visitID, finishEditing: editorActions.finishEditing) }
-                    Button("Find in note", systemImage: "doc.text.magnifyingglass") {
-                        editorActions.finishEditing(); finding = editorActions.findSnapshot()
-                    }.keyboardShortcut("f", modifiers: .command).accessibilityIdentifier("note.find")
-                    Button("On this note", systemImage: "list.bullet.indent") { pendingOutlineHeading = nil; editorActions.finishEditing(); outline = true }.accessibilityIdentifier("note.outline")
-                    Button("Rename note", systemImage: "pencil") { renaming = true }.accessibilityIdentifier("note.rename")
-                    Button("Images", systemImage: "photo.on.rectangle") { editorActions.finishEditing(); imageManagement = true }.accessibilityIdentifier("note.images.manage")
-                    if !imageRequest.references.isEmpty {
-                        Button("Refresh images", systemImage: "arrow.clockwise") { imageRetry = UUID() }.accessibilityIdentifier("note.images.refresh")
+                    ControlGroup {
+                        Button("Find", systemImage: "magnifyingglass") {
+                            editorActions.finishEditing(); finding = editorActions.findSnapshot()
+                        }.keyboardShortcut("f", modifiers: .command).accessibilityIdentifier("note.find")
+                        Button("Outline", systemImage: "list.bullet.indent") { pendingOutlineHeading = nil; editorActions.finishEditing(); outline = true }.accessibilityIdentifier("note.outline")
+                        Button(session.document.pinned ? "Unpin" : "Pin", systemImage: session.document.pinned ? "pin.slash" : "pin") { Task { await vault.setFlag("zerus-pinned", note: session.document, value: !session.document.pinned) } }.accessibilityIdentifier("note.pin")
+                        Button("Properties", systemImage: "list.bullet.rectangle") { editorActions.finishEditing(); inspector = true }.accessibilityIdentifier("note.properties")
+                        ShareLink(item: session.document.content, preview: SharePreview(session.document.title)) { Label("Share", systemImage: "square.and.arrow.up") }
+                    }.controlGroupStyle(.compactMenu)
+                    Section {
+                        Button("Rename", systemImage: "pencil") { renaming = true }.accessibilityIdentifier("note.rename")
+                        Button("Move to folder", systemImage: "folder") { movePicker = true }
+                        Toggle(isOn: $source) { Label("Markdown source", systemImage: "chevron.left.forwardslash.chevron.right") }.disabled(complex)
                     }
-                    Button("Export note", systemImage: "square.and.arrow.up") { exporting = true }.accessibilityIdentifier("note.export")
-                    Toggle("Markdown source", isOn: $source).disabled(complex)
-                    Menu("Clipboard", systemImage: "doc.on.clipboard") {
-                        Button("Copy note", systemImage: "doc.on.doc") { editorActions.copyNote() }
-                        Button("Copy Markdown", systemImage: "doc.plaintext") { editorActions.copyMarkdown() }
-                        Button("Paste", systemImage: "doc.on.clipboard") { editorActions.finishEditing(); clipboardPaste = true }
-                        Button("Paste plain text", systemImage: "text.alignleft") { editorActions.pastePlainText() }
+                    Section {
+                        Button("Insert note link", systemImage: "link") {
+                            insertNoteLink = editorActions.coordinator?.manualNoteLink()
+                            linkPicker = insertNoteLink != nil
+                        }
+                        Menu("Attach", systemImage: "paperclip") {
+                            if session.document.fileHub == nil { Button("Attach a document", systemImage: "doc.badge.plus") { fileHubForm = true } }
+                            Button("Attach a file", systemImage: "paperclip") { attachmentPicker = true }
+                        }
+                        NativeLocalAIMenu { kind in startLocalAI(kind) }
                     }
-                    Menu("Attach", systemImage: "paperclip") {
-                        if session.document.fileHub == nil { Button("Attach a document", systemImage: "doc.badge.plus") { fileHubForm = true } }
-                        Button("Attach a file", systemImage: "paperclip") { attachmentPicker = true }
+                    Section {
+                        Menu("History", systemImage: "clock") {
+                            Button("Version history", systemImage: "clock") { history = true }.accessibilityIdentifier("note.history")
+                            Button("Revisions", systemImage: "clock.arrow.circlepath") { revisions = true }.accessibilityIdentifier("note.revisions")
+                        }.accessibilityIdentifier("note.historyMenu")
+                        Button("Manage images", systemImage: "photo.on.rectangle") { editorActions.finishEditing(); imageManagement = true }.accessibilityIdentifier("note.images.manage")
+                        if !imageRequest.references.isEmpty {
+                            Button("Refresh images", systemImage: "arrow.clockwise") { imageRetry = UUID() }.accessibilityIdentifier("note.images.refresh")
+                        }
+                        Menu("Clipboard", systemImage: "doc.on.clipboard") {
+                            Button("Copy note", systemImage: "doc.on.doc") { editorActions.copyNote() }
+                            Button("Copy Markdown", systemImage: "doc.plaintext") { editorActions.copyMarkdown() }
+                            Button("Paste", systemImage: "doc.on.clipboard") { editorActions.finishEditing(); clipboardPaste = true }
+                            Button("Paste plain text", systemImage: "text.alignleft") { editorActions.pastePlainText() }
+                        }
+                        Button("Export", systemImage: "arrow.down.doc") { exporting = true }.accessibilityIdentifier("note.export")
                     }
-                    NativeLocalAIMenu { kind in startLocalAI(kind) }
-                    Button("Insert note link", systemImage: "link") {
-                        insertNoteLink = editorActions.coordinator?.manualNoteLink()
-                        linkPicker = insertNoteLink != nil
-                    }
-                    Button("Move to folder", systemImage: "folder") { movePicker = true }
-                    Button("Version history", systemImage: "clock") { history = true }.accessibilityIdentifier("note.history")
-                    Button("Revisions", systemImage: "clock.arrow.circlepath") { revisions = true }.accessibilityIdentifier("note.revisions")
-                    Button(session.document.pinned ? "Unpin" : "Pin", systemImage: "pin") { Task { await vault.setFlag("zerus-pinned", note: session.document, value: !session.document.pinned) } }
-                    ShareLink(item: session.document.content, preview: SharePreview(session.document.title)) { Label("Share Markdown", systemImage: "square.and.arrow.up") }
                 } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Note actions")
             }
         }
@@ -1015,9 +1029,9 @@ struct NoteInspector<Details: View>: View {
                     if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Folder").foregroundStyle(.secondary)
-                            Text(note.folder).fixedSize(horizontal: false, vertical: true)
+                            Text(NativeVaultRoot.label(note.folder)).fixedSize(horizontal: false, vertical: true)
                         }
-                    } else { LabeledContent("Folder", value: note.folder) }
+                    } else { LabeledContent("Folder", value: NativeVaultRoot.label(note.folder)) }
                     LabeledContent("Words", value: String(note.parts.body.split(whereSeparator: \.isWhitespace).count))
                     LabeledContent("Modified") { NativeDateText(note.modified, time: true) }
                     Text(note.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -1043,7 +1057,7 @@ struct NoteInspector<Details: View>: View {
                 }
         }
         .sheet(item: $propertyEdit) { edit in NativePropertyEditor(edit: edit, save: edit.save) }
-        .sheet(item: $relationEdit) { edit in NativeRelationEditor(edit: edit) }
+        .sheet(item: $relationEdit) { edit in NativeRelationEditor(edit: edit, openNote: open) }
         .sheet(isPresented: $schemaManager) { NativeSchemaManager(notePath: note.path) }
     }
 }

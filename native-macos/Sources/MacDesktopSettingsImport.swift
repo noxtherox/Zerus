@@ -72,7 +72,7 @@ struct MacDesktopSettingsSnapshot: Decodable {
     func validate() throws {
         guard let store = workspace.value, try store.vaultSettingsStamp() == stamp else { throw VaultFailure(message: "The destination vault or its preferences changed after review. Import the file again; nothing was replaced.") }
     }
-    func applyValidated() { workspace.value?.applyImportedVaultPreferences(source) }
+    func applyValidated() async throws { try await workspace.value?.applyImportedVaultPreferences(source) }
 }
 
 @MainActor struct MacDesktopSettingsReview: Identifiable {
@@ -107,13 +107,13 @@ struct MacDesktopSettingsSnapshot: Decodable {
         }
         themes = try merged.encoded()
     }
-    func apply(defaults: UserDefaults = .standard) throws {
+    func apply(defaults: UserDefaults = .standard) async throws {
         guard try Self.observed(defaults) == before else { throw VaultFailure(message: "Desktop settings changed after review. Import the file again to review the latest settings; nothing was replaced.") }
         try vaultReview?.validate()
         let s = snapshot.settings
         let values: [String: Any] = ["dateFormat": s.dateFormat, "interfaceZoom": s.interfaceZoom, "noteWidth": s.noteWidth, "noteAlignment": s.noteAlignment, "codeBlocks": s.codeBlocks, "noteLinkShortcuts": s.noteLinkShortcuts, "appearance": s.appearance, "themes": themes]
         for (key, value) in values { defaults.set(value, forKey: "zerus.mac." + key) }
-        vaultReview?.applyValidated()
+        try await vaultReview?.applyValidated()
     }
 }
 
@@ -172,7 +172,7 @@ struct MacDesktopSettingsImportView: View {
                 }.padding(.trailing, 8)
             }
             if let issue { Text(issue).macFont(.caption).foregroundStyle(.red) }
-            HStack { Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); Button("Apply settings") { do { try review.apply(); dismiss() } catch { issue = error.localizedDescription } }.keyboardShortcut(.defaultAction) }
+            HStack { Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); Button("Apply settings") { Task { do { try await review.apply(); dismiss() } catch { issue = error.localizedDescription } } }.keyboardShortcut(.defaultAction) }
         }.padding(24).frame(width: 560, height: 550)
     }
 }

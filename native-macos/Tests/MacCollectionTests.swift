@@ -7,6 +7,24 @@ import Vision
 @testable import Zerus_Native
 
 final class MacCollectionTests: XCTestCase {
+    func testSavedViewsFollowFavouriteSortAndMigrateTheOldDefault() throws {
+        let defaults = UserDefaults.standard, saved = defaults.string(forKey: NativeNoteSort.preferenceKey)
+        defer { if let saved { defaults.set(saved, forKey: NativeNoteSort.preferenceKey) } else { defaults.removeObject(forKey: NativeNoteSort.preferenceKey) } }
+        defaults.removeObject(forKey: NativeNoteSort.preferenceKey)
+        XCTAssertNil(MacCollectionState(filters: .init()).sort, "A view on the favourite sort stores no explicit sort")
+        XCTAssertEqual(MacCollectionState(filters: .init(sort: .titleAscending)).sort, NativeNoteSort.titleAscending.rawValue)
+        var legacy = MacNavigationState()
+        legacy.collections = ["view:All Notes": .init(filters: .init(sort: .updatedDescending)), "view:Pinned": .init(filters: .init(sort: .titleDescending))]
+        let decoded = try JSONDecoder().decode(MacNavigationState.self, from: JSONEncoder().encode(legacy)).migratingPreferredSort()
+        XCTAssertEqual(decoded.collections["view:All Notes"]?.filters.sort, .createdDescending, "The old Recently updated default becomes Newest")
+        XCTAssertEqual(decoded.collections["view:Pinned"]?.filters.sort, .titleDescending, "An explicit sort is kept")
+        XCTAssertEqual(decoded.followsPreferredSort, true)
+        var chosen = decoded; chosen.collections["view:All Notes"]?.sort = NativeNoteSort.updatedDescending.rawValue
+        XCTAssertEqual(chosen.migratingPreferredSort().collections["view:All Notes"]?.filters.sort, .updatedDescending, "Migration runs once")
+        defaults.set(NativeNoteSort.titleAscending.rawValue, forKey: NativeNoteSort.preferenceKey)
+        XCTAssertEqual(decoded.collections["view:All Notes"]?.filters.sort, .titleAscending, "Views without a sort follow Settings")
+    }
+
     func testSavedViewConditionsRoundTripAndLeaveOlderClientsAPresenceFilter() throws {
         var filters = NativeCollectionFilters()
         filters.properties = [

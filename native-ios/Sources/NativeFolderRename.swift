@@ -277,6 +277,11 @@ extension VaultFiles {
             if changed { if object != nil { object!["tasks"] = rows }; taskAfter = try JSONSerialization.data(withJSONObject: object.map { $0 as Any } ?? rows, options: [.sortedKeys, .withoutEscapingSlashes]) }
         }
         changes.append(.init(path: ".zerus/tasks.json", before: taskBytes, after: taskAfter))
+        // The vault's default note folder follows its folder in the same change.
+        let defaultsBytes = try historyData(NativeDefaultNoteFolder.path)
+        if let stored = NativeDefaultNoteFolder.stored(defaultsBytes), let remapped = NativeDefaultNoteFolder.remapped(stored, from: source, to: destination) {
+            changes.append(.init(path: NativeDefaultNoteFolder.path, before: defaultsBytes, after: try NativeDefaultNoteFolder.updating(defaultsBytes, folder: remapped)))
+        }
         var afterTree = tree
         for change in changes where change.path.hasPrefix(source + "/") {
             let relative = String(change.path.dropFirst(source.count + 1))

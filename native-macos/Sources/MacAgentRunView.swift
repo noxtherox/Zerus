@@ -88,23 +88,23 @@ private struct MacAgentRunView: View {
                             Picker("Write scope", selection: $defaults.writeScope) { Text("Notes in read access").tag(NativeAgentPreferences.WriteScope.context); Text("Current note only").tag(NativeAgentPreferences.WriteScope.current) }
                             Picker("Read access", selection: $permissions.readScope) { ForEach(MacAgentPermissions.ReadScope.allCases) { Text($0.rawValue).tag($0) } }
                             if permissions.readScope == .folder {
-                                Picker("Read folder", selection: $permissions.folder) { ForEach(folders, id: \.self) { Text($0.isEmpty ? "Inbox" : $0).tag($0) } }
+                                Picker("Read folder", selection: $permissions.folder) { ForEach(folders, id: \.self) { Text(NativeVaultRoot.label($0)).tag($0) } }
                             }
-                            Text(permissions.readScope == .selected ? "Only the \(paths.count) notes chosen with Context are readable." : permissions.readScope == .folder ? (permissions.folder.isEmpty ? "Only notes directly in Inbox are readable." : "Notes in this folder and its child folders are readable.") : "All readable notes in this vault are available to the agent.").macFont(.caption)
+                            Text(permissions.readScope == .selected ? "Only the \(paths.count) notes chosen with Context are readable." : permissions.readScope == .folder ? (permissions.folder.isEmpty ? "Only notes directly in the vault root are readable." : "Notes in this folder and its child folders are readable.") : "All readable notes in this vault are available to the agent.").macFont(.caption)
                             if defaults.mode != .ask { Text(defaults.writeScope == .current ? "Only the current note can be changed." : permissions.readScope == .vault ? "Every ordinary, unarchived vault note can be changed." : permissions.readScope == .folder ? "Every ordinary, unarchived note in this folder and its child folders can be changed." : "Only the chosen context notes can be changed.").macFont(.caption).foregroundStyle(.secondary) }
                             if defaults.mode != .ask { Text("Archived notes in the write scope can only be unarchived; their body stays protected until then.").macFont(.caption2).foregroundStyle(.secondary) }
                             if defaults.mode != .ask && defaults.writeScope != .current {
                                 Toggle("Allow new notes", isOn: $permissions.create)
                                 if permissions.create {
-                                    if permissions.readScope == .selected { Picker("Creation folder", selection: $permissions.creationFolder) { ForEach(folders, id: \.self) { Text($0.isEmpty ? "Inbox" : $0).tag($0) } } }
-                                    Text(permissions.readScope == .vault ? "New notes may be created in any ordinary folder." : "New notes may be created only in " + ((permissions.readScope == .folder ? permissions.folder : permissions.creationFolder).isEmpty ? "Inbox." : (permissions.readScope == .folder ? permissions.folder : permissions.creationFolder) + ".")).macFont(.caption)
+                                    if permissions.readScope == .selected { Picker("Creation folder", selection: $permissions.creationFolder) { ForEach(folders, id: \.self) { Text(NativeVaultRoot.label($0)).tag($0) } } }
+                                    Text(permissions.readScope == .vault ? "New notes may be created in any ordinary folder." : "New notes may be created only in " + ((permissions.readScope == .folder ? permissions.folder : permissions.creationFolder).isEmpty ? "the vault root." : (permissions.readScope == .folder ? permissions.folder : permissions.creationFolder) + ".")).macFont(.caption)
                                 }
                             } else { Text("New-note creation is disabled for Ask and current-note-only writes.").macFont(.caption).foregroundStyle(.secondary) }
                             if defaults.mode != .ask && defaults.writeScope != .current {
                                 Toggle("Allow filing notes into other folders", isOn: $permissions.fileNotes)
                                 if permissions.fileNotes {
-                                    if permissions.readScope == .selected { Picker("Filing destination", selection: $permissions.filingFolder) { ForEach(folders, id: \.self) { Text($0.isEmpty ? "Inbox" : $0).tag($0) } } }
-                                    Text(permissions.readScope == .vault ? "Filing is permitted into ordinary vault folders." : "Filing is permitted into the chosen folder and its child folders; Inbox permits only root-level notes.").macFont(.caption).foregroundStyle(.secondary)
+                                    if permissions.readScope == .selected { Picker("Filing destination", selection: $permissions.filingFolder) { ForEach(folders, id: \.self) { Text(NativeVaultRoot.label($0)).tag($0) } } }
+                                    Text(permissions.readScope == .vault ? "Filing is permitted into ordinary vault folders." : "Filing is permitted into the chosen folder and its child folders; the vault root permits only root-level notes.").macFont(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             Text("Permissions apply to this saved run. Other clients choose permissions again for a new run.").macFont(.caption2).foregroundStyle(.secondary)
@@ -119,8 +119,8 @@ private struct MacAgentRunView: View {
                         if let context = try? MacAgentCompaction.read(record) {
                             Text("Saved context compaction: \(context.next) of \(context.ranges.count) summaries complete. Resume continues within this run's paid request limits; original messages remain archived.").macFont(.caption).foregroundStyle(.secondary)
                         }
-                        Text(record.run.createFolders.isEmpty ? "New-note creation is disabled for this run." : "New notes: " + record.run.createFolders.map { $0 == "*" ? "Any ordinary folder" : $0.isEmpty ? "Inbox" : $0 }.joined(separator: ", ")).macFont(.caption).foregroundStyle(.secondary)
-                        Text((record.run.organizationFolders ?? []).isEmpty ? "Filing into other folders is disabled for this run." : "Filing destinations: " + (record.run.organizationFolders ?? []).map { $0 == "*" ? "Any ordinary folder" : $0.isEmpty ? "Inbox" : $0 + " and child folders" }.joined(separator: ", ")).macFont(.caption).foregroundStyle(.secondary)
+                        Text(record.run.createFolders.isEmpty ? "New-note creation is disabled for this run." : "New notes: " + record.run.createFolders.map { $0 == "*" ? "Any ordinary folder" : $0.isEmpty ? NativeVaultRoot.label : $0 }.joined(separator: ", ")).macFont(.caption).foregroundStyle(.secondary)
+                        Text((record.run.organizationFolders ?? []).isEmpty ? "Filing into other folders is disabled for this run." : "Filing destinations: " + (record.run.organizationFolders ?? []).map { $0 == "*" ? "Any ordinary folder" : $0.isEmpty ? NativeVaultRoot.label : $0 + " and child folders" }.joined(separator: ", ")).macFont(.caption).foregroundStyle(.secondary)
                         if !controller.live.isEmpty { Text(controller.live).textSelection(.enabled) }
                         if let progress = controller.analysisProgress { Text(progress).macFont(.caption).foregroundStyle(.secondary) }
                         if let progress = controller.contextProgress { Text(progress).macFont(.caption).foregroundStyle(.secondary) }

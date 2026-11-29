@@ -43,6 +43,19 @@
   verification as pending; do not substitute a web preview for an iOS preview.
 - Simulator preview builds must not advance the App Store build number or
   trigger an archive, export, or TestFlight upload.
+- Every session shares the one **Zerus Preview** Simulator. Never run
+  `xcrun simctl create`, clone, or pick another Simulator for previews, even
+  when the shared one is busy or shows another session's build. Run
+  `pnpm ios:preview`: it builds this checkout, waits in a first-come queue for
+  the Simulator, installs the build, and prints the UDID to open with the
+  device tools. If it exits with code 75 it is still queued; re-run it within
+  two minutes to keep your place. Re-running while you hold the lease renews it
+  (20 minutes from the last run). Run `pnpm ios:preview:release` once the
+  preview is handed off and you no longer need to interact with it, and close
+  the device-tool session too. `pnpm ios:preview:status` shows the holder and
+  the queue. Simulator tests (`pnpm ios:native:test --simulator <UDID>`) also
+  install the app, so take the lease first with `pnpm ios:preview acquire` and
+  release it afterwards.
 
 ## Build target resolution
 

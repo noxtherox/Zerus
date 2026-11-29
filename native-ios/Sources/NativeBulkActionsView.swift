@@ -316,7 +316,7 @@ private struct NativeBulkRelationPicker: View {
                 Toggle("Include archived", isOn: $archived)
                 ForEach(choice.notes.filter { !choice.excluded.contains($0.path) && NativeRelationSnapshot.eligible($0, for: choice.definition) && (archived || !$0.archived || paths.contains($0.path)) && (query.isEmpty || ($0.title + " " + $0.folder).localizedStandardContains(query)) }.sorted { $0.path < $1.path }) { note in
                     Button { if paths.contains(note.path) { paths.remove(note.path) } else if choice.definition.relationMultiple { paths.insert(note.path) } else { paths = [note.path] } } label: {
-                        HStack { VStack(alignment: .leading) { Text(note.title); Text(note.folder).font(.caption).foregroundStyle(.secondary) }; Spacer(); Image(systemName: paths.contains(note.path) ? "checkmark.circle.fill" : "circle") }
+                        HStack { VStack(alignment: .leading) { Text(note.title); Text(NativeVaultRoot.label(note.folder)).font(.caption).foregroundStyle(.secondary) }; Spacer(); Image(systemName: paths.contains(note.path) ? "checkmark.circle.fill" : "circle") }
                     }.accessibilityIdentifier("bulk.relation." + note.path)
                 }
             }.scrollDismissesKeyboard(.interactively)

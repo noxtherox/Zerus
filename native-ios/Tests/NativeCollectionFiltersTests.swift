@@ -2,6 +2,21 @@ import XCTest
 @testable import ZerusNative
 
 final class NativeCollectionFiltersTests: XCTestCase {
+    func testFavouriteSortDefaultsToNewestAndDrivesNewAndResetFilters() {
+        let defaults = UserDefaults.standard, saved = defaults.string(forKey: NativeNoteSort.preferenceKey)
+        defer { if let saved { defaults.set(saved, forKey: NativeNoteSort.preferenceKey) } else { defaults.removeObject(forKey: NativeNoteSort.preferenceKey) } }
+        defaults.removeObject(forKey: NativeNoteSort.preferenceKey)
+        XCTAssertEqual(NativeCollectionFilters().sort, .createdDescending, "Newest is the default sort")
+        XCTAssertEqual(NativeCollectionFilters().activeCount, 0)
+        defaults.set(NativeNoteSort.titleAscending.rawValue, forKey: NativeNoteSort.preferenceKey)
+        var filters = NativeCollectionFilters()
+        XCTAssertEqual(filters.sort, .titleAscending)
+        XCTAssertEqual(filters.activeCount, 0, "The favourite sort is not counted as an active filter")
+        filters.sort = .createdDescending
+        XCTAssertEqual(filters.activeCount, 1)
+        defaults.set("Unknown", forKey: NativeNoteSort.preferenceKey)
+        XCTAssertEqual(NativeCollectionFilters().sort, .createdDescending, "An unreadable preference falls back to Newest")
+    }
     func testScannedCollectionsRetainTypedPropertyDatesFoldersBirthDatesAndFileFiltersWithoutChangingBytes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

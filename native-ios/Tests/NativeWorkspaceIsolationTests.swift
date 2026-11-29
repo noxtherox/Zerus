@@ -82,7 +82,7 @@ final class NativeWorkspaceIsolationTests: XCTestCase {
         let started = expectation(description: "Create entered the original workspace")
         let creation = Task { @MainActor in
             started.fulfill()
-            return await store.createNote(title: "Created in A", body: "Captured from A.")
+            return await store.createNote(title: "Created in A", folder: "", body: "Captured from A.")
         }
         await fulfillment(of: [started], timeout: 5)
         await store.open(root.appendingPathComponent("B"))

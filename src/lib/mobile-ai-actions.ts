@@ -1,6 +1,6 @@
 import { chatContentRevision } from "@/lib/mobile-chat-history";
 import { noteBody } from "@/lib/frontmatter";
-import { DEFAULT_TYPE, isExternalNote, isTrashed, noteTitle, type Note } from "@/lib/note-utils";
+import { isExternalNote, isTrashed, noteTitle, type Note } from "@/lib/note-utils";
 
 const ACTION_BLOCK = /<zerus-action>\s*([\s\S]*?)\s*<\/zerus-action>/gi;
 
@@ -139,7 +139,8 @@ export async function executeMobileAIActions(
   for (const action of actions) {
     if (action.action === "create_note") {
       const created = await operations.createNote(
-        action.type?.length ? action.type : DEFAULT_TYPE,
+        // An empty type lets createNote use the vault default type.
+        action.type?.length ? action.type : [],
         titledBody(action.title, action.body),
       );
       if (!created) throw new Error(`Could not create “${action.title}”.`);

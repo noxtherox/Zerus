@@ -27,7 +27,7 @@ struct NativeCollectionFilterView: View {
     @State private var schema: NativeSchemaSnapshot?
     private enum Route: Hashable { case chooseProperty, editProperty(String) }
     @State private var path: [Route] = []
-    private var folders: [String] { Array(Set(notes.map(\.folder) + otherFiles.map { let parent = ($0 as NSString).deletingLastPathComponent; return parent.isEmpty ? "Inbox" : parent })).sorted() }
+    private var folders: [String] { Array(Set(notes.map(\.folder) + otherFiles.map { ($0 as NSString).deletingLastPathComponent })).sorted() }
     private var options: [NativeCollectionPropertyOption] { NativeCollectionFilters.options(notes, schema: schema) }
     private var extensions: [String] { Array(Set(notes.compactMap { $0.fileHub.map { ($0.name as NSString).pathExtension.lowercased() } } + otherFiles.map { ($0 as NSString).pathExtension.lowercased() })).filter { !$0.isEmpty }.sorted() }
     var body: some View {
@@ -42,7 +42,7 @@ struct NativeCollectionFilterView: View {
                     Section {
                         NavigationLink {
                             List {
-                                ForEach(folders, id: \.self) { folder in Toggle(folder, isOn: membership(folder, in: $filters.folders)).accessibilityIdentifier("collection.folder." + folder) }
+                                ForEach(folders, id: \.self) { folder in Toggle(NativeVaultRoot.label(folder), isOn: membership(folder, in: $filters.folders)).accessibilityIdentifier("collection.folder." + folder) }
                             }.navigationTitle("Folders")
                         } label: { LabeledContent("Folders", value: filters.folders.isEmpty ? "All" : "\(filters.folders.count) selected") }.accessibilityIdentifier("collection.folders")
                     } footer: { Text("Choose exact folders, or leave all off to show every folder in this collection.") }

@@ -1,4 +1,4 @@
-import { DEFAULT_TYPE, parseTypePath, typeKey } from "@/lib/note-utils";
+import { parseTypePath, typeKey } from "@/lib/note-utils";
 
 const DEFAULT_TYPE_STORAGE_PREFIX = "zerus.defaultNoteType.";
 const TYPE_ORDER_STORAGE_PREFIX = "zerus.noteTypeOrder.";
@@ -237,33 +237,34 @@ export function savePropertiesPanelOpen(open: boolean): void {
 }
 
 
-/** Loads the type used for notes created from All Notes in this vault. */
-export function loadDefaultNoteType(vaultLocation: string | null): string[] {
-  if (!vaultLocation) return [...DEFAULT_TYPE];
+/**
+ * Loads this device's legacy per-vault default type. Current versions keep
+ * the default in the vault (`.zerus/note-defaults.json`); this value is only
+ * read so it can be migrated there once.
+ */
+export function loadLegacyDefaultNoteType(vaultLocation: string | null): string[] | null {
+  if (!vaultLocation) return null;
   try {
     const raw = localStorage.getItem(storageKey(vaultLocation));
-    if (!raw) return [...DEFAULT_TYPE];
+    if (!raw) return null;
     const saved = JSON.parse(raw) as unknown;
     if (!Array.isArray(saved) || !saved.every((part) => typeof part === "string")) {
-      return [...DEFAULT_TYPE];
+      return null;
     }
     const typePath = parseTypePath(saved.join("/"));
-    return typePath.length ? typePath : [...DEFAULT_TYPE];
+    return typePath.length ? typePath : null;
   } catch {
-    return [...DEFAULT_TYPE];
+    return null;
   }
 }
 
-/** Saves the default independently for each vault on this device. */
-export function saveDefaultNoteType(
-  vaultLocation: string | null,
-  typePath: string[],
-): void {
-  if (!vaultLocation || !typePath.length) return;
+/** Removes the legacy device value once the vault file holds the default. */
+export function clearLegacyDefaultNoteType(vaultLocation: string | null): void {
+  if (!vaultLocation) return;
   try {
-    localStorage.setItem(storageKey(vaultLocation), JSON.stringify(typePath));
+    localStorage.removeItem(storageKey(vaultLocation));
   } catch {
-    // Persistence is best-effort; the selected type still applies this session.
+    // Best-effort; a valid vault value takes precedence anyway.
   }
 }
 
