@@ -469,8 +469,9 @@ Tauri build.
 native app installs over the old `Zerus.app`; on first launch it carries over
 preferences from earlier **Zerus Native** preview builds
 (`com.zerus.notes.macos.native`). Tauri desktop settings can be moved with
-**File → Import Desktop Settings…**. AI features are not yet at parity and stay
-deferred. Current implementation and acceptance evidence are in
+**File → Import Desktop Settings…**. AI runs on-device instead of through cloud
+providers (see [On-device AI](#on-device-ai-in-the-native-macos-and-ios-apps)).
+Current implementation and acceptance evidence are in
 [the native macOS guide](docs/native-macos.md) and the
 [non-AI acceptance ledger](docs/native-macos-non-ai-acceptance.md).
 
@@ -478,7 +479,8 @@ The native app currently includes:
 
 - **Workspace and navigation:** a fully hideable folders sidebar; persistent
   note, folder and global-view tabs; pins, back/forward, separate windows,
-  compact layouts and interface zoom. Tabs stay within content panes and never
+  compact layouts and interface zoom. Sidebar shortcuts can be hidden and
+  restored from Settings. Tabs stay within content panes and never
   span above the sidebar. Gallery, Kanban, Table and Calendar show
   either the collection or the opened note. List retains its adjacent editor.
 - **Editing:** AppKit rich text and literal Source mode, inline formatting,
@@ -491,7 +493,8 @@ The native app currently includes:
   ownership maps to the native representation; unsupported containers and HTML
   retain editable Source mode.
   A body starting after its empty list marker still edits as one native item.
-  Unchanged syntax and UTF-8 BOM/line endings are preserved. The code-block
+  Unchanged syntax and UTF-8 BOM/line endings are preserved. Title-based
+  filenames follow edited titles when you leave a note; custom filenames are kept. The code-block
   creation setting does not prevent editing existing blocks.
 - **Code, tables and images:** editable code cards and sheets, basic syntax
   colours, conversion back to literal text from the vault-editor Paragraph menu, GFM table
@@ -508,7 +511,10 @@ The native app currently includes:
 - **Organization and collections:** typed/inherited properties, paired
   relations and backlinks, reviewed schema/legacy-relation repairs, bulk
   properties and moves, durable reviewed organization Undo/Redo, and shared
-  List/Gallery/Kanban/Table/Calendar layouts, filters and named views. Folder
+  List/Gallery/Kanban/Table/Calendar layouts, filters (including empty,
+  checkbox, numeric and relative-date conditions) and named views. Automatic
+  history labels paired relation changes, and relation removals can be undone.
+  The new-note sheet has a collapsible folder tree with keyboard navigation. Folder
   ordering, keep-open state and default new-note destinations are device-local
   per vault; Tabler/emoji icons and properties-pane layout use shared metadata.
 - **Tasks:** lists/categories, planning and filters, supporting-note links,
@@ -536,7 +542,8 @@ The native app currently includes:
   Device-local warm snapshots open while a fresh inventory reconciles files;
   failed refreshes keep the cached workspace available with Retry.
 - **Settings and CLI:** light/dark/system appearance, separate editable palettes
-  and named presets, numeric dates, pane order/collapse and zoom; reviewed
+  and named presets, a separate interface text size, note typography and
+  spacing, numeric dates, pane order/collapse and zoom; reviewed
   companion settings import; bundled CLI/skills with hash checks, reviewed
   install/export, vault registration and note-metadata preparation. Setup
   includes hidden and `.markdown` files counted by the CLI and refuses invalid,
@@ -545,8 +552,7 @@ The native app currently includes:
   Custom colour editing starts with Zerus’s active appearance, including when
   it differs from macOS. The inspector follows the palette’s surface colour.
 
-AI/chat implementations remain present, but their acceptance is deferred by
-agreement. Performance work has been accepted. Installed Settings, CLI lifecycle,
+The cloud AI chat interface is hidden; on-device AI replaces it. Performance work has been accepted. Installed Settings, CLI lifecycle,
 relation repair, pane layout, Kanban/folder/tab dragging, minimum-window resizing,
 overflow scrolling and Portuguese dead-key Save/Undo/Redo/reopen are verified.
 The Developer ID candidate, signed update installation and notarized DMG install
@@ -554,7 +560,7 @@ path are also verified. Local iOS/macOS note-and-image interchange is accepted;
 Windows and direct Google Drive are outside this migration's current scope.
 VoiceOver QA and microphone dictation are excluded from this goal by
 agreement. Neither is claimed as verified. The ledger distinguishes verified behavior from broader
-coverage limits. This is not a completed production release.
+coverage limits.
 
 ### Native development and packaging
 
