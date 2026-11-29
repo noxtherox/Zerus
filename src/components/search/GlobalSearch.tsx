@@ -41,8 +41,8 @@ export function GlobalSearchButton({
   return (
     <button
       type="button"
-      aria-label="Search everything"
-      title="Search everything (⌘F / Ctrl+F)"
+      aria-label="Search"
+      title="Search (⌘F / Ctrl+F)"
       onClick={() => window.dispatchEvent(new Event("zerus:global-search"))}
       className={cn(
         "flex items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -53,7 +53,7 @@ export function GlobalSearchButton({
       {!compact && (
         <>
           <span className="min-w-0 flex-1 truncate text-left">
-            Search everything
+            Search
           </span>
           <kbd className="text-[10px] opacity-60">⌘F</kbd>
         </>

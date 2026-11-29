@@ -219,7 +219,7 @@ struct MacWorkspaceView: View {
                     Button { newNoteSheet = true } label: { Image(systemName: "square.and.pencil") }.disabled(store.root == nil || store.busy).help("New note…")
                 }
                 MacTitleBarCapsule {
-                    Button { store.showSearch = true } label: { Image(systemName: "magnifyingglass") }.disabled(store.busy).help("Search everything (⌘F)")
+                    Button { store.showSearch = true } label: { Image(systemName: "magnifyingglass") }.disabled(store.busy).help("Search (⌘F)")
                     if CloudAIFeature.enabled {
                         Button { store.showChat = true } label: { Label("AI", systemImage: "sparkles").labelStyle(.titleAndIcon).padding(.horizontal, 6) }.foregroundStyle(macAccent).disabled(store.root == nil || store.busy).help("AI chat")
                     } else {
@@ -256,7 +256,7 @@ struct MacWorkspaceView: View {
                 }
             } label: { Label(store.vaultTitle, systemImage: "books.vertical.fill").macFont(.system(size: 14, weight: .semibold)) }.menuStyle(.borderlessButton).padding(.horizontal, 8).padding(.top, 14)
             Button { store.showSearch = true } label: {
-                HStack { Image(systemName: "magnifyingglass"); Text("Search everything"); Spacer(); Text("⌘F").macFont(.caption) }.foregroundStyle(theme.color(.sidebarFg).opacity(0.72)).padding(8).background(theme.color(.sidebarFg).opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                HStack { Image(systemName: "magnifyingglass"); Text("Search"); Spacer(); Text("⌘F").macFont(.caption) }.foregroundStyle(theme.color(.sidebarFg).opacity(0.72)).padding(8).background(theme.color(.sidebarFg).opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
             }.buttonStyle(MacBoxButtonStyle()).padding(.vertical, 8)
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
