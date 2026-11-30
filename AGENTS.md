@@ -43,19 +43,19 @@
   verification as pending; do not substitute a web preview for an iOS preview.
 - Simulator preview builds must not advance the App Store build number or
   trigger an archive, export, or TestFlight upload.
-- Every session shares the one **Zerus Preview** Simulator. Never run
-  `xcrun simctl create`, clone, or pick another Simulator for previews, even
-  when the shared one is busy or shows another session's build. Run
-  `pnpm ios:preview`: it builds this checkout, waits in a first-come queue for
-  the Simulator, installs the build, and prints the UDID to open with the
-  device tools. If it exits with code 75 it is still queued; re-run it within
-  two minutes to keep your place. Re-running while you hold the lease renews it
-  (20 minutes from the last run). Run `pnpm ios:preview:release` once the
-  preview is handed off and you no longer need to interact with it, and close
-  the device-tool session too. `pnpm ios:preview:status` shows the holder and
-  the queue. Simulator tests (`pnpm ios:native:test --simulator <UDID>`) also
-  install the app, so take the lease first with `pnpm ios:preview acquire` and
-  release it afterwards.
+- Each session gets its own throwaway **Zerus Preview <id>** Simulator. Never
+  run `xcrun simctl create`, clone, or reuse another Simulator for previews.
+  Run `pnpm ios:preview`: it builds this checkout, creates or reuses this
+  session's Simulator, boots it, installs the build, and prints the UDID to
+  open with the device tools. The Simulator starts without vault data.
+  It is deleted automatically when the session ends (Claude Code SessionEnd
+  hook, or the next `ios:preview` run once the session's agent process has
+  exited or it has been idle for 4 hours). Run `pnpm ios:preview:release` to
+  delete it sooner, only when the user no longer needs to inspect it, and
+  close the device-tool session too. `pnpm ios:preview:status` lists every
+  preview Simulator; `pnpm ios:preview:cleanup` deletes stale ones. For
+  Simulator tests, get the UDID with `pnpm ios:preview acquire` and run
+  `pnpm ios:native:test --simulator <UDID>`.
 
 ## Build target resolution
 

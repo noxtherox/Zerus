@@ -302,7 +302,7 @@ final class NativeWorkspaceTests: NativeJourneyTestCase {
         let editor = app.textViews["note.editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         editor.typeText("A portable thought that must survive exporting."); app.buttons["Dismiss keyboard"].tap()
-        app.buttons["Note actions"].tap(); app.buttons["note.export"].tap()
+        app.buttons["Note actions"].tap(); app.buttons["note.exportMenu"].tap(); app.buttons["note.export"].tap()
         XCTAssertTrue(app.buttons["export.prepare"].waitForExistence(timeout: 5)); app.buttons["export.prepare"].tap()
         XCTAssertTrue(app.staticTexts[title + ".pdf"].waitForExistence(timeout: 15))
         app.buttons["export.preview"].tap()

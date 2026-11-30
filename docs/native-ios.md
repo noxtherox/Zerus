@@ -291,15 +291,19 @@ through SwiftPM. These parse Markdown and clipboard HTML; TextKit 2 remains the
 editor. Their license notices are bundled and available in Settings → Open-source
 licenses. Settings also shows the installed version and build.
 
-Simulator previews share one **Zerus Preview** Simulator through a queue
-(`scripts/ios-preview.mjs`), so parallel sessions neither create extra
-Simulators nor overwrite each other's build:
+Simulator previews use one throwaway **Zerus Preview <id>** Simulator per
+agent session (`scripts/ios-preview.mjs`), so parallel sessions never wait on or
+overwrite each other's build. A session's Simulator is deleted by the Claude
+Code `SessionEnd` hook in `.claude/settings.json`, or by the next run on the Mac
+once the session's `claude`/`codex` process has exited or the Simulator has been
+idle for `ZERUS_PREVIEW_IDLE_HOURS` (default 4):
 
 ```sh
-pnpm ios:preview            # build, wait for the Simulator, install, print its UDID
-pnpm ios:preview acquire    # hold it without installing (e.g. before Simulator tests)
-pnpm ios:preview:status     # current holder and queue
-pnpm ios:preview:release    # hand it to the next session
+pnpm ios:preview            # build, create/boot this session's Simulator, install, print its UDID
+pnpm ios:preview acquire    # create/boot it without installing (e.g. before Simulator tests)
+pnpm ios:preview:status     # every preview Simulator and whether its session is over
+pnpm ios:preview:release    # delete this session's Simulator now
+pnpm ios:preview:cleanup    # delete stale preview Simulators (--all: every one)
 ```
 
 ```sh
@@ -1894,7 +1898,7 @@ format, cloud performance, iPad and accessibility verification remain pending.
 
 ## Native note export verification
 
-Note actions → Export prepares PDF, Word and self-contained HTML from the
+Note actions → Share & export → Export note prepares PDF, Word and self-contained HTML from the
 current note text, including unsaved text, without changing the note. Properties
 can be excluded; internal frontmatter and non-rendering HTML comments (including
 table-width metadata) stay hidden. Wiki links become human-readable labels only

@@ -75,6 +75,7 @@
     "ios:preview": "node scripts/ios-preview.mjs",
     "ios:preview:status": "node scripts/ios-preview.mjs status",
     "ios:preview:release": "node scripts/ios-preview.mjs release",
+    "ios:preview:cleanup": "node scripts/ios-preview.mjs cleanup",
     "ios:shared:test": "swift test --package-path packages/apple/ChatGPTCore"
   },
   "dependencies": {

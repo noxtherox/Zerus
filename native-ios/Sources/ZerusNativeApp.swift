@@ -762,7 +762,6 @@ struct NoteEditorScreen: View {
                         Button("Outline", systemImage: "list.bullet.indent") { pendingOutlineHeading = nil; editorActions.finishEditing(); outline = true }.accessibilityIdentifier("note.outline")
                         Button(session.document.pinned ? "Unpin" : "Pin", systemImage: session.document.pinned ? "pin.slash" : "pin") { Task { await vault.setFlag("zerus-pinned", note: session.document, value: !session.document.pinned) } }.accessibilityIdentifier("note.pin")
                         Button("Properties", systemImage: "list.bullet.rectangle") { editorActions.finishEditing(); inspector = true }.accessibilityIdentifier("note.properties")
-                        ShareLink(item: session.document.content, preview: SharePreview(session.document.title)) { Label("Share", systemImage: "square.and.arrow.up") }
                     }.controlGroupStyle(.compactMenu)
                     Section {
                         Button("Rename", systemImage: "pencil") { renaming = true }.accessibilityIdentifier("note.rename")
@@ -795,7 +794,10 @@ struct NoteEditorScreen: View {
                             Button("Paste", systemImage: "doc.on.clipboard") { editorActions.finishEditing(); clipboardPaste = true }
                             Button("Paste plain text", systemImage: "text.alignleft") { editorActions.pastePlainText() }
                         }
-                        Button("Export", systemImage: "arrow.down.doc") { exporting = true }.accessibilityIdentifier("note.export")
+                        Menu("Share & export", systemImage: "square.and.arrow.up") {
+                            ShareLink(item: session.document.content, preview: SharePreview(session.document.title)) { Label("Share Markdown", systemImage: "square.and.arrow.up") }
+                            Button("Export note", systemImage: "arrow.down.doc") { exporting = true }.accessibilityIdentifier("note.export")
+                        }.accessibilityIdentifier("note.exportMenu")
                     }
                 } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Note actions")
             }
