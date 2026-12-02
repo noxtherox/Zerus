@@ -54,7 +54,7 @@ ships there. There is no telemetry.
 - ✅ Checklists — ⬜ "Toggle Checklist Item" command
 - 🟡 Quotes (single-level line blocks) — ⬜ nested blocks inside quotes
 - 🟡 Horizontal rule (renders) — ⬜ toolbar insert
-- 🟡 Fenced code (edit as text, Ctrl+Enter exits) — ⬜ syntax colours, language label, code sheet
+- 🟡 Fenced code: syntax colours (MacCodeHighlight languages), language label, edit as text (Ctrl+Enter exits) — ⬜ code sheet, "Turn code block into text"
 - ⬜ Indented code blocks as code
 - 🟡 Tables (render; edit as text) — ⬜ cell editing, Tab navigation, row/column ops, alignment
 - ⬜ Tables and code toolbar menu

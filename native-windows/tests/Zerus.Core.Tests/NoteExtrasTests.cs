@@ -106,6 +106,18 @@ public sealed class NoteExtrasTests : IDisposable
         Assert.Equal(expected, NoteOperations.TitleFileSync(path, title, opened));
 
     [Fact]
+    public void CodeHighlightTokenizesLikeTheMac()
+    {
+        var code = "let x = 42 // answer\nprint(\"hi\")";
+        var tokens = CodeHighlight.Tokens(code, "swift").Select(token => (code.Substring(token.Start, token.Length), token.Token)).ToList();
+        Assert.Equal([("let", CodeToken.Keyword), ("42", CodeToken.Number), ("// answer", CodeToken.Comment), ("\"hi\"", CodeToken.Text)], tokens);
+        Assert.Empty(CodeHighlight.Tokens(code, "brainfuck"));
+        Assert.Equal([("SELECT", CodeToken.Keyword)], CodeHighlight.Tokens("SELECT", "SQL").Select(token => ("SELECT", token.Token)));
+        Assert.Equal("python", CodeHighlight.FenceLanguage("```python {.x}\n"));
+        Assert.Equal("", CodeHighlight.FenceLanguage("```\n"));
+    }
+
+    [Fact]
     public void AttachmentsFollowTheMacNaming()
     {
         Assert.Equal("Report Q1.pdf", NoteOperations.ImportName("Report Q1.pdf"));

@@ -25,6 +25,16 @@ internal sealed partial class BlockRow : Grid
     private readonly NoteEditor _editor;
     private readonly Border _gutter = new() { Width = 28, VerticalAlignment = VerticalAlignment.Top };
     private readonly Border _content = new();
+    private readonly TextBlock _languageLabel = new()
+    {
+        FontSize = 11,
+        Opacity = 0.6,
+        HorizontalAlignment = HorizontalAlignment.Right,
+        VerticalAlignment = VerticalAlignment.Top,
+        Margin = new Thickness(0, 4, 10, 0),
+        IsHitTestVisible = false,
+        Visibility = Visibility.Collapsed,
+    };
     private readonly RichTextBlock _display = new() { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = false };
     private List<InlineRun> _runs = [];
     private readonly List<Run> _displayRuns = [];
@@ -40,6 +50,8 @@ internal sealed partial class BlockRow : Grid
         SetColumn(_content, 1);
         Children.Add(_gutter);
         Children.Add(_content);
+        SetColumn(_languageLabel, 1);
+        Children.Add(_languageLabel);
         Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         PointerPressed += OnPointerPressed;
         Refresh();
@@ -151,9 +163,39 @@ internal sealed partial class BlockRow : Grid
         if (block.Kind == BlockKind.Code)
         {
             _runs = [new InlineRun(block.Text, InlineStyle.None, null, Enumerable.Range(0, block.Text.Length).ToArray())];
-            var run = new Run { Text = block.Text.Length == 0 ? " " : block.Text };
-            _displayRuns.Add(run);
-            paragraph.Inlines.Add(run);
+            if (block.Text.Length == 0)
+            {
+                var empty = new Run { Text = " " };
+                _displayRuns.Add(empty);
+                paragraph.Inlines.Add(empty);
+            }
+            else
+            {
+                // Lexical colours (MacCodeHighlight); the source is untouched.
+                var position = 0;
+                foreach (var (start, length, token) in CodeHighlight.Tokens(block.Text, CodeHighlight.FenceLanguage(block.Prefix)).Append((block.Text.Length, 0, CodeToken.Extra)))
+                {
+                    if (start > position)
+                    {
+                        var plain = new Run { Text = block.Text[position..start] };
+                        _displayRuns.Add(plain);
+                        paragraph.Inlines.Add(plain);
+                    }
+                    if (length > 0)
+                    {
+                        var (light, dark) = CodeHighlight.Colour(token);
+                        var rgb = EditorStyle.Dark ? dark : light;
+                        var coloured = new Run
+                        {
+                            Text = block.Text.Substring(start, length),
+                            Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb)),
+                        };
+                        _displayRuns.Add(coloured);
+                        paragraph.Inlines.Add(coloured);
+                    }
+                    position = Math.Max(position, start + length);
+                }
+            }
         }
         else
         {
@@ -195,7 +237,15 @@ internal sealed partial class BlockRow : Grid
         {
             previous.Children.Remove(_display);
         }
+        else if (_display.Parent is Border holder)
+        {
+            holder.Child = null;
+        }
 
+        // Language label, top right of code blocks (MacCodeBlock).
+        var language = block.Kind == BlockKind.Code ? CodeHighlight.FenceLanguage(block.Prefix) : string.Empty;
+        _languageLabel.Text = language;
+        _languageLabel.Visibility = language.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         var images = block.Kind == BlockKind.Code ? [] : _runs.Where(run => run.Style.HasFlag(InlineStyle.Image) && run.Target is { Length: > 0 }).ToList();
         if (images.Count == 0)
         {
