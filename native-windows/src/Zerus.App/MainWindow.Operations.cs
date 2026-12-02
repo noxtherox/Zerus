@@ -84,6 +84,9 @@ public sealed partial class MainWindow
             };
             find.Click += (_, _) => OpenFind();
             menu.Items.Insert(0, find);
+            var attach = new MenuFlyoutItem { Text = "Attach File…", Icon = new FontIcon { Glyph = "" } };
+            attach.Click += async (_, _) => await AttachFileAsync(session);
+            menu.Items.Insert(0, attach);
             var history = new MenuFlyoutItem { Text = "Version History…", Icon = new FontIcon { Glyph = "" } };
             history.Click += (_, _) => ShowHistory(session);
             menu.Items.Insert(1, history);
@@ -276,8 +279,45 @@ public sealed partial class MainWindow
         });
     }
 
+    /// <summary>The Mac paperclip: copies a chosen file into assets/ and
+    /// appends an image or file link to the end of the note.</summary>
+    private async Task AttachFileAsync(NoteSession session)
+    {
+        if (_library is not { } library) return;
+        var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
+        var picked = await picker.PickSingleFileAsync();
+        if (picked is null || !ReferenceEquals(session, _session)) return;
+        await session.SaveAsync();
+        if (session.State is SaveState.Conflict or SaveState.Failed)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't attach the file", "Save or reload your changes first. " + session.LastError);
+            return;
+        }
+        try
+        {
+            var name = NoteOperations.ImportName(Path.GetFileName(picked.Path));
+            var path = session.AbsolutePath;
+            var revision = session.Revision;
+            await Task.Run(() =>
+            {
+                var imported = NoteOperations.ImportAsset(library.Root, name, File.ReadAllBytes(picked.Path));
+                var content = VaultFiles.ReadText(path);
+                var updated = NoteOperations.AppendBlock(content, NoteOperations.AttachmentMarkdown(imported, name));
+                Zerus.Core.History.NoteHistory.SaveNote(library.Root, session.RelativePath, updated, revision);
+            });
+            await session.ReloadAsync();
+            Editor.Reload();
+            UpdateSaveStatus();
+            NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or EditException or NoteOperationException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't attach the file", error.Message);
+        }
+    }
+
     /// <summary>Opens Version History for the open note; a restore reloads it.</summary>
-    private void ShowHistory(Editor.NoteSession session)
+    private void ShowHistory(NoteSession session)
     {
         if (_library is not { } library) return;
         _ = session.SaveAsync();

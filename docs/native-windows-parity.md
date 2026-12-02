@@ -92,8 +92,8 @@ ships there. There is no telemetry.
 ## Links, files, images, PDF, HTML
 - ⬜ Saved links (`.zerus/links/`, `links.json`)
 - ⬜ Files hub (`.zerus/files/`, `file-locations.json`)
-- ⬜ Attach a file
-- 🟡 Images: inline previews — ⬜ insert from file/URL, size/alt/title, resize, zoom viewer
+- ✅ Attach a file (note menu; copies to `assets/<uuid>-name`, appends an image or file link)
+- 🟡 Images: inline previews, paste a clipboard image (`assets/<uuid>-Image.png`) — ⬜ insert from URL, size/alt/title, resize, zoom viewer
 - ⬜ Images manager (`.zerus/trashed-images.json`, `.trash/assets/`)
 - ⬜ PDF reader (Windows: WebView2 or Windows.Data.Pdf)
 - ⬜ HTML preview (Windows: WebView2)

@@ -493,6 +493,16 @@ internal sealed partial class BlockRow : Grid
         var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
         if (!content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
         {
+            // An image (screenshot) is saved as assets/<uuid>-Image.png like the Mac.
+            if (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Bitmap) && _editor.Session is { } session)
+            {
+                var markdown = await PastedImageAsync(content, session.Root);
+                if (markdown is not null && _textBox == box)
+                {
+                    box.Select(start, length);
+                    InsertText(markdown);
+                }
+            }
             return;
         }
         var text = await content.GetTextAsync();
@@ -507,6 +517,37 @@ internal sealed partial class BlockRow : Grid
             return;
         }
         _editor.Paste(this, start, length, text);
+    }
+
+    /// <summary>Encodes the clipboard bitmap as PNG into the vault's assets
+    /// folder and returns its Markdown (MacClipboard.image).</summary>
+    private static async Task<string?> PastedImageAsync(Windows.ApplicationModel.DataTransfer.DataPackageView content, string root)
+    {
+        try
+        {
+            var reference = await content.GetBitmapAsync();
+            using var source = await reference.OpenReadAsync();
+            var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(source);
+            using var bitmap = await decoder.GetSoftwareBitmapAsync(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
+            using var output = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, output);
+            encoder.SetSoftwareBitmap(bitmap);
+            await encoder.FlushAsync();
+            var bytes = new byte[output.Size];
+            output.Seek(0);
+            using (var reader = new Windows.Storage.Streams.DataReader(output))
+            {
+                await reader.LoadAsync((uint)output.Size);
+                reader.ReadBytes(bytes);
+            }
+            var path = await Task.Run(() => Zerus.Core.NoteOperations.ImportAsset(root, "Image.png", bytes));
+            return "![Image](" + Zerus.Core.NoteOperations.EncodedPath(path) + ")";
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException)
+        {
+            App.Log(error);
+            return null;
+        }
     }
 
     private void SyncTextBox()

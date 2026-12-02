@@ -106,6 +106,88 @@ public static partial class NoteOperations
         NoteEdit.AtomicWrite(file, text, before is null ? null : Metadata.ContentRevision(before));
     }
 
+    // ---- Attachments and pasted images (MacClipboard, attachFile) ----
+
+    /// <summary>MacClipboard.importName: a safe file name for an imported
+    /// file (separators and control characters replaced, a leading UUID
+    /// prefix dropped, stem ≤160 and extension ≤24 UTF-8 bytes).</summary>
+    public static string ImportName(string original)
+    {
+        var clean = new string(original.Select(c => c is '/' or '\\' or ':' || c < ' ' ? '-' : c).ToArray());
+        var dot = clean.LastIndexOf('.');
+        var (stem, extension) = dot > 0 ? (clean[..dot], clean[(dot + 1)..]) : (clean, string.Empty);
+        stem = UuidPrefix().Replace(stem, string.Empty);
+        static string Bounded(string text, int bytes)
+        {
+            var result = new System.Text.StringBuilder();
+            foreach (var element in EnumerateElements(text))
+            {
+                if (NoteEdit.Utf8.GetByteCount((result + element).Normalize(System.Text.NormalizationForm.FormD)) > bytes) break;
+                result.Append(element);
+            }
+            return result.ToString();
+        }
+        var stemBounded = Bounded(stem, 160).Trim(' ', '.');
+        var suffix = Bounded(extension, 24);
+        return (stemBounded.Length == 0 ? "Attachment" : stemBounded) + (suffix.Length == 0 ? string.Empty : "." + suffix);
+    }
+
+    private static IEnumerable<string> EnumerateElements(string text)
+    {
+        var elements = System.Globalization.StringInfo.GetTextElementEnumerator(text);
+        while (elements.MoveNext()) yield return elements.GetTextElement();
+    }
+
+    [GeneratedRegex("^(?:[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}-)+")]
+    private static partial Regex UuidPrefix();
+
+    /// <summary>Writes an imported file to <c>assets/&lt;uuid&gt;-&lt;name&gt;</c>
+    /// and returns its vault path (never overwrites).</summary>
+    public static string ImportAsset(string root, string name, byte[] bytes)
+    {
+        var path = "assets/" + Guid.NewGuid().ToString("D").ToLowerInvariant() + "-" + name;
+        var full = Full(root, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        using var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        stream.Write(bytes);
+        return path;
+    }
+
+    /// <summary>MarkdownResources.encodedPath: percent-encodes everything but
+    /// letters, digits and <c>/-._~</c>.</summary>
+    public static string EncodedPath(string path)
+    {
+        var builder = new System.Text.StringBuilder();
+        foreach (var b in NoteEdit.Utf8.GetBytes(path))
+        {
+            var c = (char)b;
+            if (char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '.' or '_' or '~') builder.Append(c);
+            else builder.Append('%').Append(b.ToString("X2", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        return builder.ToString();
+    }
+
+    private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase) { "png", "jpg", "jpeg", "gif", "heic", "webp" };
+
+    /// <summary>The Markdown the Mac "Attach file" button adds: an image or
+    /// file link to the imported copy, label escaped.</summary>
+    public static string AttachmentMarkdown(string importedPath, string name)
+    {
+        var label = Regex.Replace(name, @"([\\\[\]])", @"\$1");
+        var extension = Path.GetExtension(name).TrimStart('.');
+        return (ImageExtensions.Contains(extension) ? "!" : string.Empty) + "[" + label + "](" + EncodedPath(importedPath) + ")";
+    }
+
+    /// <summary>Appends a block to a note body after a blank line, using the
+    /// note's line ending (MacMarkdown.importAttachment).</summary>
+    public static string AppendBlock(string content, string block)
+    {
+        var ending = content.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var boundary = content.Length == 0 || content.EndsWith(ending + ending, StringComparison.Ordinal) ? string.Empty
+            : content.EndsWith(ending, StringComparison.Ordinal) ? ending : ending + ending;
+        return content + boundary + block.Trim('\r', '\n').Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", ending, StringComparison.Ordinal) + ending;
+    }
+
     // ---- Note link completion (MacNoteLinkCompletion) ----
 
     /// <summary>MacNoteLinkTrigger.match: "@query" after a line start, space

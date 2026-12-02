@@ -93,6 +93,22 @@ public sealed class NoteExtrasTests : IDisposable
         Assert.Throws<NoteOperationException>(() => NoteOperations.SetDefaultNoteFolder(_root, ".hidden"));
     }
 
+    [Fact]
+    public void AttachmentsFollowTheMacNaming()
+    {
+        Assert.Equal("Report Q1.pdf", NoteOperations.ImportName("Report Q1.pdf"));
+        Assert.Equal("a-b-c.png", NoteOperations.ImportName("a/b:c.png"));
+        Assert.Equal("shot.png", NoteOperations.ImportName("0b2f1d4e-1111-4222-8333-944445555666-shot.png"));
+        Assert.Equal("Attachment", NoteOperations.ImportName("..."));
+        var path = NoteOperations.ImportAsset(_root, "My shot.png", [1, 2, 3]);
+        Assert.Matches("^assets/[0-9a-f-]{36}-My shot.png$", path);
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(Path.Combine(_root, path.Replace('/', Path.DirectorySeparatorChar))));
+        Assert.Equal("![My shot.png](assets/x-My%20shot.png)", NoteOperations.AttachmentMarkdown("assets/x-My shot.png", "My shot.png"));
+        Assert.Equal("[a\\[1\\].pdf](assets/a%5B1%5D.pdf)", NoteOperations.AttachmentMarkdown("assets/a[1].pdf", "a[1].pdf"));
+        Assert.Equal("# T\r\n\r\n![x](y)\r\n", NoteOperations.AppendBlock("# T\r\n", "\n![x](y)\n"));
+        Assert.Equal("# T\n\n![x](y)\n", NoteOperations.AppendBlock("# T", "![x](y)"));
+    }
+
     [Theory]
     [InlineData("See @pla", 4, "pla")]
     [InlineData("@", 0, "")]
