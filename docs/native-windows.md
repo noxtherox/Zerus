@@ -94,6 +94,13 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   labels); clicking one edits its Markdown source in a borderless text box,
   with the caret on the clicked character. Tasks have real checkboxes, tables
   render as a grid, and code blocks use a monospace box.
+- **Images:** `![caption](path)` shows the picture (natural size, never
+  upscaled, at most 640 px tall); a block that is only images hides the
+  Markdown label. Paths resolve like the Apple apps
+  (`VaultFiles.ResourceCandidates`): relative to the note's folder, then the
+  vault root, with `assets/` and `.zerus/` trying the root first; URLs with a
+  scheme and paths leaving the vault are not loaded. Files over 50 MB or slower
+  than 15 s to read show "Image unavailable".
 - **Keys:** Enter continues lists (next number, unchecked task) and starts a
   new paragraph after a blank line; Enter on an empty item outdents, then
   leaves the list. Backspace at the start unwraps a heading/list/quote, then
@@ -119,7 +126,7 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
 
 Not yet supported: selecting part of a block together with other blocks
 (selections across blocks are whole blocks), editing inline formatting as rich text,
-table grid editing, image previews, live reload when another app edits the
+table grid editing, remote (http) images, live reload when another app edits the
 open note (detected at save time instead), and virtualization for very long
 notes.
 
@@ -152,7 +159,7 @@ cannot reveal these failures.
 ## Roadmap
 
 1. **Editor, next steps**: partial-block selections, rich inline editing,
-   table editing, image previews.
+   table editing.
 2. File watching and external-change reconciliation (`FileSystemWatcher`).
 3. Note operations: create, rename/move, Trash, pin/archive, properties panel,
    tabs, quick open.

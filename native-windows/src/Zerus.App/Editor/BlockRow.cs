@@ -187,7 +187,78 @@ internal sealed partial class BlockRow : Grid
             _display.Foreground = Brush("TextFillColorTertiaryBrush");
             _display.TextDecorations = TextDecorations.Strikethrough;
         }
-        _content.Child = _display;
+        if (_display.Parent is Panel previous)
+        {
+            previous.Children.Remove(_display);
+        }
+
+        var images = block.Kind == BlockKind.Code ? [] : _runs.Where(run => run.Style.HasFlag(InlineStyle.Image) && run.Target is { Length: > 0 }).ToList();
+        if (images.Count == 0)
+        {
+            _content.Child = _display;
+            return;
+        }
+        // A block that is only images shows just the pictures; mixed text
+        // keeps its labels with the pictures underneath.
+        var imageOnly = _runs.All(run => run.Style.HasFlag(InlineStyle.Image) || string.IsNullOrWhiteSpace(run.Text));
+        var stack = new StackPanel { Spacing = 6 };
+        if (!imageOnly)
+        {
+            stack.Children.Add(_display);
+        }
+        foreach (var run in images)
+        {
+            stack.Children.Add(ImagePreview(run));
+        }
+        _content.Child = stack;
+    }
+
+    private Border ImagePreview(InlineRun run)
+    {
+        var caption = run.Text.StartsWith("🖼 ", StringComparison.Ordinal) ? run.Text[3..] : run.Text;
+        var host = new Border { HorizontalAlignment = HorizontalAlignment.Left, MinHeight = 24 };
+        if (_editor.Session is not { } session)
+        {
+            return host;
+        }
+        _ = LoadImageAsync(host, run.Target!, caption, session);
+        return host;
+    }
+
+    private static async Task LoadImageAsync(Border host, string reference, string caption, NoteSession session)
+    {
+        var image = await NoteImages.LoadAsync(reference, session.RelativePath, session.Root);
+        if (image is null)
+        {
+            host.Child = new Border
+            {
+                Padding = new Thickness(12, 8, 12, 8),
+                CornerRadius = new CornerRadius(6),
+                Background = Brush("SubtleFillColorSecondaryBrush"),
+                Child = new TextBlock
+                {
+                    Text = $"Image unavailable: {(caption is "image" or "" ? reference : caption)}",
+                    FontSize = 13,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = Brush("TextFillColorTertiaryBrush"),
+                },
+            };
+            return;
+        }
+        var scale = host.XamlRoot?.RasterizationScale ?? 1;
+        host.CornerRadius = new CornerRadius(6);
+        host.Child = new Image
+        {
+            Source = image.Bitmap,
+            Stretch = Stretch.Uniform,
+            // Screenshots are shown at their natural size (in device pixels), never upscaled.
+            MaxWidth = Math.Max(image.PixelWidth / scale, 16),
+            MaxHeight = 640,
+        };
+        if (!string.IsNullOrWhiteSpace(caption) && caption != "image")
+        {
+            ToolTipService.SetToolTip(host, caption);
+        }
     }
 
     private void StyleText(FrameworkElement element)
@@ -232,7 +303,7 @@ internal sealed partial class BlockRow : Grid
             return;
         }
         var caret = Block.Text.Length;
-        if (_content.Child == _display)
+        if (_display.Parent is not null && IsWithin(_display, _content))
         {
             var point = e.GetCurrentPoint(_display).Position;
             if (point.X >= 0 && point.Y >= 0 && point.X <= _display.ActualWidth && point.Y <= _display.ActualHeight)
@@ -278,7 +349,10 @@ internal sealed partial class BlockRow : Grid
         {
             if (displayOffset < start + run.Text.Length)
             {
-                return run.Target is { Length: > 0 } target ? (target, run.Style.HasFlag(InlineStyle.WikiLink)) : null;
+                // Clicking an image label edits its Markdown, like clicking the preview.
+                return run.Target is { Length: > 0 } target && !run.Style.HasFlag(InlineStyle.Image)
+                    ? (target, run.Style.HasFlag(InlineStyle.WikiLink))
+                    : null;
             }
             start += run.Text.Length;
         }

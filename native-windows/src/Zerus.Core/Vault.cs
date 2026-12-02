@@ -52,6 +52,68 @@ public static class VaultFiles
 
     public static async Task<string> ReadTextAsync(string path, CancellationToken cancellation = default) =>
         NoteEdit.Utf8.GetString(await File.ReadAllBytesAsync(path, cancellation).ConfigureAwait(false));
+
+    /// <summary>
+    /// Where a resource a note references (an image or attachment) may live,
+    /// most likely first. Mirrors <c>NoteDocument.resourceCandidates</c> in
+    /// the Apple apps: the reference is a relative URL (percent escapes decoded
+    /// once, query and fragment dropped) resolved against the note's folder,
+    /// then the vault root, except that <c>assets/</c> and <c>.zerus/</c>
+    /// references try the root first. A trashed note keeps its original
+    /// folder. Returns no candidates for URLs with a scheme, absolute paths,
+    /// backslashes, or anything that leaves the vault.
+    /// </summary>
+    public static IReadOnlyList<string> ResourceCandidates(string reference, string notePath, string root)
+    {
+        var cut = reference.IndexOfAny(['?', '#']);
+        var path = cut >= 0 ? reference[..cut] : reference;
+        var colon = path.IndexOf(':', StringComparison.Ordinal);
+        if (colon > 0 && path[..colon].All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '-' or '.') && char.IsAsciiLetter(path[0]))
+        {
+            return [];
+        }
+        string decoded;
+        try
+        {
+            decoded = Uri.UnescapeDataString(path);
+        }
+        catch (UriFormatException)
+        {
+            return [];
+        }
+        if (decoded.Length == 0 || decoded.StartsWith('/') || decoded.Contains('\\', StringComparison.Ordinal) || decoded.Contains('\0', StringComparison.Ordinal))
+        {
+            return [];
+        }
+        var logical = notePath.StartsWith(".trash/", StringComparison.Ordinal) ? notePath[7..] : notePath;
+        var fullRoot = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(root));
+        var prefix = fullRoot + System.IO.Path.DirectorySeparatorChar;
+        var noteFolder = System.IO.Path.GetDirectoryName(System.IO.Path.Combine(fullRoot, logical.Replace('/', System.IO.Path.DirectorySeparatorChar))) ?? fullRoot;
+        var native = decoded.Replace('/', System.IO.Path.DirectorySeparatorChar);
+        string? Resolve(string folder)
+        {
+            try
+            {
+                var full = System.IO.Path.GetFullPath(System.IO.Path.Combine(folder, native));
+                return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? full : null;
+            }
+            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return null;
+            }
+        }
+        if (!(noteFolder + System.IO.Path.DirectorySeparatorChar).StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && noteFolder != fullRoot)
+        {
+            return [];
+        }
+        var relative = Resolve(noteFolder);
+        var absolute = Resolve(fullRoot);
+        var rootFirst = decoded.StartsWith("assets/", StringComparison.Ordinal) || decoded.StartsWith(".zerus/", StringComparison.Ordinal);
+        return (rootFirst ? new[] { absolute, relative } : [relative, absolute])
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
 }
 
 /// <summary>Port of <c>zerus-core/src/vault.rs</c>.</summary>

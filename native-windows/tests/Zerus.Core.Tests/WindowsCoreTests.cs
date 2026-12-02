@@ -126,6 +126,29 @@ public sealed class WindowsCoreTests : IDisposable
         Assert.Throws<RegistryException>(() => Registry.Load(WriteText("bad.json", """{ "vaults": [] }""")));
     }
 
+    [Fact]
+    public void ResourceCandidatesFollowTheAppleResolutionOrder()
+    {
+        string P(params string[] parts) => Path.Combine([_root, .. parts]);
+        Assert.Equal(
+            [P("Work", "Stories", "shot.png"), P("shot.png")],
+            VaultFiles.ResourceCandidates("shot.png", "Work/Stories/Note.md", _root));
+        Assert.Equal(
+            [P("assets", "pasted 1.png"), P("Work", "assets", "pasted 1.png")],
+            VaultFiles.ResourceCandidates("assets/pasted%201.png?x=1#top", "Work/Note.md", _root));
+        Assert.Equal(
+            [P("Work", "img.png"), P("img.png")],
+            VaultFiles.ResourceCandidates("img.png", ".trash/Work/Note.md", _root));
+        Assert.Equal([P("img.png")], VaultFiles.ResourceCandidates("../img.png", "Work/Note.md", _root));
+        Assert.Equal([P("a.png")], VaultFiles.ResourceCandidates("a.png", "Note.md", _root));
+        Assert.Empty(VaultFiles.ResourceCandidates("../../secret.png", "Work/Note.md", _root));
+        Assert.Empty(VaultFiles.ResourceCandidates("https://example.com/a.png", "Note.md", _root));
+        Assert.Empty(VaultFiles.ResourceCandidates("C:/a.png", "Note.md", _root));
+        Assert.Empty(VaultFiles.ResourceCandidates("/a.png", "Note.md", _root));
+        Assert.Empty(VaultFiles.ResourceCandidates("a\\b.png", "Note.md", _root));
+        Assert.Empty(VaultFiles.ResourceCandidates("", "Note.md", _root));
+    }
+
     private string WriteText(string name, string text)
     {
         var path = Path.Combine(_root, name);
