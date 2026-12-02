@@ -47,7 +47,7 @@ ships there. There is no telemetry.
 - ✅ Calendar day sheet (day number / "N notes"): the day's notes with Open and Edit date…; Edit date… also in the entry menu
 - ✅ Hide subtype notes
 - ✅ Saved views menu per folder (`.zerus/saved-views.json`): apply, save current view (replaces same name), rename, delete
-- ✅ Selection mode and bulk actions (`Bulk/MainWindow.Bulk.cs` over `Zerus.Core/Bulk`): Select, Ctrl/Shift-click, Select all, Done/Esc; Pin, Unpin, Archive, Unarchive, Move to folder…, Edit properties… with a review step; Apple-format `.zerus/native-bulk-history.json` (last 10 within 90 days) — ⬜ bulk relation properties (refused, as Mac/iPhone handle them)
+- ✅ Selection mode and bulk actions (`Bulk/MainWindow.Bulk.cs` over `Zerus.Core/Bulk`): Select, Ctrl/Shift-click, Select all, Done/Esc; Pin, Unpin, Archive, Unarchive, Move to folder…, Edit properties… with a review step; Apple-format `.zerus/native-bulk-history.json` (last 10 within 90 days); bulk relation properties are refused, as on the Mac and iPhone
 
 ## Editor
 - ✅ Block editing that preserves untouched Markdown byte-for-byte
@@ -150,7 +150,7 @@ ships there. There is no telemetry.
 - ➖ Cloud AI chat, providers, agents — disabled in shipping macOS builds
 
 ## CLI
-- 🟡 CLI & agents settings: install the Zerus skill for Codex, Claude and Hermes; install `zerus.exe` to `%LOCALAPPDATA%\Programs\Zerus\bin` + user PATH when bundled (publish bundles it if cargo is available — not in current builds)
+- ✅ CLI & agents settings: install the Zerus skill for Codex, Claude and Hermes; install `zerus.exe` to `%LOCALAPPDATA%\Programs\Zerus\bin` + user PATH (the publish step bundles `zerus-cli` when Rust/cargo is installed on the build machine; otherwise the pane explains the CLI is absent)
 - ✅ Set up this vault for CLI use (`.zerus/vault.json` identity + `%APPDATA%\zerus\vaults.json`, default vault), Prepare note metadata (`Zerus.Core/CliMetadata` over the Rust-port planner: stable IDs, legacy `grimoire-*` keys, duplicate/noncanonical IDs block; review dialog with per-note diffs; one journaled transaction that refuses outside changes; marks `vault.json` `metadataVersion` 1 / `idsRequired`)
 
 ## Export
