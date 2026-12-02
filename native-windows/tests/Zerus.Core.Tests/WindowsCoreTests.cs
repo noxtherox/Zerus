@@ -149,9 +149,33 @@ public sealed class WindowsCoreTests : IDisposable
         Assert.Empty(VaultFiles.ResourceCandidates("", "Note.md", _root));
     }
 
+    [Fact]
+    public void ReconcileReportsNewChangedAndRemovedNotes()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "Work"));
+        WriteText("Same.md", "same");
+        WriteText("Edited.md", "before");
+        WriteText(Path.Combine("Work", "Gone.md"), "gone");
+        var known = Vault.Scan(_root).ToDictionary(note => note.Path);
+        Assert.True(Vault.Reconcile(_root, known).IsEmpty);
+
+        var edited = WriteText("Edited.md", "after");
+        File.SetLastWriteTimeUtc(edited, DateTime.UtcNow.AddMinutes(1));
+        Directory.Move(Path.Combine(_root, "Work"), Path.Combine(_root, "Projects"));
+        WriteText("New.md", "new");
+        WriteText(Path.Combine(".zerus", "x.md"), "hidden");
+
+        var changes = Vault.Reconcile(_root, known);
+        Assert.Equal(["Edited.md", "New.md", "Projects/Gone.md"], changes.Updated.Select(note => note.Path).Order(StringComparer.Ordinal));
+        Assert.Equal("after", changes.Updated.Single(note => note.Path == "Edited.md").Content);
+        Assert.Equal(["Work/Gone.md"], changes.Removed);
+        Assert.Empty(changes.Unreadable);
+    }
+
     private string WriteText(string name, string text)
     {
         var path = Path.Combine(_root, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, text);
         return path;
     }

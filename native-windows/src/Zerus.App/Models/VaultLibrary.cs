@@ -160,6 +160,26 @@ public sealed class VaultLibrary
 
     public ScannedNote? Find(string path) => _all.Find(note => note.Path == path);
 
+    /// <summary>A copy of the notes keyed by path, for <see cref="Vault.Reconcile"/>.</summary>
+    public Dictionary<string, ScannedNote> Snapshot() => _all.ToDictionary(note => note.Path, StringComparer.Ordinal);
+
+    /// <summary>Applies changes found on disk. Returns false when nothing a
+    /// reader can see changed (only modification times moved).</summary>
+    public bool Apply(VaultChanges changes)
+    {
+        var visible = changes.Removed.Count > 0;
+        foreach (var path in changes.Removed)
+        {
+            Remove(path);
+        }
+        foreach (var note in changes.Updated)
+        {
+            visible |= Find(note.Path)?.Revision != note.Revision;
+            Replace(note);
+        }
+        return visible;
+    }
+
     /// <summary>Resolves a [[wiki link]] target: a vault-relative path (with or
     /// without ".md"), a file name, or a note title; case-insensitive.</summary>
     public ScannedNote? FindLinkTarget(string target)

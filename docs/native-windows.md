@@ -76,6 +76,15 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
   edited, with search across title, path and content. Archived and trashed
   notes appear only in their own collections.
 - Notes that are not valid UTF-8 are skipped and reported, never modified.
+- **Outside changes** (other apps, iCloud/OneDrive sync, other devices): a
+  `FileSystemWatcher` (debounced 500 ms), a 60 s poll and window activation
+  all trigger `Vault.Reconcile`, which re-reads only notes whose modification
+  time changed and reports removed paths. The list and sidebar follow. The
+  open note reloads when it has no unsaved edits; with unsaved edits it shows
+  the conflict bar instead. If the open note is moved (same `zerus-id`) it
+  stays open at its new path; if it is deleted or moved while it has unsaved
+  edits, those edits are written back to its original path so nothing typed
+  is lost.
 - Diagnostics: unexpected errors are appended to `%TEMP%\Zerus-WinUI.log`.
 - UI tests: with `ZERUS_AUTOMATION=1` the window opens without activating,
   never takes text focus programmatically, and does not save settings. Drive
@@ -156,8 +165,7 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
 
 Not yet supported: selecting part of a block together with other blocks
 (selections across blocks are whole blocks), editing inline formatting as rich text,
-table grid editing, remote (http) images, live reload when another app edits the
-open note (detected at save time instead), and virtualization for very long
+table grid editing, remote (http) images, and virtualization for very long
 notes.
 
 ## Native AOT
@@ -190,9 +198,8 @@ cannot reveal these failures.
 
 1. **Editor, next steps**: partial-block selections, rich inline editing,
    table editing.
-2. File watching and external-change reconciliation (`FileSystemWatcher`).
-3. Note operations, next steps: rename/move with link rewriting, folders,
+2. Note operations, next steps: rename/move with link rewriting, folders,
    permanent delete, properties panel, tabs, quick open.
-4. Settings and themes (Light/Dark/custom palettes), CLI registration review.
-5. Packaging: MSIX with the Store identity in `docs/WINDOWS.md`, signing and
+3. Settings and themes (Light/Dark/custom palettes), CLI registration review.
+4. Packaging: MSIX with the Store identity in `docs/WINDOWS.md`, signing and
    updates. Then decide replacement of the Tauri Windows release.

@@ -33,7 +33,19 @@ public sealed partial class MainWindow : Window
             presenter.PreferredMinimumHeight = 560;
         }
 
-        Closed += (_, _) => _loading?.Dispose();
+        Closed += (_, _) =>
+        {
+            _loading?.Dispose();
+            _watcher?.Dispose();
+        };
+        // Coming back to the window is a good moment to look for outside changes.
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated)
+            {
+                _watcher?.Signal();
+            }
+        };
         AppWindow.Closing += AppWindow_Closing;
         Editor.LinkInvoked += Editor_LinkInvoked;
 
@@ -95,6 +107,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
             _library = library;
+            StartWatching(library);
             _settings.LastVaultPath = root;
             _settings.Save();
             ShowLibrary(library);

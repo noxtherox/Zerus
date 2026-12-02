@@ -47,6 +47,19 @@ public sealed partial class NoteSession : IDisposable
     public BlockDocument Document { get; private set; }
     public SaveState State { get; private set; } = SaveState.Saved;
     public string? LastError { get; private set; }
+    /// <summary>The revision of the file as last read or written by this session.</summary>
+    public string Revision => _revision;
+
+    /// <summary>The file changed or disappeared on disk while there are
+    /// unsaved edits: stop saving and let the user choose.</summary>
+    public void MarkExternalChange(string message)
+    {
+        _timer.Stop();
+        LastError = message;
+        SetState(SaveState.Conflict);
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     public bool HasUnsavedChanges => !string.Equals(Document.Serialize(), _savedContent, StringComparison.Ordinal);
 
     /// <summary>Raised on the UI thread whenever <see cref="State"/> changes.</summary>

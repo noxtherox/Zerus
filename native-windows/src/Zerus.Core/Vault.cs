@@ -27,6 +27,16 @@ public sealed record ScannedNote(
     public string Folder => Path.LastIndexOf('/') is var slash and >= 0 ? Path[..slash] : string.Empty;
 }
 
+/// <summary>The result of <see cref="Vault.Reconcile"/>. <see cref="Updated"/>
+/// may include notes whose content is unchanged (only their time moved).</summary>
+public sealed record VaultChanges(
+    IReadOnlyList<ScannedNote> Updated,
+    IReadOnlyList<string> Removed,
+    IReadOnlyList<(string Path, Exception Error)> Unreadable)
+{
+    public bool IsEmpty => Updated.Count == 0 && Removed.Count == 0 && Unreadable.Count == 0;
+}
+
 public sealed record DiagnosticIssue(
     string Code,
     string Severity,
@@ -178,13 +188,51 @@ public static class Vault
         {
             throw new VaultException($"vault path does not exist or is not a directory: {root}");
         }
-        var output = new List<string>();
+        var output = new List<(string, FileInfo)>();
         Visit(new DirectoryInfo(root), string.Empty, output);
-        output.Sort(ComparePathComponents);
-        return output;
+        var paths = output.ConvertAll(entry => entry.Item1);
+        paths.Sort(ComparePathComponents);
+        return paths;
     }
 
-    private static void Visit(DirectoryInfo directory, string relative, List<string> output)
+    /// <summary>Compares the vault on disk with <paramref name="known"/> notes
+    /// (keyed by path): notes that are new or whose modification time changed
+    /// are read again, and known paths no longer on disk are reported as
+    /// removed. Used to follow changes made by other apps and sync clients.</summary>
+    public static VaultChanges Reconcile(string root, IReadOnlyDictionary<string, ScannedNote> known, CancellationToken cancellation = default)
+    {
+        if (!Directory.Exists(root))
+        {
+            throw new VaultException($"vault path does not exist or is not a directory: {root}");
+        }
+        var files = new List<(string Path, FileInfo File)>();
+        Visit(new DirectoryInfo(root), string.Empty, files);
+        var updated = new List<ScannedNote>();
+        var unreadable = new List<(string, Exception)>();
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (path, file) in files)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            present.Add(path);
+            if (known.TryGetValue(path, out var note)
+                && note.UpdatedAtMs == new DateTimeOffset(file.LastWriteTimeUtc).ToUnixTimeMilliseconds())
+            {
+                continue;
+            }
+            try
+            {
+                updated.Add(ReadNote(root, path));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+            {
+                unreadable.Add((path, error));
+            }
+        }
+        var removed = known.Keys.Where(path => !present.Contains(path)).Order(StringComparer.Ordinal).ToList();
+        return new VaultChanges(updated, removed, unreadable);
+    }
+
+    private static void Visit(DirectoryInfo directory, string relative, List<(string, FileInfo)> output)
     {
         foreach (var entry in directory.EnumerateFileSystemInfos())
         {
@@ -204,10 +252,11 @@ public static class Vault
                 }
                 Visit(folder, child, output);
             }
-            else if (RustExtension(name) is { } extension
+            else if (entry is FileInfo file
+                && RustExtension(name) is { } extension
                 && RustText.AsciiLower(extension) is "md" or "markdown")
             {
-                output.Add(child);
+                output.Add((child, file));
             }
         }
     }

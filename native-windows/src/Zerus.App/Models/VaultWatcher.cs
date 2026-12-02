@@ -1,0 +1,86 @@
+using Microsoft.UI.Dispatching;
+
+namespace Zerus.App.Models;
+
+/// <summary>
+/// Signals (on the UI thread) that files in the vault may have changed
+/// outside this window: other apps, iCloud/OneDrive sync, or another device.
+/// Events are debounced, and a slow poll covers events the file system drops
+/// (buffer overflows, some network and cloud drives). The receiver
+/// reconciles the whole vault, so the event details do not matter.
+/// </summary>
+internal sealed partial class VaultWatcher : IDisposable
+{
+    private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan Poll = TimeSpan.FromSeconds(60);
+
+    private readonly FileSystemWatcher? _watcher;
+    private readonly DispatcherQueue _dispatcher;
+    private readonly DispatcherQueueTimer _debounce;
+    private readonly DispatcherQueueTimer _poll;
+
+    public VaultWatcher(string root, DispatcherQueue dispatcher)
+    {
+        _dispatcher = dispatcher;
+        _debounce = dispatcher.CreateTimer();
+        _debounce.Interval = Debounce;
+        _debounce.IsRepeating = false;
+        _debounce.Tick += (_, _) => Changed?.Invoke(this, EventArgs.Empty);
+        _poll = dispatcher.CreateTimer();
+        _poll.Interval = Poll;
+        _poll.IsRepeating = true;
+        _poll.Tick += (_, _) => Changed?.Invoke(this, EventArgs.Empty);
+        _poll.Start();
+        try
+        {
+            _watcher = new FileSystemWatcher(root)
+            {
+                IncludeSubdirectories = true,
+                InternalBufferSize = 64 * 1024,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
+            };
+            _watcher.Created += OnEvent;
+            _watcher.Changed += OnEvent;
+            _watcher.Deleted += OnEvent;
+            _watcher.Renamed += OnEvent;
+            _watcher.Error += (_, _) => Signal();
+            _watcher.EnableRaisingEvents = true;
+        }
+        catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            // Some drives cannot be watched; the poll still notices changes.
+            App.Log(error);
+            _watcher?.Dispose();
+            _watcher = null;
+        }
+    }
+
+    /// <summary>Raised on the UI thread, at most every 500 ms while events arrive.</summary>
+    public event EventHandler? Changed;
+
+    /// <summary>Requests a check soon, e.g. when the window is activated.</summary>
+    public void Signal() => _dispatcher.TryEnqueue(() =>
+    {
+        _debounce.Stop();
+        _debounce.Start();
+    });
+
+    private void OnEvent(object sender, FileSystemEventArgs e)
+    {
+        // App metadata and our own atomic-write temporaries are not notes.
+        var name = e.Name ?? string.Empty;
+        if (name.StartsWith(".zerus", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFileName(name).StartsWith(".zerus-write-", StringComparison.Ordinal))
+        {
+            return;
+        }
+        Signal();
+    }
+
+    public void Dispose()
+    {
+        _debounce.Stop();
+        _poll.Stop();
+        _watcher?.Dispose();
+    }
+}
