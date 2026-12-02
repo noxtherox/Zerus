@@ -73,8 +73,8 @@ ships there. There is no telemetry.
 - ⬜ Code-block toggle setting
 
 ## Properties / relations
-- 🟡 Inspector (Ctrl+Alt+I): Properties (read-only), Outline, Backlinks — ⬜ Revisions, Attachments, section order (`.zerus/properties-pane.json`)
-- ⬜ Typed property editing
+- 🟡 Inspector (Ctrl+Alt+I): Properties, Outline, Backlinks — ⬜ Revisions, Attachments, section order (`.zerus/properties-pane.json`)
+- ✅ Typed property editing (text, URL, number, date, checkbox, choice lists; add/clear) — ⬜ relation picker
 - ⬜ Folder property schemas (`.zerus/properties.json`)
 - ⬜ Paired relations
 - ✅ Backlinks

@@ -48,6 +48,37 @@ public sealed class NoteExtrasTests : IDisposable
         Assert.Equal(["B.md", "E.md"], new Backlinks().Find(Vault.Scan(_root), "Work/Plan.md").Select(note => note.Path).Order(StringComparer.Ordinal));
     }
 
+    [Fact]
+    public void PropertyEditingFollowsTheSchema()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, ".zerus"));
+        File.WriteAllText(Path.Combine(_root, ".zerus", "properties.json"), """
+            {"": [{"name": "Status", "type": "list", "listOptions": ["Active", "Done"]}],
+             "Work": [{"name": "Due", "type": "date"}, {"name": "status", "type": "list", "listOptions": ["Open", "Closed"], "listMultiple": true}]}
+            """);
+        var definitions = PropertyEditing.Definitions(_root, "Work/Plan.md");
+        // Like NativePropertyDefinition.effective, the chain starts at the first folder (the root applies to root notes only).
+        Assert.Equal(["Due", "status"], definitions.Select(definition => definition.Name));
+        Assert.Equal(["Open", "Closed"], definitions[1].Options);
+
+        var content = "---\nzerus-id: x\nowner: Ana # lead\n---\nBody\n";
+        var fields = PropertyEditing.Fields(definitions, content);
+        Assert.Equal(["Due", "status", "owner"], fields.Select(field => field.Name));
+        Assert.False(fields[0].HasValue);
+
+        var withDue = PropertyEditing.Set(content, "Due", new PropertyInput(PropertyType.Date, "2026-12-31"), definitions[0]);
+        Assert.Equal("---\nzerus-id: x\nowner: Ana # lead\nDue: \"2026-12-31\"\n---\nBody\n", withDue);
+        var withStatus = PropertyEditing.Set(withDue, "status", new PropertyInput(PropertyType.List, Items: ["Open", "Closed"]), definitions[1]);
+        Assert.Contains("status: [\"Open\", \"Closed\"]\n", withStatus, StringComparison.Ordinal);
+        Assert.Throws<NoteOperationException>(() => PropertyEditing.Set(withDue, "status", new PropertyInput(PropertyType.List, Items: ["Nope"]), definitions[1]));
+        Assert.Throws<NoteOperationException>(() => PropertyEditing.Set(withDue, "Due", new PropertyInput(PropertyType.Date, "2026-02-30"), definitions[0]));
+        Assert.Throws<NoteOperationException>(() => PropertyEditing.Set(withDue, "zerus-id", new PropertyInput(PropertyType.Text, "y"), null));
+        var cleared = PropertyEditing.Set(withDue, "owner", null, null);
+        Assert.Equal("---\nzerus-id: x\n# lead\nDue: \"2026-12-31\"\n---\nBody\n", cleared);
+        Assert.Equal("31/12/2026", PropertyEditing.FormatDay("2026-12-31", "DD/MM/YYYY"));
+        Assert.Equal("2026-12-31", PropertyEditing.ParseDay("12/31/2026", "MM/DD/YYYY"));
+    }
+
     [Theory]
     [InlineData("Notes/Plan.md", "# Plan\n", "[[Plan]]")]
     [InlineData("Notes/Plan.md", "No heading\n", "[[Plan]]")]
