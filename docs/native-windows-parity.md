@@ -20,13 +20,13 @@ ships there. There is no telemetry.
 - ⬜ Vault icon (letters/emoji/image; device-local)
 - ⬜ Warm startup cache (snapshot + background reconcile)
 - ✅ Live vault watching (FileSystemWatcher + poll + activation; `Vault.Reconcile`)
-- 🟡 Interrupted-operation recovery (`.zerus/native-transactions/`, `native-folder-renames/`, folder Trash) — core `FolderOperations.Recover`, not yet called by the app; no conflict review UI (`native-recovery/`)
+- ✅ Interrupted-operation recovery on vault open (`.zerus/native-transactions/`, folder rename receipts, folder Trash records)
 - ➖ Identity migration (macOS bundle rename)
 - ⬜ Import desktop (Tauri) settings
 
 ## Sidebar & navigation
 - 🟡 Shortcut rows — All notes, Pinned; missing Search, Tasks, Links, Files, External Notes, hiding
-- 🟡 Folder tree with counts, collapse/expand (remembered per vault) — ⬜ "+" folder
+- ✅ Folder tree with counts (empty folders included), collapse/expand, "+" new folder
 - ⬜ Folder ordering (device-local, per vault)
 - ⬜ Keep folder open
 - 🟡 Folder icons: shown from `.zerus/type-icons.json` (bundled Tabler catalogue, emoji) — ⬜ Change icon…
@@ -120,10 +120,10 @@ ships there. There is no telemetry.
 - ✅ Move to Trash / Restore
 
 ## Folder operations
-- 🟡 Create folder (core `FolderOperations.Create`) — ⬜ New note here, Change icon, Folder properties, Move up/down
-- 🟡 Rename folder (review; rewrites `.zerus/*` settings) — core only (`FolderOperations.PrepareRename`/`ApplyRename`)
-- 🟡 Move folder to Trash (`.zerus/native-folder-trash/`), restore, purge — core only (`FolderOperations.Trash`/`Restore`/`Purge`)
-- ⬜ Show folder in File Explorer
+- ✅ Create folder (sidebar "+" or folder menu), New note here — ⬜ Change icon, Folder properties, Move up/down
+- ✅ Rename or move folder (rewrites links, relations and `.zerus/*` settings) — ⬜ review sheet before applying
+- ✅ Move folder to Trash; Deleted Folders: restore, delete permanently (`.zerus/native-folder-trash/`)
+- ✅ Show folder in File Explorer
 
 ## Tabs & windows
 - 🟡 Tabs: note tabs, pin/unpin, close (Ctrl+W, middle-click), reorder, Close Other Tabs, restored per vault — ⬜ folder/collection tabs, overflow search menu

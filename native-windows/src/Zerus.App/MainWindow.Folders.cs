@@ -1,0 +1,301 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Zerus.App.Models;
+using Zerus.Core;
+
+namespace Zerus.App;
+
+/// <summary>Folder operations from the sidebar (macOS folder context menu):
+/// create, new note here, rename/move, Trash, deleted folders, and
+/// recovery of interrupted operations when a vault opens.</summary>
+public sealed partial class MainWindow
+{
+    /// <summary>Finishes or rolls back folder renames, folder Trash and
+    /// journalled changes interrupted on any device (FolderOperations.Recover).</summary>
+    private static async Task<string?> RecoverAsync(string root)
+    {
+        try
+        {
+            var result = await Task.Run(() => FolderOperations.Recover(root));
+            var total = result.Transactions + result.Renames.Count + result.TrashOperations;
+            return total == 0 ? null : $"Finished {total} interrupted change{(total == 1 ? "" : "s")} from an earlier session.";
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            App.Log(error);
+            return "An interrupted change needs review on Mac or iPhone: " + error.Message;
+        }
+    }
+
+    private void FolderList_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        var item = (args.OriginalSource as FrameworkElement)?.DataContext as FolderItem ?? FolderList.SelectedItem as FolderItem;
+        if (item is null || _library is null) return;
+        args.Handled = true;
+        var menu = new MenuFlyout();
+        void Add(string text, string glyph, Func<Task> action)
+        {
+            var entry = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+            entry.Click += async (_, _) => await action();
+            menu.Items.Add(entry);
+        }
+        var folder = item.Kind == CollectionKind.Folder ? item.Path : null;
+        switch (item.Kind)
+        {
+            case CollectionKind.Folder:
+                Add("New Note Here", "", () => NewNoteInAsync(folder!));
+                Add("New Folder Inside…", "", () => NewFolderAsync(folder));
+                menu.Items.Add(new MenuFlyoutSeparator());
+                Add("Rename or Move Folder…", "", () => RenameFolderAsync(folder!));
+                Add("Move Folder to Trash…", "", () => TrashFolderAsync(folder!));
+                menu.Items.Add(new MenuFlyoutSeparator());
+                Add("Show in File Explorer", "", () =>
+                {
+                    System.Diagnostics.Process.Start("explorer.exe", $"\"{Path.Combine(_library.Root, folder!.Replace('/', Path.DirectorySeparatorChar))}\"")?.Dispose();
+                    return Task.CompletedTask;
+                });
+                break;
+            case CollectionKind.Trash:
+                Add("Deleted Folders…", "", ShowDeletedFoldersAsync);
+                break;
+            default:
+                Add("New Folder…", "", () => NewFolderAsync(null));
+                Add("Deleted Folders…", "", ShowDeletedFoldersAsync);
+                break;
+        }
+        if (args.TryGetPosition(FolderList, out var point)) menu.ShowAt(FolderList, point);
+        else menu.ShowAt(FolderList.ContainerFromItem(item) as FrameworkElement ?? FolderList);
+    }
+
+    /// <summary>The sidebar "+" (macOS: create a folder), inside the selected folder if any.</summary>
+    private async void NewFolder_Click(object sender, RoutedEventArgs e) =>
+        await NewFolderAsync(FolderList.SelectedItem is FolderItem { Kind: CollectionKind.Folder, Path: { } path } ? path : null);
+
+    private async Task NewNoteInAsync(string folder)
+    {
+        if (_library is not { } library) return;
+        try
+        {
+            var created = await Task.Run(() => NoteOperations.CreateNote(library.Root, folder));
+            library.Replace(await Task.Run(() => Vault.ReadNote(library.Root, created)));
+            RefreshSidebar(selectKey: "folder:" + folder);
+            SearchBox.Text = string.Empty;
+            await SelectAndOpenAsync(created);
+            if (!App.Automation) Editor.EditTitle();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't create a note", error.Message);
+        }
+    }
+
+    private async Task<string?> AskForPathAsync(string title, string label, string initial, string action, string help)
+    {
+        var box = new TextBox { Header = label, Text = initial, MinWidth = 380 };
+        box.SelectAll();
+        var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(box);
+        panel.Children.Add(new TextBlock
+        {
+            Text = help,
+            TextWrapping = TextWrapping.Wrap,
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Foreground = Theme("TextFillColorSecondaryBrush"),
+        });
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = title,
+            Content = panel,
+            PrimaryButtonText = action,
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary ? box.Text : null;
+    }
+
+    private async Task NewFolderAsync(string? parent)
+    {
+        if (_library is not { } library) return;
+        var name = await AskForPathAsync("New folder", "Name", string.Empty, "Create",
+            "Use / to create nested folders, e.g. Work/Projects. Hidden folders, assets, colons and backslashes are unavailable.");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        try
+        {
+            var path = FolderOperations.CleanForWindows(parent is null ? name : parent + "/" + name.Trim());
+            await Task.Run(() => FolderOperations.Create(library.Root, path));
+            library.RefreshFolders();
+            RefreshSidebar(selectKey: "folder:" + path);
+            RefreshNotes();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't create the folder", error.Message);
+        }
+    }
+
+    private async Task RenameFolderAsync(string folder)
+    {
+        if (_library is not { } library) return;
+        var destination = await AskForPathAsync("Rename or move folder", "Folder path", folder, "Rename",
+            "Change the name or the path (e.g. Archive/" + folder[(folder.LastIndexOf('/') + 1)..] + "). Links into the folder keep working, and its properties, icon, views and tasks follow it.");
+        if (destination is null || destination.Trim() == folder) return;
+        if (_session is { } session) await session.SaveAsync();
+        try
+        {
+            var target = FolderOperations.CleanForWindows(destination);
+            await Task.Run(() =>
+            {
+                var plan = FolderOperations.PrepareRename(library.Root, folder, target);
+                FolderOperations.ApplyRename(library.Root, plan);
+            });
+            // Tabs and collapsed state follow the folder.
+            foreach (var tab in _tabs.Tabs.ToList().Where(tab => tab.Value.StartsWith(folder + "/", StringComparison.Ordinal)))
+            {
+                _tabs.Retarget(tab, NavTab.Note(target + tab.Value[folder.Length..]));
+            }
+            if (_tabs.CollapsedFolders.Remove(folder)) _tabs.CollapsedFolders.Add(target);
+            SaveTabs();
+            var open = _session?.RelativePath;
+            await CloseSessionAsync();
+            await ReloadLibraryAsync(open is not null && open.StartsWith(folder + "/", StringComparison.Ordinal) ? target + open[folder.Length..] : open, "folder:" + target);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or EditException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't rename the folder", error.Message);
+        }
+    }
+
+    private async Task TrashFolderAsync(string folder)
+    {
+        if (_library is not { } library) return;
+        var count = library.All.Count(note => note.Path.StartsWith(folder + "/", StringComparison.Ordinal));
+        var confirm = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = $"Move “{folder}” to the Trash?",
+            Content = $"The folder and its {count} note{(count == 1 ? "" : "s")} can be restored from Deleted Folders (right-click Trash) on any of your devices.",
+            PrimaryButtonText = "Move to Trash",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+        if (_session is { } session) await session.SaveAsync();
+        try
+        {
+            var open = _session?.RelativePath;
+            if (open is not null && open.StartsWith(folder + "/", StringComparison.Ordinal)) await CloseSessionAsync();
+            await Task.Run(() => FolderOperations.Trash(library.Root, folder));
+            await ReloadLibraryAsync(null, "All");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or EditException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't move the folder to the Trash", error.Message);
+        }
+    }
+
+    private async Task ShowDeletedFoldersAsync()
+    {
+        if (_library is not { } library) return;
+        FolderTrashList trashed;
+        try
+        {
+            trashed = await Task.Run(() => FolderOperations.ListTrashed(library.Root));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't read deleted folders", error.Message);
+            return;
+        }
+        var list = new StackPanel { Spacing = 6, MinWidth = 420 };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "Deleted folders",
+            Content = new ScrollViewer { Content = list, MaxHeight = 420 },
+            CloseButtonText = "Done",
+            RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+        };
+        if (trashed.Entries.Count == 0) list.Children.Add(new TextBlock { Text = "No deleted folders." });
+        foreach (var issue in trashed.Issues) list.Children.Add(new TextBlock { Text = issue, TextWrapping = TextWrapping.Wrap, Foreground = Theme("TextFillColorSecondaryBrush") });
+        foreach (var entry in trashed.Entries.OrderByDescending(entry => entry.DeletedAt))
+        {
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock
+            {
+                Text = $"{entry.Folder}\n{entry.Notes.Count} notes · deleted {entry.DeletedAt.ToLocalTime():g}",
+                TextWrapping = TextWrapping.Wrap,
+            });
+            var restore = new Button { Content = "Restore" };
+            var purge = new Button { Content = "Delete permanently" };
+            Grid.SetColumn(restore, 1);
+            Grid.SetColumn(purge, 2);
+            restore.Click += async (_, _) =>
+            {
+                dialog.Hide();
+                await FinishDeletedFolderAsync(entry, purge: false);
+            };
+            purge.Click += async (_, _) =>
+            {
+                dialog.Hide();
+                await FinishDeletedFolderAsync(entry, purge: true);
+            };
+            row.Children.Add(restore);
+            row.Children.Add(purge);
+            list.Children.Add(row);
+        }
+        await dialog.ShowAsync();
+    }
+
+    private async Task FinishDeletedFolderAsync(FolderTrashEntry entry, bool purge)
+    {
+        if (_library is not { } library) return;
+        if (purge)
+        {
+            var confirm = new ContentDialog
+            {
+                XamlRoot = Content.XamlRoot,
+                Title = $"Delete “{entry.Folder}” permanently?",
+                Content = $"Its {entry.Notes.Count} notes and files are removed from the vault on every device. This can't be undone.",
+                PrimaryButtonText = "Delete permanently",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+            };
+            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+        }
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (purge) FolderOperations.Purge(library.Root, entry.Id);
+                else FolderOperations.Restore(library.Root, entry.Id);
+            });
+            await ReloadLibraryAsync(_session?.RelativePath, purge ? null : "folder:" + entry.Folder);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or EditException)
+        {
+            ShowStatus(InfoBarSeverity.Error, purge ? "Couldn't delete the folder" : "Couldn't restore the folder", error.Message);
+        }
+    }
+
+    /// <summary>Brings the library up to date after a multi-file change and
+    /// reselects a note and collection.</summary>
+    private async Task ReloadLibraryAsync(string? selectPath, string? selectKey)
+    {
+        if (_library is not { } library) return;
+        var changes = await Task.Run(() => Vault.Reconcile(library.Root, library.Snapshot()));
+        library.Apply(changes);
+        library.RefreshFolders();
+        PruneTabs();
+        RefreshSidebar(selectKey);
+        RefreshNotes(selectPath: selectPath);
+        RefreshInspector();
+    }
+}

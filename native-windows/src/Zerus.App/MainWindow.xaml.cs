@@ -109,6 +109,7 @@ public sealed partial class MainWindow : Window
         SetLoading(true);
         try
         {
+            var recovered = await RecoverAsync(root);
             var library = await VaultLibrary.LoadAsync(root, loading.Token);
             if (!ReferenceEquals(loading, _loading))
             {
@@ -120,6 +121,10 @@ public sealed partial class MainWindow : Window
             _settings.LastVaultPath = root;
             _settings.Save();
             ShowLibrary(library);
+            if (recovered is not null)
+            {
+                ShowStatus(InfoBarSeverity.Informational, "Interrupted changes", recovered);
+            }
         }
         catch (OperationCanceledException)
         {

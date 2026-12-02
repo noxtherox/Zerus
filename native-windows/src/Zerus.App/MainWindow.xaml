@@ -56,8 +56,18 @@
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <TextBlock x:Name="VaultName" Margin="12,4,0,0" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
-                <ListView x:Name="FolderList" Grid.Row="1" SelectionMode="Single"
+                <Grid Margin="12,0,0,0" ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="VaultName" VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                    <Button x:Name="NewFolderButton" Grid.Column="1" Click="NewFolder_Click" Padding="6,4" Background="Transparent" BorderThickness="0"
+                            ToolTipService.ToolTip="New folder" AutomationProperties.Name="New folder">
+                        <FontIcon Glyph="&#xE710;" FontSize="12" />
+                    </Button>
+                </Grid>
+                <ListView x:Name="FolderList" Grid.Row="1" SelectionMode="Single" ContextRequested="FolderList_ContextRequested"
                           SelectionChanged="FolderList_SelectionChanged">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="models:FolderItem">

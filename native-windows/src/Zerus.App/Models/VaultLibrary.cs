@@ -169,6 +169,41 @@ public sealed class VaultLibrary
 
     public ScannedNote? Find(string path) => _all.Find(note => note.Path == path);
 
+    private List<string> _diskFolders = [];
+
+    /// <summary>Re-reads the vault's folder tree from disk (hidden folders,
+    /// symbolic links and the top-level assets folder are skipped).</summary>
+    public void RefreshFolders()
+    {
+        var folders = new List<string>();
+        void Visit(DirectoryInfo directory, string relative, int depth)
+        {
+            if (depth > 8) return;
+            IEnumerable<DirectoryInfo> children;
+            try
+            {
+                children = directory.EnumerateDirectories().ToList();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return;
+            }
+            foreach (var child in children)
+            {
+                if (child.Name.StartsWith('.') || (relative.Length == 0 && child.Name.Equals("assets", StringComparison.OrdinalIgnoreCase))
+                    || (child.Attributes.HasFlag(FileAttributes.ReparsePoint) && child.LinkTarget is not null))
+                {
+                    continue;
+                }
+                var path = relative.Length == 0 ? child.Name : relative + "/" + child.Name;
+                folders.Add(path);
+                Visit(child, path, depth + 1);
+            }
+        }
+        Visit(new DirectoryInfo(Root), string.Empty, 1);
+        _diskFolders = folders;
+    }
+
     /// <summary>Every scanned note, including archived and trashed ones.</summary>
     public IReadOnlyList<ScannedNote> All => _all;
 
@@ -183,6 +218,7 @@ public sealed class VaultLibrary
                 folders.Add(folder);
             }
         }
+        folders.UnionWith(_diskFolders);
         return [.. folders];
     }
 
@@ -260,11 +296,13 @@ public sealed class VaultLibrary
             {
                 App.Log(new IOException($"Couldn't read note {path}", error));
             }
-            return new VaultLibrary(root, notes, failures.ConvertAll(failure => failure.Path))
+            var library = new VaultLibrary(root, notes, failures.ConvertAll(failure => failure.Path))
             {
                 FirstUnreadableError = failures.FirstOrDefault().Error,
                 UnreadableAreAllInvalidText = failures.TrueForAll(failure => failure.Error is DecoderFallbackException),
             };
+            library.RefreshFolders();
+            return library;
         }, cancellation);
 
     public IEnumerable<NoteItem> Filter(FolderItem? folder, string query)
@@ -363,6 +401,11 @@ public sealed class VaultLibrary
                 var slash = folder.LastIndexOf('/');
                 folder = slash < 0 ? string.Empty : folder[..slash];
             }
+        }
+        // Folders without notes are listed too, as on macOS.
+        foreach (var folder in _diskFolders)
+        {
+            counts.TryAdd(folder, 0);
         }
         var items = new List<FolderItem>
         {
