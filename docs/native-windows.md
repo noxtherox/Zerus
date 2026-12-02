@@ -101,14 +101,23 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   the space is typed; ```` ```lang ```` + Enter opens a code block
   (Ctrl+Enter leaves it). Ctrl+B/Ctrl+I wrap the selection. Arrow keys move
   between blocks at the edges.
+- **Undo:** Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z cover the whole note, including
+  Enter, joins, paste and delete. Typing in one block merges into one step
+  until a 1.5 s pause. Undo re-parses the earlier text, so it restores exact
+  bytes.
+- **Block selection:** Shift+Up/Down past a block's edge, Ctrl+A twice, or
+  Shift+click selects whole blocks; Ctrl+C copies their exact Markdown,
+  Ctrl+X cuts, Delete/Backspace removes them, Esc/arrows return to editing.
+- **Paste:** multi-line text pasted into a line block is parsed into blocks
+  (paragraphs, lists, headings) instead of being joined onto one line.
 - **Saving:** 700 ms after the last edit, on switching notes, and before the
   window closes, through `NoteEdit.AtomicWrite` with the revision the note was
   read at. If the file changed on disk meanwhile, nothing is written: the
   pane offers **Reload from disk** or **Keep my version**. Links open in the
   browser; wiki links open the matching note.
 
-Not yet supported: selection or copy across blocks, undo of structural edits
-(text undo works within a block), editing inline formatting as rich text,
+Not yet supported: selecting part of a block together with other blocks
+(selections across blocks are whole blocks), editing inline formatting as rich text,
 table grid editing, image previews, live reload when another app edits the
 open note (detected at save time instead), and virtualization for very long
 notes.
@@ -141,8 +150,8 @@ cannot reveal these failures.
 
 ## Roadmap
 
-1. **Editor, next steps**: cross-block selection and copy, document-level
-   undo, rich inline editing, table editing, image previews.
+1. **Editor, next steps**: partial-block selections, rich inline editing,
+   table editing, image previews.
 2. File watching and external-change reconciliation (`FileSystemWatcher`).
 3. Note operations: create, rename/move, Trash, pin/archive, properties panel,
    tabs, quick open.
