@@ -248,6 +248,48 @@ public sealed partial class MainWindow
         }
     }
 
+    private readonly Dictionary<string, string> _openedTitles = new(StringComparer.Ordinal);
+
+    /// <summary>MacWorkspace.syncFileNameToTitle: 600 ms after leaving a note
+    /// whose file still follows its title, rename the file to the new title
+    /// (with link and relation maintenance). Failures keep the name silently.</summary>
+    private async Task SyncFileNameToTitleAsync(string path, string openedTitle)
+    {
+        await Task.Delay(600);
+        if (_library is not { } library || _session?.RelativePath == path || library.Find(path) is not { } note
+            || !note.Content.Contains("zerus-id:", StringComparison.Ordinal))
+        {
+            return;
+        }
+        if (NoteOperations.TitleFileSync(path, NoteOperations.AppleTitle(note.Path, note.Content), openedTitle) is not { } title)
+        {
+            return;
+        }
+        try
+        {
+            var plan = await Task.Run(() =>
+            {
+                var notes = Vault.Scan(library.Root, (_, _) => { });
+                var prepared = NoteMoves.PrepareRename(library.Root, notes, path, title, renameFile: true);
+                NoteMoves.Apply(library.Root, prepared);
+                return prepared;
+            });
+            foreach (var change in plan.Changes)
+            {
+                if (change.After is null) library.Remove(change.Path);
+                else if (change.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) library.Replace(await Task.Run(() => Vault.ReadNote(library.Root, change.Path)));
+            }
+            RetargetTab(plan.Source, plan.Destination);
+            RefreshSidebar(selectKey: null);
+            var selected = (NoteList.SelectedItem as NoteItem)?.Note.Path;
+            RefreshNotes(selectPath: selected == plan.Source ? plan.Destination : selected, fallbackIndex: NoteList.SelectedIndex);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or EditException or NoteOperationException or VaultException)
+        {
+            // Keep the current file name (e.g. the target name is taken); Rename reports why.
+        }
+    }
+
     /// <summary>Window-wide shortcuts from the macOS File menu.</summary>
     private void AddFileShortcuts()
     {

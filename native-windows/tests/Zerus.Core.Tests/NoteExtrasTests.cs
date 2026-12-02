@@ -93,6 +93,18 @@ public sealed class NoteExtrasTests : IDisposable
         Assert.Throws<NoteOperationException>(() => NoteOperations.SetDefaultNoteFolder(_root, ".hidden"));
     }
 
+    [Theory]
+    [InlineData("Notes/Untitled.md", "Meeting notes", null, "Meeting notes")]
+    [InlineData("Notes/Untitled 3.md", "Meeting notes", "Untitled", "Meeting notes")]
+    [InlineData("Notes/Plan.md", "Plan v2", "Plan", "Plan v2")]
+    [InlineData("Notes/Plan 2.md", "Plan v2", "Plan", "Plan v2")]
+    [InlineData("Notes/My own name.md", "Plan v2", "Plan", null)]
+    [InlineData("Notes/plan v2.md", "Plan v2", "Plan", null)]
+    [InlineData(".trash/Untitled.md", "Title", null, null)]
+    [InlineData("Notes/Untitled.md", "  ", null, null)]
+    public void FileNameFollowsTitleLikeMacTitleFileSync(string path, string title, string? opened, string? expected) =>
+        Assert.Equal(expected, NoteOperations.TitleFileSync(path, title, opened));
+
     [Fact]
     public void AttachmentsFollowTheMacNaming()
     {

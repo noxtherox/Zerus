@@ -67,7 +67,7 @@ ships there. There is no telemetry.
 - ✅ Find and replace in note (Ctrl+Shift+F, F3/Shift+F3; matches the displayed text; replacements that would cross formatting are skipped)
 - ✅ Undo/redo
 - ✅ Autosave, conflict detection, Ctrl+S — ⬜ retained-text banner
-- ⬜ Filename follows title (`MacTitleFileSync`)
+- ✅ Filename follows title (MacTitleFileSync: 600 ms after leaving an "Untitled" or title-named note)
 - ✅ Word count (next to the save status)
 - ⬜ Focus mode
 - ⬜ Code-block toggle setting

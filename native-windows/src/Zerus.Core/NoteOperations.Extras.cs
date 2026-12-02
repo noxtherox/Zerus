@@ -106,6 +106,36 @@ public static partial class NoteOperations
         NoteEdit.AtomicWrite(file, text, before is null ? null : Metadata.ContentRevision(before));
     }
 
+    /// <summary>MacTitleFileSync.title: the title to rename a note's file to
+    /// after leaving it, or null when the file keeps its name. Only an
+    /// "Untitled" file, or one named after the title the note had when it
+    /// was opened, follows its title.</summary>
+    public static string? TitleFileSync(string path, string title, string? openedTitle)
+    {
+        if (path.StartsWith(".zerus/", StringComparison.Ordinal) || IsTrashed(path)
+            || !Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase)
+            || CleanTitle(title) is not { } clean)
+        {
+            return null;
+        }
+        var current = path[(path.LastIndexOf('/') + 1)..];
+        if (string.Equals(SuggestedFileName(clean, path), current, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        var stem = Unnumbered(current);
+        var follows = stem.Equals("Untitled", StringComparison.OrdinalIgnoreCase)
+            || (openedTitle is not null && CleanTitle(openedTitle) is { } opened
+                && stem.Equals(Unnumbered(SuggestedFileName(opened, path)), StringComparison.OrdinalIgnoreCase));
+        return follows ? clean : null;
+    }
+
+    private static string Unnumbered(string fileName) =>
+        NumberSuffix().Replace(Path.GetFileNameWithoutExtension(fileName), string.Empty);
+
+    [GeneratedRegex(@" \d+$")]
+    private static partial Regex NumberSuffix();
+
     // ---- Attachments and pasted images (MacClipboard, attachFile) ----
 
     /// <summary>MacClipboard.importName: a safe file name for an imported

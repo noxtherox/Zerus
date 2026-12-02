@@ -302,6 +302,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _session = session;
+        _openedTitles.TryAdd(session.RelativePath, NoteOperations.AppleTitle(session.RelativePath, session.Document.Serialize()));
         session.StateChanged += (_, _) =>
         {
             UpdateSaveStatus();
@@ -328,6 +329,10 @@ public sealed partial class MainWindow : Window
         if (session.State == SaveState.Conflict || session.State == SaveState.Failed)
         {
             ShowStatus(InfoBarSeverity.Error, $"Changes to {session.RelativePath} were not saved", session.LastError ?? string.Empty);
+        }
+        else if (_openedTitles.Remove(session.RelativePath, out var opened))
+        {
+            _ = SyncFileNameToTitleAsync(session.RelativePath, opened);
         }
         session.Dispose();
     }
