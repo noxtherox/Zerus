@@ -131,7 +131,7 @@ ships there. There is no telemetry.
 - ✅ Multiple windows (Ctrl+Shift+N new window on the vault, Ctrl+Shift+W close)
 - ⬜ Inspector toggle / compact drawers
 - ⬜ Open .md from Explorer (file association)
-- ⬜ Print
+- ✅ Print (Ctrl+P or note menu; WebView2 print and Save as PDF, with the Mac warnings)
 
 ## Settings
 - 🟡 General: date format (stored, not yet used by property fields), default sort, version
@@ -148,7 +148,7 @@ ships there. There is no telemetry.
 - ✅ Set up this vault for CLI use (`.zerus/vault.json` identity + `%APPDATA%\zerusaults.json`, default vault) — ⬜ metadata migration review
 
 ## Export
-- ⬜ Export note to PDF / Word / HTML
+- ✅ Export note to PDF / Word / HTML, optionally with properties (note menu; Zerus.Core.Export)
 - ⬜ Recovery text export
 
 ## Updates

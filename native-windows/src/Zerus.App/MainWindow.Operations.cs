@@ -84,6 +84,20 @@ public sealed partial class MainWindow
             };
             find.Click += (_, _) => OpenFind();
             menu.Items.Insert(0, find);
+            var export = new MenuFlyoutSubItem { Text = "Export", Icon = new FontIcon { Glyph = "" } };
+            var withProperties = new ToggleMenuFlyoutItem { Text = "Include properties" };
+            foreach (var format in new[] { Zerus.Core.Export.ExportFormat.Pdf, Zerus.Core.Export.ExportFormat.Docx, Zerus.Core.Export.ExportFormat.Html })
+            {
+                var item = new MenuFlyoutItem { Text = Zerus.Core.Export.NoteExport.Title(format) + "…" };
+                item.Click += async (_, _) => await ExportAsync(session, format, withProperties.IsChecked);
+                export.Items.Add(item);
+            }
+            export.Items.Add(new MenuFlyoutSeparator());
+            export.Items.Add(withProperties);
+            menu.Items.Insert(0, export);
+            var print = new MenuFlyoutItem { Text = "Print…", Icon = new FontIcon { Glyph = "" }, KeyboardAcceleratorTextOverride = "Ctrl+P" };
+            print.Click += async (_, _) => await ExportAsync(session, null, false);
+            menu.Items.Insert(0, print);
             var attach = new MenuFlyoutItem { Text = "Attach File…", Icon = new FontIcon { Glyph = "" } };
             attach.Click += async (_, _) => await AttachFileAsync(session);
             menu.Items.Insert(0, attach);
@@ -325,12 +339,60 @@ public sealed partial class MainWindow
             root.KeyboardAccelerators.Add(accelerator);
         }
         ShiftShortcut(Windows.System.VirtualKey.N, () => App.NewWindow(_library?.Root));
+        Shortcut(Windows.System.VirtualKey.P, async () =>
+        {
+            if (_session is { } open) await ExportAsync(open, null, false);
+        });
         ShiftShortcut(Windows.System.VirtualKey.W, Close);
         Shortcut(Windows.System.VirtualKey.O, () =>
         {
             OpenVault_Click(this, new RoutedEventArgs());
             return Task.CompletedTask;
         });
+    }
+
+    /// <summary>Export (PDF / Word / HTML) or, with no format, Print — the
+    /// Mac's Export… and Print… using Zerus.Core.Export.</summary>
+    private async Task ExportAsync(NoteSession session, Zerus.Core.Export.ExportFormat? format, bool includeProperties)
+    {
+        if (_library is not { } library) return;
+        await session.SaveAsync();
+        var content = session.Document.Serialize();
+        var title = NoteOperations.AppleTitle(session.RelativePath, content);
+        var stem = Zerus.Core.Export.NoteExport.Stem(title);
+        try
+        {
+            if (format is null or Zerus.Core.Export.ExportFormat.Pdf)
+            {
+                var printable = await Task.Run(() => Zerus.Core.Export.NoteExport.PrintHtml(library.Root, session.RelativePath, content, includeProperties));
+                var window = new PrintWindow(title, printable.Content, printable.Warnings, stem + ".pdf");
+                window.Activate();
+                return;
+            }
+            var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id) { SuggestedFileName = stem };
+            var extension = Zerus.Core.Export.NoteExport.Extension(format.Value);
+            picker.FileTypeChoices.Add(Zerus.Core.Export.NoteExport.Title(format.Value), ["." + extension.TrimStart('.')]);
+            var file = await picker.PickSaveFileAsync();
+            if (file is null) return;
+            IReadOnlyList<string> warnings;
+            if (format == Zerus.Core.Export.ExportFormat.Docx)
+            {
+                var output = await Task.Run(() => Zerus.Core.Export.NoteExport.Docx(library.Root, session.RelativePath, content, includeProperties));
+                await File.WriteAllBytesAsync(file.Path, output.Content);
+                warnings = output.Warnings;
+            }
+            else
+            {
+                var output = await Task.Run(() => Zerus.Core.Export.NoteExport.Html(library.Root, session.RelativePath, content, includeProperties));
+                await File.WriteAllTextAsync(file.Path, output.Content, new System.Text.UTF8Encoding(false));
+                warnings = output.Warnings;
+            }
+            ShowStatus(warnings.Count == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning, "Exported " + Path.GetFileName(file.Path), string.Join(" ", warnings));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or VaultException or NoteOperationException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't export this note", error.Message);
+        }
     }
 
     /// <summary>The Mac paperclip: copies a chosen file into assets/ and
