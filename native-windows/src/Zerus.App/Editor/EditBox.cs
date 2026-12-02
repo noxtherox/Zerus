@@ -20,12 +20,17 @@ internal readonly record struct EditSpan(int Start, int Length, InlineStyle Styl
 /// character formatting changes; the text, and so the saved Markdown, is
 /// never altered by the styling. Rich paste, formatting shortcuts and the
 /// control's own undo are turned off; the editor owns those.
+/// <para>Live preview (<see cref="HideMarkers"/>): Markdown syntax is hidden
+/// (RichEdit's hidden character format, still part of the text) except in
+/// the formatted stretch the caret or selection touches, where it shows
+/// dimmed. Copy and cut always take the Markdown source.</para>
 /// </summary>
 internal sealed partial class EditBox
 {
     private readonly bool _paragraphMark;
     private string? _text;
     private bool _composing;
+    private string? _shown;
 
     public EditBox(bool multiline)
     {
@@ -54,7 +59,26 @@ internal sealed partial class EditBox
         Control.GotFocus += (_, _) => RestyleSoon();
         Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.ForegroundProperty, (_, _) => RestyleSoon());
         Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.FontFamilyProperty, (_, _) => RestyleSoon());
-        Control.SelectionChanged += (sender, e) => SelectionChanged?.Invoke(sender, e);
+        Control.SelectionChanged += (sender, e) =>
+        {
+            // Moving into or out of a formatted stretch shows or hides its syntax.
+            if (HideMarkers && !_composing && ShownKey() != _shown) Restyle();
+            SelectionChanged?.Invoke(sender, e);
+        };
+        Control.CopyingToClipboard += (_, e) =>
+        {
+            e.Handled = true;
+            CopySource();
+        };
+        Control.CuttingToClipboard += (_, e) =>
+        {
+            e.Handled = true;
+            if (SelectionLength == 0) return;
+            CopySource();
+            var start = SelectionStart;
+            Text = Text.Remove(start, SelectionLength);
+            Select(start, 0);
+        };
         Control.Paste += OnPaste;
         Control.TextCompositionStarted += (_, _) => _composing = true;
         Control.TextCompositionEnded += (_, _) =>
@@ -79,6 +103,9 @@ internal sealed partial class EditBox
     }
 
     public RichEditBox Control { get; }
+
+    /// <summary>Hide Markdown syntax outside the caret's formatted stretch.</summary>
+    public bool HideMarkers { get; set; }
 
     /// <summary>Spans for the current text, from the owning block.</summary>
     public Func<string, IReadOnlyList<EditSpan>>? Spans { get; set; }
@@ -203,8 +230,12 @@ internal sealed partial class EditBox
             format.Strikethrough = FormatEffect.Off;
             format.ForegroundColor = baseColour;
             format.Name = family;
+            format.Hidden = FormatEffect.Off;
+            _shown = ShownKey();
             if (Spans is null || text.Length == 0) return;
-            foreach (var span in Spans(text))
+            var spans = Spans(text);
+            (int Start, int End) shown = HideMarkers ? ShownRange(spans) : (0, text.Length);
+            foreach (var span in spans)
             {
                 if (span.Length <= 0 || span.Start < 0 || span.Start + span.Length > text.Length) continue;
                 var character = document.GetRange(span.Start, span.Start + span.Length).CharacterFormat;
@@ -215,7 +246,8 @@ internal sealed partial class EditBox
                 }
                 if (span.Marker)
                 {
-                    character.ForegroundColor = MarkerColour;
+                    if (span.Start >= shown.Start && span.Start + span.Length <= shown.End) character.ForegroundColor = MarkerColour;
+                    else character.Hidden = FormatEffect.On;
                     continue;
                 }
                 var style = span.Style;
@@ -233,6 +265,63 @@ internal sealed partial class EditBox
         finally
         {
             document.ApplyDisplayUpdates();
+        }
+    }
+
+    /// <summary>The selection, for telling when the shown stretch may change.</summary>
+    private string ShownKey()
+    {
+        var selection = Control.Document.Selection;
+        return HideMarkers ? selection.StartPosition + ":" + selection.EndPosition : string.Empty;
+    }
+
+    /// <summary>The formatted stretch (syntax and formatted text without
+    /// plain text between) that the caret or selection touches; its syntax
+    /// stays visible. Empty when the caret is in plain text.</summary>
+    private (int Start, int End) ShownRange(IReadOnlyList<EditSpan> spans)
+    {
+        var text = Text;
+        var formatted = new bool[text.Length];
+        foreach (var span in spans)
+        {
+            for (var index = Math.Max(0, span.Start); index < Math.Min(text.Length, span.Start + span.Length); index++) formatted[index] = true;
+        }
+        var from = SelectionStart;
+        var to = from + SelectionLength;
+        var start = -1;
+        var end = -1;
+        var index2 = 0;
+        while (index2 < text.Length)
+        {
+            if (!formatted[index2])
+            {
+                index2++;
+                continue;
+            }
+            var runStart = index2;
+            while (index2 < text.Length && formatted[index2]) index2++;
+            // A caret just before or after the stretch counts as in it.
+            if (runStart <= to && index2 >= from)
+            {
+                if (start < 0) start = runStart;
+                end = index2;
+            }
+        }
+        return start < 0 ? (0, 0) : (start, end);
+    }
+
+    internal void CopySource()
+    {
+        if (SelectionLength == 0) return;
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        package.SetText(SelectedText.Replace("\r", "\r\n", StringComparison.Ordinal));
+        try
+        {
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            App.Log(error);
         }
     }
 

@@ -50,6 +50,13 @@ public sealed partial class NoteEditor
                 later.Tick += (_, _) => Split(target, target.Caret);
                 later.Start();
             }
+            // "select:start,length" places the selection; "copy:start,length" also copies it.
+            if (parts.Length > 2 && parts[2].Split(':') is [var verb and ("select" or "copy"), var range]
+                && range.Split(',') is [var from, var count] && int.TryParse(from, out var start) && int.TryParse(count, out var length))
+            {
+                target.SelectRange(start, length);
+                if (verb == "copy") target.CopySelectionForTest();
+            }
         };
         timer.Start();
     }

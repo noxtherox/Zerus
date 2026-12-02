@@ -400,6 +400,7 @@ internal sealed partial class BlockRow : Grid
         box.SetForeground(box.Control.Foreground);
         box.MarkerColour = Colour(Brush("TextFillColorTertiaryBrush"));
         box.AccentColour = Colour(Brush("AccentTextFillColorPrimaryBrush"));
+        box.HideMarkers = Block.Kind is not (BlockKind.Code or BlockKind.Table);
         box.Spans = Block.Kind switch
         {
             BlockKind.Code => CodeSpans,
@@ -556,6 +557,9 @@ internal sealed partial class BlockRow : Grid
     }
 
     public void SelectAllText() => _textBox?.SelectAll();
+
+    /// <summary>Test hook: copies the selection as Ctrl+C would.</summary>
+    internal void CopySelectionForTest() => _textBox?.CopySource();
 
     /// <summary>Selects part of the text being edited (clamped).</summary>
     public void SelectRange(int start, int length)
