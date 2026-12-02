@@ -72,6 +72,28 @@ public sealed partial class MainWindow
     private async void NewFolder_Click(object sender, RoutedEventArgs e) =>
         await NewFolderAsync(FolderList.SelectedItem is FolderItem { Kind: CollectionKind.Folder, Path: { } path } ? path : null);
 
+    /// <summary>Link completion's "Create …": a note with that title in the
+    /// open note's folder (or the default folder), or the existing one.</summary>
+    private async Task<ScannedNote?> CreateLinkedNoteAsync(string title)
+    {
+        if (_library is not { } library) return null;
+        var folder = _session?.RelativePath is { } open && open.Contains('/', StringComparison.Ordinal) ? open[..open.LastIndexOf('/')] : string.Empty;
+        try
+        {
+            var notes = library.All;
+            var path = await Task.Run(() => NoteOperations.CreateLinkTarget(library.Root, notes, title, folder));
+            var note = library.Find(path) ?? await Task.Run(() => Vault.ReadNote(library.Root, path));
+            library.Replace(note);
+            RefreshSidebar(selectKey: null);
+            return note;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't create the linked note", error.Message);
+            return null;
+        }
+    }
+
     private async Task NewNoteInAsync(string folder)
     {
         if (_library is not { } library) return;

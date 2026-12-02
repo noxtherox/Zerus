@@ -51,6 +51,8 @@ public sealed partial class MainWindow : Window
         };
         AppWindow.Closing += AppWindow_Closing;
         Editor.LinkInvoked += Editor_LinkInvoked;
+        Editor.Completion.Notes = () => _library?.All ?? [];
+        Editor.Completion.Create = CreateLinkedNoteAsync;
         InitializePreferences();
         AddFileShortcuts();
         AddTabShortcuts();

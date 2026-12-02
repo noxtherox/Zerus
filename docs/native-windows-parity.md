@@ -61,7 +61,7 @@ ships there. There is no telemetry.
 - ⬜ Table clipboard (spreadsheet paste)
 - 🟡 Paste: multi-line Markdown → blocks — ⬜ HTML/RTF paste, images, Paste and Match Style
 - ⬜ Resource-aware copy/cut
-- ⬜ Note link completion (`@`, `[[`), link picker, create missing note
+- ✅ Note link completion (`@`, `[[`; stable `[[zerus:id|Title]]`; create missing note) — ⬜ link picker button
 - ⬜ Heading links, hover previews
 - ✅ Web links open in browser; wiki links navigate
 - ✅ Find and replace in note (Ctrl+Shift+F, F3/Shift+F3; matches the displayed text; replacements that would cross formatting are skipped)

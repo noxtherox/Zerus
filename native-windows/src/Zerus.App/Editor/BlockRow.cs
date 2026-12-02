@@ -452,6 +452,7 @@ internal sealed partial class BlockRow : Grid
         {
             return;
         }
+        _editor.Completion.Close();
         _textBox.TextChanged -= OnTextChanged;
         _textBox.PreviewKeyDown -= OnPreviewKeyDown;
         _textBox.LostFocus -= OnLostFocus;
@@ -553,12 +554,21 @@ internal sealed partial class BlockRow : Grid
             SyncTextBox();
             _textBox.Select(Math.Clamp(caret + shift, 0, _textBox.Text.Length), 0);
         }
+        if (Block.Kind is not (BlockKind.Code or BlockKind.Table))
+        {
+            _editor.Completion.Update(_textBox);
+        }
     }
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (_textBox is null)
         {
+            return;
+        }
+        if (_editor.Completion.Key(e.Key))
+        {
+            e.Handled = true;
             return;
         }
         var ctrl = IsDown(VirtualKey.Control);

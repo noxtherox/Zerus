@@ -31,6 +31,9 @@ public sealed class AppSettings
     public string NoteAlignment { get; set; } = "center";
     public bool InspectorOpen { get; set; }
 
+    /// <summary>Type @ or [[ to find and link a note (macOS "Note link shortcuts").</summary>
+    public bool NoteLinkShortcuts { get; set; } = true;
+
     public static readonly string[] NoteSorts = ["Recently updated", "Least recently updated", "Newest", "Oldest", "Title: A–Z", "Title: Z–A"];
     public static readonly string[] DateFormats = ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD", "DD.MM.YYYY"];
     public static readonly double[] LineHeights = [1.2, 1.3, 1.4, 1.5, 1.6, 1.8, 2.0];

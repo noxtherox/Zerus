@@ -72,6 +72,9 @@ public sealed partial class NoteEditor : UserControl
     /// <summary>A link in the note was clicked: target and whether it is a [[wiki link]].</summary>
     public event EventHandler<(string Target, bool IsWiki)>? LinkInvoked;
 
+    /// <summary>"@" / "[[" note link suggestions.</summary>
+    internal LinkCompletion Completion { get; } = new();
+
     public NoteSession? Session => _session;
 
     public void Load(NoteSession? session)

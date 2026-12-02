@@ -168,6 +168,14 @@ internal sealed partial class SettingsWindow : Window
             Settings.NoteWidth.ToString(CultureInfo.InvariantCulture), value => Settings.NoteWidth = int.Parse(value, CultureInfo.InvariantCulture)));
         Row(panel, "Column alignment", "Applies when the writing column is narrower than the window.",
             Segmented([("left", "Left"), ("center", "Center")], Settings.NoteAlignment == "left" ? "left" : "center", value => Settings.NoteAlignment = value));
+        Header(panel, "Writing");
+        var links = new ToggleSwitch { IsOn = Settings.NoteLinkShortcuts, OnContent = string.Empty, OffContent = string.Empty, MinWidth = 0 };
+        links.Toggled += (_, _) =>
+        {
+            Settings.NoteLinkShortcuts = links.IsOn;
+            Settings.Apply();
+        };
+        Row(panel, "Note link shortcuts", "Type @ or [[ to find and link a note while writing.", links);
     }
 
     /// <summary>The open vault (root and folders), supplied by the main window.</summary>
