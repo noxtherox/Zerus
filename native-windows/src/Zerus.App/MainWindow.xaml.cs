@@ -138,7 +138,11 @@ public sealed partial class MainWindow : Window
             ShowStatus(
                 InfoBarSeverity.Warning,
                 $"{library.Unreadable.Count} note(s) couldn't be read",
-                "They aren't valid UTF-8 text and were left untouched: " + string.Join(", ", library.Unreadable.Take(3)));
+                (library.UnreadableAreAllInvalidText
+                    ? "They aren't valid UTF-8 text and were left untouched: "
+                    : $"Windows reported: {library.FirstUnreadableError?.Message} They were left untouched: ")
+                + string.Join(", ", library.Unreadable.Take(3))
+                + (library.Unreadable.Count > 3 ? "…" : string.Empty));
         }
         else
         {

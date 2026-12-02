@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using Zerus.Core;
 
 namespace Zerus.App.Models;
@@ -147,13 +148,52 @@ public sealed class VaultLibrary
     public IReadOnlyList<string> Unreadable { get; }
     public IReadOnlyList<FolderItem> Folders { get; }
 
-    /// <summary>Scans on a background thread. Unreadable notes are skipped and reported.</summary>
+    /// <summary>Why the first unreadable note failed, for the status message.</summary>
+    public Exception? FirstUnreadableError { get; private init; }
+
+    /// <summary>True when every unreadable note failed UTF-8 decoding (as
+    /// opposed to an I/O error such as a cloud file that didn't download).</summary>
+    public bool UnreadableAreAllInvalidText { get; private init; }
+
+    /// <summary>Scans on a background thread. Unreadable notes are skipped and
+    /// reported. Notes that failed with an I/O error are retried: iCloud and
+    /// OneDrive placeholders can fail on first access while they download.</summary>
     public static Task<VaultLibrary> LoadAsync(string root, CancellationToken cancellation = default) =>
-        Task.Run(() =>
+        Task.Run(async () =>
         {
-            var unreadable = new List<string>();
-            var notes = Vault.Scan(root, (path, _) => unreadable.Add(path), cancellation);
-            return new VaultLibrary(root, notes, unreadable);
+            var failures = new List<(string Path, Exception Error)>();
+            var notes = Vault.Scan(root, (path, error) => failures.Add((path, error)), cancellation);
+            for (var attempt = 0; attempt < 3 && failures.Any(failure => failure.Error is not DecoderFallbackException); attempt++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1 + attempt), cancellation).ConfigureAwait(false);
+                var retry = failures;
+                failures = [];
+                foreach (var (path, previous) in retry)
+                {
+                    if (previous is DecoderFallbackException)
+                    {
+                        failures.Add((path, previous));
+                        continue;
+                    }
+                    try
+                    {
+                        notes.Add(Vault.ReadNote(root, path));
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or DecoderFallbackException)
+                    {
+                        failures.Add((path, error));
+                    }
+                }
+            }
+            foreach (var (path, error) in failures)
+            {
+                App.Log(new IOException($"Couldn't read note {path}", error));
+            }
+            return new VaultLibrary(root, notes, failures.ConvertAll(failure => failure.Path))
+            {
+                FirstUnreadableError = failures.FirstOrDefault().Error,
+                UnreadableAreAllInvalidText = failures.TrueForAll(failure => failure.Error is DecoderFallbackException),
+            };
         }, cancellation);
 
     public IEnumerable<NoteItem> Filter(FolderItem? folder, string query)
