@@ -49,6 +49,8 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += AppWindow_Closing;
         Editor.LinkInvoked += Editor_LinkInvoked;
         InitializePreferences();
+        AddFileShortcuts();
+        AddTabShortcuts();
 
         if ((vaultPath is not null && Directory.Exists(vaultPath) ? Path.GetFullPath(vaultPath) : _settings.StartupVault()) is { } startup)
         {
@@ -145,8 +147,9 @@ public sealed partial class MainWindow : Window
         VaultName.Text = library.Name;
         TitleVaultName.Text = library.Name;
         Title = $"{library.Name} – Zerus";
+        LoadTabs(library);
         RefreshSidebar(selectKey: null);
-        RefreshNotes();
+        RefreshNotes(selectPath: RestoredNotePath());
         if (library.Unreadable.Count > 0)
         {
             ShowStatus(
@@ -280,6 +283,7 @@ public sealed partial class MainWindow : Window
         session.Saved += (_, saved) => NoteSaved(saved);
         NotePath.Text = note.Path;
         Editor.Load(session);
+        TrackOpenedNote(note.Path);
         UpdateSaveStatus();
     }
 
@@ -305,7 +309,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
-        SaveStatus.Text = session.State switch
+        var state = session.State switch
         {
             SaveState.Saved => "Saved",
             SaveState.Pending => "Edited",
@@ -313,6 +317,8 @@ public sealed partial class MainWindow : Window
             SaveState.Conflict => "Not saved",
             _ => "Couldn't save – retrying",
         };
+        var words = Zerus.Core.Editing.WordCount.Count(session.Document);
+        SaveStatus.Text = string.Create(CultureInfo.CurrentCulture, $"{words:N0} {(words == 1 ? "word" : "words")}  ·  {state}");
         ConflictBar.IsOpen = session.State == SaveState.Conflict;
         ConflictBar.Message = session.LastError ?? string.Empty;
     }

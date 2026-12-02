@@ -37,9 +37,19 @@
                 <ColumnDefinition Width="340" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Tabs (MacTabBar): open notes; hidden until a second note is opened in a new tab or a tab is pinned. -->
+            <TabView x:Name="Tabs" Grid.Column="1" Grid.ColumnSpan="2" Visibility="Collapsed"
+                     IsAddTabButtonVisible="False" CanReorderTabs="True" CanDragTabs="False" TabWidthMode="SizeToContent"
+                     SelectionChanged="Tabs_SelectionChanged" TabCloseRequested="Tabs_TabCloseRequested"
+                     TabItemsChanged="Tabs_TabItemsChanged" Padding="0" />
 
             <!-- Sidebar -->
-            <Grid x:Name="SidebarPane" Padding="8,4,8,12" RowSpacing="8">
+            <Grid x:Name="SidebarPane" Grid.RowSpan="2" Padding="8,4,8,12" RowSpacing="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -84,7 +94,7 @@
             </Grid>
 
             <!-- Note list -->
-            <Grid x:Name="ListPane" Grid.Column="1" Padding="8,4,8,0" RowSpacing="8"
+            <Grid x:Name="ListPane" Grid.Row="1" Grid.Column="1" Padding="8,4,8,0" RowSpacing="8"
                   Background="{ThemeResource LayerFillColorDefaultBrush}"
                   BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,1,0,0"
                   CornerRadius="8,0,0,0">
@@ -127,7 +137,7 @@
             </Grid>
 
             <!-- Note editor -->
-            <Grid x:Name="EditorPane" Grid.Column="2" Background="{ThemeResource LayerFillColorDefaultBrush}"
+            <Grid x:Name="EditorPane" Grid.Row="1" Grid.Column="2" Background="{ThemeResource LayerFillColorDefaultBrush}"
                   BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,1,0,0">
                 <Grid x:Name="NotePane" Visibility="Collapsed">
                     <Grid.RowDefinitions>

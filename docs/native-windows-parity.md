@@ -32,8 +32,8 @@ ships there. There is no telemetry.
 - ⬜ Folder icons (`.zerus/type-icons.json`)
 - ✅ Archive and Trash rows — 🟡 no "Deleted folders and revisions…"
 - ⬜ Hideable sidebar / compact layout
-- ⬜ Back/forward history
-- ⬜ Middle-click opens in a new tab
+- ✅ Back/forward history (Alt+Left/Right, mouse buttons)
+- ✅ Middle-click or Ctrl+click opens in a new tab
 
 ## Note list & collections
 - 🟡 Note list with count — not progressive, no filter summary
@@ -66,9 +66,9 @@ ships there. There is no telemetry.
 - ✅ Web links open in browser; wiki links navigate
 - ⬜ Find (and replace) in note
 - ✅ Undo/redo
-- ✅ Autosave, conflict detection — ⬜ Ctrl+S, retained-text banner
+- ✅ Autosave, conflict detection, Ctrl+S — ⬜ retained-text banner
 - ⬜ Filename follows title (`MacTitleFileSync`)
-- ⬜ Word count
+- ✅ Word count (next to the save status)
 - ⬜ Focus mode
 - ⬜ Code-block toggle setting
 
@@ -113,9 +113,9 @@ ships there. There is no telemetry.
 ## Note operations
 - ✅ New note (Ctrl+N) in selected/default folder — ⬜ new-note sheet with folder choice, default-folder setting
 - ✅ Pin / Archive
-- ✅ Rename, Move to folder with link maintenance — 🟡 relation properties (porting), ⬜ Duplicate
+- ✅ Rename, Move to folder with link maintenance, Duplicate — 🟡 relation properties (porting)
 - ⬜ Reviewed bulk moves
-- ⬜ Copy note link, Open in new tab, Link document
+- ✅ Copy note link, Open in new tab — ⬜ Link document
 - ✅ Show in File Explorer (Windows equivalent of Reveal in Finder)
 - ✅ Move to Trash / Restore
 
@@ -126,8 +126,8 @@ ships there. There is no telemetry.
 - ⬜ Show folder in File Explorer
 
 ## Tabs & windows
-- ⬜ Tabs (pin, close Ctrl+W, reorder, overflow)
-- ⬜ Tab switching (Ctrl+Tab, Ctrl+1–9)
+- 🟡 Tabs: note tabs, pin/unpin, close (Ctrl+W, middle-click), reorder, Close Other Tabs, restored per vault — ⬜ folder/collection tabs, overflow search menu
+- ✅ Tab switching (Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1–8, Ctrl+9 last)
 - ⬜ Multiple windows (Ctrl+Shift+N)
 - ⬜ Inspector toggle / compact drawers
 - ⬜ Open .md from Explorer (file association)

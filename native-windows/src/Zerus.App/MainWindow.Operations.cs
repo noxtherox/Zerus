@@ -111,6 +111,20 @@ public sealed partial class MainWindow
             Add(note.Pinned ? "Unpin" : "Pin", note.Pinned ? "" : "", () => SetFlagAsync(note, Metadata.ZerusPinnedKey, !note.Pinned));
             Add(note.Archived ? "Unarchive" : "Archive", "", () => SetFlagAsync(note, Metadata.ZerusArchivedKey, !note.Archived));
             menu.Items.Add(new MenuFlyoutSeparator());
+            Add("Open in New Tab", "", () =>
+            {
+                OpenInNewTab(note.Path);
+                return Task.CompletedTask;
+            });
+            Add("Copy Note Link", "", () =>
+            {
+                var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                package.SetText(NoteOperations.NoteLink(note.Path, note.Content));
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                return Task.CompletedTask;
+            });
+            Add("Duplicate", "", () => DuplicateAsync(note));
+            menu.Items.Add(new MenuFlyoutSeparator());
             Add("Rename…", "", () => RenameAsync(note));
             Add("Move to…", "", () => MoveAsync(note));
             menu.Items.Add(new MenuFlyoutSeparator());
@@ -176,6 +190,7 @@ public sealed partial class MainWindow
             var updated = await Task.Run(() => Vault.ReadNote(library.Root, newPath));
             library.Remove(note.Path);
             library.Replace(updated);
+            RetargetTab(note.Path, newPath);
             RefreshSidebar(selectKey: null);
             if (wasOpen)
             {
@@ -192,6 +207,60 @@ public sealed partial class MainWindow
                 ? "The note changed outside Zerus. Select it again to reload, then retry."
                 : error.Message);
         }
+    }
+
+    private async Task DuplicateAsync(ScannedNote note)
+    {
+        if (_library is not { } library)
+        {
+            return;
+        }
+        if (_session is { } session && session.RelativePath == note.Path)
+        {
+            await session.SaveAsync();
+        }
+        try
+        {
+            var created = await Task.Run(() => NoteOperations.DuplicateNote(library.Root, note.Path));
+            library.Replace(await Task.Run(() => Vault.ReadNote(library.Root, created)));
+            RefreshSidebar(selectKey: null);
+            await SelectAndOpenAsync(created);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or System.Text.DecoderFallbackException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't duplicate this note", error.Message);
+        }
+    }
+
+    /// <summary>Window-wide shortcuts from the macOS File menu.</summary>
+    private void AddFileShortcuts()
+    {
+        if (Content is not UIElement root)
+        {
+            return;
+        }
+        void Shortcut(Windows.System.VirtualKey key, Func<Task> action)
+        {
+            var accelerator = new KeyboardAccelerator { Modifiers = Windows.System.VirtualKeyModifiers.Control, Key = key };
+            accelerator.Invoked += async (_, args) =>
+            {
+                args.Handled = true;
+                await action();
+            };
+            root.KeyboardAccelerators.Add(accelerator);
+        }
+        Shortcut(Windows.System.VirtualKey.S, async () =>
+        {
+            if (_session is { } session)
+            {
+                await session.SaveAsync();
+            }
+        });
+        Shortcut(Windows.System.VirtualKey.O, () =>
+        {
+            OpenVault_Click(this, new RoutedEventArgs());
+            return Task.CompletedTask;
+        });
     }
 
     // ---- Rename and move (NoteMoves: links elsewhere are kept working) ----
@@ -305,6 +374,7 @@ public sealed partial class MainWindow
                     library.Replace(await Task.Run(() => Vault.ReadNote(library.Root, change.Path)));
                 }
             }
+            RetargetTab(plan.Source, plan.Destination);
             if (wasOpen)
             {
                 _reopenSelected = true;

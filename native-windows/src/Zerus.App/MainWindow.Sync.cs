@@ -99,6 +99,10 @@ public sealed partial class MainWindow
                 {
                     follow = moved?.Path;
                 }
+                if (moved is not null)
+                {
+                    RetargetTab(openPath, moved.Path);
+                }
             }
             else if (changes.Updated.FirstOrDefault(note => note.Path == openPath) is { } changed && changed.Revision != session.Revision)
             {
@@ -123,6 +127,7 @@ public sealed partial class MainWindow
             }
         }
 
+        PruneTabs();
         RefreshSidebar(selectKey: null);
         var index = NoteList.SelectedIndex;
         // A note moved elsewhere stays open at its new path (shown above the editor).
