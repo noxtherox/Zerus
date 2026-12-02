@@ -36,6 +36,7 @@
                 <ColumnDefinition Width="240" />
                 <ColumnDefinition Width="340" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition x:Name="InspectorColumn" Width="0" />
             </Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -43,7 +44,7 @@
             </Grid.RowDefinitions>
 
             <!-- Tabs (MacTabBar): open notes; hidden until a second note is opened in a new tab or a tab is pinned. -->
-            <TabView x:Name="Tabs" Grid.Column="1" Grid.ColumnSpan="2" Visibility="Collapsed"
+            <TabView x:Name="Tabs" Grid.Column="1" Grid.ColumnSpan="3" Visibility="Collapsed"
                      IsAddTabButtonVisible="False" CanReorderTabs="True" CanDragTabs="False" TabWidthMode="SizeToContent"
                      SelectionChanged="Tabs_SelectionChanged" TabCloseRequested="Tabs_TabCloseRequested"
                      TabItemsChanged="Tabs_TabItemsChanged" Padding="0" />
@@ -151,12 +152,17 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="NotePath" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                         <TextBlock x:Name="SaveStatus" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                        <Button x:Name="NoteMenuButton" Grid.Column="2" Click="NoteMenu_Click" Padding="8,4" Background="Transparent" BorderThickness="0"
+                        <ToggleButton x:Name="InspectorButton" Grid.Column="2" Padding="8,4" Background="Transparent" BorderThickness="0"
+                                      Click="InspectorButton_Click" ToolTipService.ToolTip="Inspector (Ctrl+Alt+I)" AutomationProperties.Name="Inspector">
+                            <FontIcon Glyph="&#xE8A0;" FontSize="14" />
+                        </ToggleButton>
+                        <Button x:Name="NoteMenuButton" Grid.Column="3" Click="NoteMenu_Click" Padding="8,4" Background="Transparent" BorderThickness="0"
                                 ToolTipService.ToolTip="Note actions" AutomationProperties.Name="Note actions">
                             <FontIcon Glyph="&#xE712;" FontSize="14" />
                         </Button>
@@ -210,6 +216,12 @@
                 <TextBlock x:Name="NoSelection" Text="Select a note" HorizontalAlignment="Center" VerticalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
             </Grid>
+
+            <!-- Inspector (MacPropertiesPane): properties, outline, backlinks for the open note. -->
+            <ScrollViewer x:Name="InspectorPane" Grid.Row="1" Grid.Column="3" Visibility="Collapsed" Padding="14,10,14,16"
+                          BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,1,0,0">
+                <StackPanel x:Name="InspectorContent" Spacing="4" />
+            </ScrollViewer>
         </Grid>
 
         <!-- Welcome / loading -->

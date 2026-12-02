@@ -73,12 +73,12 @@ ships there. There is no telemetry.
 - ⬜ Code-block toggle setting
 
 ## Properties / relations
-- ⬜ Inspector (Properties, Revisions, Relations/backlinks, Outline, Attachments; `.zerus/properties-pane.json`)
+- 🟡 Inspector (Ctrl+Alt+I): Properties (read-only), Outline, Backlinks — ⬜ Revisions, Attachments, section order (`.zerus/properties-pane.json`)
 - ⬜ Typed property editing
 - ⬜ Folder property schemas (`.zerus/properties.json`)
 - ⬜ Paired relations
-- ⬜ Backlinks
-- ⬜ Outline
+- ✅ Backlinks
+- ✅ Outline
 - ⬜ Repair relations
 
 ## Search
@@ -113,7 +113,7 @@ ships there. There is no telemetry.
 ## Note operations
 - ✅ New note (Ctrl+N) in selected/default folder — ⬜ new-note sheet with folder choice, default-folder setting
 - ✅ Pin / Archive
-- ✅ Rename, Move to folder with link maintenance, Duplicate — 🟡 relation properties (porting)
+- ✅ Rename, Move to folder with link and relation maintenance (`.zerus/properties.json`, `tasks.json`), Duplicate
 - ⬜ Reviewed bulk moves
 - ✅ Copy note link, Open in new tab — ⬜ Link document
 - ✅ Show in File Explorer (Windows equivalent of Reveal in Finder)

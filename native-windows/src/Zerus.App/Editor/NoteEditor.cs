@@ -27,13 +27,21 @@ public sealed partial class NoteEditor : UserControl
 
     /// <summary>Writing column per MacNoteLayout: (viewport − 92) × width%,
     /// centred or 46 px from the left.</summary>
-    private void LayoutColumn()
+    private void LayoutColumn(double? newWidth = null)
     {
-        var viewport = _scroller.ViewportWidth > 0 ? _scroller.ViewportWidth : _scroller.ActualWidth;
+        // ViewportWidth lags behind a resize; prefer the size from SizeChanged.
+        var viewport = newWidth ?? _scroller.ActualWidth;
         if (viewport <= 0) return;
         var width = EditorStyle.ContentWidth(viewport);
+        var margin = EditorStyle.Centered ? Math.Max(46, (viewport - width) / 2) : 46;
+        if (viewport < 480)
+        {
+            // Too narrow for the 46 px gutters (e.g. with the inspector open): use slim ones.
+            margin = 16;
+            width = Math.Max(1, viewport - 32);
+        }
         _column.Width = width;
-        _column.Margin = new Thickness(EditorStyle.Centered ? Math.Max(46, (viewport - width) / 2) : 46, 0, 0, 0);
+        _column.Margin = new Thickness(margin, 0, 0, 0);
     }
 
     /// <summary>Re-applies typography and layout after the Editor settings change.</summary>
@@ -54,7 +62,7 @@ public sealed partial class NoteEditor : UserControl
         _column = new Grid { Padding = new Thickness(0, 24, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
         _column.Children.Add(_rows);
         _scroller = new ScrollViewer { Content = _column, HorizontalScrollMode = ScrollMode.Disabled };
-        _scroller.SizeChanged += (_, _) => LayoutColumn();
+        _scroller.SizeChanged += (_, e) => LayoutColumn(e.NewSize.Width);
         Content = _scroller;
         IsTabStop = true;
         UseSystemFocusVisuals = false;
@@ -78,6 +86,26 @@ public sealed partial class NoteEditor : UserControl
         }
         _scroller.ChangeView(null, 0, null, disableAnimation: true);
     }
+
+    /// <summary>Headings for the outline: block index, level and text.</summary>
+    public List<(int Index, int Level, string Text)> Headings()
+    {
+        var result = new List<(int, int, string)>();
+        if (_session is null) return result;
+        for (var index = 0; index < Blocks.Count; index++)
+        {
+            if (Blocks[index].Kind == BlockKind.Heading)
+            {
+                var text = string.Concat(InlineMarkdown.Parse(Blocks[index].Text).Select(run => run.Text)).Trim();
+                result.Add((index, Blocks[index].HeadingLevel, text.Length == 0 ? "Untitled heading" : text));
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Scrolls a block to near the top of the editor.</summary>
+    public void RevealBlock(int index) =>
+        RowAt(index)?.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.1, AnimationDesired = true });
 
     // ---- Find and replace (MacNoteFind) ----
 

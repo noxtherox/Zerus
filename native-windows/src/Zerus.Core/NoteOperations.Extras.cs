@@ -42,6 +42,15 @@ public static partial class NoteOperations
         throw new NoteOperationException("Could not find a free name for this note.");
     }
 
+    /// <summary>Front matter properties in file order, as the inspector shows
+    /// them: Zerus-managed <c>zerus-*</c> keys are hidden, and values the
+    /// Apple parser cannot read (complex or duplicate YAML) are null.</summary>
+    public static List<(string Key, string? Value, bool IsList)> VisibleProperties(string content) =>
+        new AppleFrontmatter(content).Entries
+            .Where(entry => !entry.Key.StartsWith("zerus-", StringComparison.OrdinalIgnoreCase))
+            .Select(entry => (entry.Key, entry.Value?.Display, entry.Value?.Kind == AppleValueKind.List))
+            .ToList();
+
     /// <summary>"Copy Note Link": <c>[[Title]]</c>, or a <c>#zerus-note:</c>
     /// fragment link when the title has characters a wikilink cannot hold
     /// (NoteReference.markdown).</summary>

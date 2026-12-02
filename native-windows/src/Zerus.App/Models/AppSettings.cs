@@ -29,6 +29,7 @@ public sealed class AppSettings
     public int NoteTextSize { get; set; } = 100;
     public int NoteWidth { get; set; } = 100;
     public string NoteAlignment { get; set; } = "center";
+    public bool InspectorOpen { get; set; }
 
     public static readonly string[] NoteSorts = ["Recently updated", "Least recently updated", "Newest", "Oldest", "Title: A–Z", "Title: Z–A"];
     public static readonly string[] DateFormats = ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD", "DD.MM.YYYY"];

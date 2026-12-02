@@ -26,11 +26,13 @@ public sealed partial class MainWindow : Window
         SetTitleBar(AppTitleBar);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Zerus.ico"));
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1280, 820));
+        // AppWindow sizes are physical pixels: scale the logical size by the display scale.
+        var scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
+        AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(1360 * scale), (int)(860 * scale)));
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
-            presenter.PreferredMinimumWidth = 900;
-            presenter.PreferredMinimumHeight = 560;
+            presenter.PreferredMinimumWidth = (int)(900 * scale);
+            presenter.PreferredMinimumHeight = (int)(560 * scale);
         }
 
         Closed += (_, _) =>
@@ -52,6 +54,7 @@ public sealed partial class MainWindow : Window
         AddFileShortcuts();
         AddTabShortcuts();
         AddFindShortcuts();
+        InitializeInspector();
 
         if ((vaultPath is not null && Directory.Exists(vaultPath) ? Path.GetFullPath(vaultPath) : _settings.StartupVault()) is { } startup)
         {
@@ -280,12 +283,17 @@ public sealed partial class MainWindow : Window
             return;
         }
         _session = session;
-        session.StateChanged += (_, _) => UpdateSaveStatus();
+        session.StateChanged += (_, _) =>
+        {
+            UpdateSaveStatus();
+            if (session.State == SaveState.Saved) RefreshInspector();
+        };
         session.Saved += (_, saved) => NoteSaved(saved);
         CloseFind();
         NotePath.Text = note.Path;
         Editor.Load(session);
         TrackOpenedNote(note.Path);
+        RefreshInspector();
         UpdateSaveStatus();
     }
 
@@ -399,4 +407,7 @@ public sealed partial class MainWindow : Window
         Status.Message = message;
         Status.IsOpen = true;
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
 }

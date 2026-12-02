@@ -130,6 +130,7 @@ public sealed partial class MainWindow
         PruneTabs();
         RefreshSidebar(selectKey: null);
         var index = NoteList.SelectedIndex;
+        RefreshInspector();
         // A note moved elsewhere stays open at its new path (shown above the editor).
         RefreshNotes(selectPath: follow ?? (NoteList.SelectedItem as NoteItem)?.Note.Path, fallbackIndex: index);
     }

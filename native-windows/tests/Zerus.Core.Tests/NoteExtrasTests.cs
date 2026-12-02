@@ -22,6 +22,32 @@ public sealed class NoteExtrasTests : IDisposable
         Assert.Matches("^---\nzerus-id: [0-9a-f-]{36}\n---\n# Plan\r\n\r\nBody.\r\n$", File.ReadAllText(Path.Combine(_root, "Work", "Plan copy.md")));
     }
 
+    [Fact]
+    public void BacklinksResolveAcrossTheVault()
+    {
+        void Note(string path, string text)
+        {
+            var full = Path.Combine(_root, path.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, text);
+        }
+        Note("Work/Plan.md", "---\nzerus-id: abc\n---\n# Plan\n");
+        Note("A.md", "See [[Plan]].\n");
+        Note("B.md", "See [[zerus:abc|the plan]].\n");
+        Note("C.md", "```\n[[Plan]]\n```\n");
+        Note("D.md", "See [[Plan#Goals]].\n");
+        Note("E.md", "[x](#zerus-note:Work%2FPlan.md%7Cx)\n");
+        Note(".trash/F.md", "[[Plan]]\n");
+        Note("G.md", "[[Other]]\n");
+        var notes = Vault.Scan(_root);
+        var found = new Backlinks().Find(notes, "Work/Plan.md").Select(note => note.Path).Order(StringComparer.Ordinal);
+        Assert.Equal(["A.md", "B.md", "D.md", "E.md"], found);
+
+        // A second note with the same title makes [[Plan]] ambiguous.
+        Note("Other/Plan.md", "# Plan\n");
+        Assert.Equal(["B.md", "E.md"], new Backlinks().Find(Vault.Scan(_root), "Work/Plan.md").Select(note => note.Path).Order(StringComparer.Ordinal));
+    }
+
     [Theory]
     [InlineData("Notes/Plan.md", "# Plan\n", "[[Plan]]")]
     [InlineData("Notes/Plan.md", "No heading\n", "[[Plan]]")]
