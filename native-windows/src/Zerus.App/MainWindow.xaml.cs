@@ -40,6 +40,31 @@ public sealed partial class MainWindow : Window
         {
             _ = OpenVaultAsync(startup);
         }
+        else
+        {
+            ShowKnownVaults();
+        }
+    }
+
+    /// <summary>Offers the CLI's known vaults on the welcome screen. Nothing
+    /// opens until one is clicked.</summary>
+    private void ShowKnownVaults()
+    {
+        KnownVaults.Children.Clear();
+        foreach (var (name, path) in AppSettings.KnownVaults())
+        {
+            var label = new StackPanel { Spacing = 2 };
+            label.Children.Add(new TextBlock { Text = path, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis });
+            label.Children.Add(new TextBlock
+            {
+                Text = name,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            });
+            var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(14, 10, 14, 10) };
+            button.Click += async (_, _) => await OpenVaultAsync(path);
+            KnownVaults.Children.Add(button);
+        }
     }
 
     private async void OpenVault_Click(object sender, RoutedEventArgs e)

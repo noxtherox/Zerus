@@ -43,24 +43,35 @@ public sealed class AppSettings
         }
     }
 
-    /// <summary>The vault to open at launch: the last one used here, otherwise
-    /// the CLI registry's default (read-only; the registry is never modified).</summary>
-    public string? StartupVault()
+    /// <summary>The vault to open at launch: only one the user chose in this
+    /// app. The CLI registry's default can be stale, and this app writes to
+    /// the vault it opens, so it is never opened without asking.</summary>
+    public string? StartupVault() =>
+        LastVaultPath is { } last && Directory.Exists(last) ? last : null;
+
+    /// <summary>Vault folders known to the Zerus CLI (read-only) that exist on
+    /// this PC, offered as choices on the welcome screen.</summary>
+    public static IReadOnlyList<(string Name, string Path)> KnownVaults()
     {
-        if (LastVaultPath is { } last && Directory.Exists(last))
-        {
-            return last;
-        }
         try
         {
-            var record = Registry.Resolve(Registry.Load(Registry.DefaultPath()), selector: null);
-            return Directory.Exists(record.Path) ? record.Path : null;
+            return Registry.Load(Registry.DefaultPath()).Vaults
+                .Select(vault => (vault.Name, Path: DisplayPath(vault.Path)))
+                .Where(vault => Directory.Exists(vault.Path))
+                .DistinctBy(vault => vault.Path, StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
         catch (RegistryException)
         {
-            return null;
+            return [];
         }
     }
+
+    /// <summary>Drops the <c>\\?\</c> long-path prefix the Tauri app stores.</summary>
+    private static string DisplayPath(string path) =>
+        path.StartsWith(@"\\?\UNC\", StringComparison.Ordinal) ? @"\\" + path[8..]
+        : path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..]
+        : path;
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]

@@ -65,9 +65,9 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
 
 - Opens a vault folder with the Windows App SDK folder picker, or the folder
   passed as the first command-line argument.
-- At launch, reopens the last vault, otherwise the CLI registry's default
+- At launch, reopens the last vault chosen in this app. Otherwise the welcome
   (`%APPDATA%\zerus\vaults.json`). The registry is read only; the app never
-  registers or edits vaults there.
+  read only) to choose from; its stale "default" is never opened automatically.
 - Per-device preferences live in `%LOCALAPPDATA%\Zerus\WinUI\settings.json`.
   The app writes into the vault only when you edit a note (no manifest is created).
 - Sidebar: All notes, Pinned, and the folder tree with counts. Note list:
