@@ -108,12 +108,26 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
 - **Move to Trash** (Delete in the note list) moves the file to
   `.trash/<original path>`; **Restore** moves it back. Both add ` 2`, ` 3`…
   when the destination is taken and write nothing into the note.
+- **Rename** (F2 or the menus) changes the first `# ` title and the file name
+  (`NoteOperations.SuggestedFileName`); **Move to…** picks another folder.
+  `Zerus.Core/NoteMoves` ports the Apple `prepareMove`/`prepareRename`: links
+  to the note elsewhere become stable `[[zerus:<id>|label]]` links (adding a
+  `zerus-id` to the target when missing), and relative links inside a moved
+  note are rebased. `Apply` checks every file first, creates the destination,
+  rewrites other notes, and deletes the source last, so a failure can leave a
+  duplicate but never lose a note.
+- Moves and renames are **refused** (with a message pointing to the Mac or
+  iPhone app) when relation properties in `.zerus/properties.json` involve the
+  note, when `.zerus/tasks.json` links it by path, for saved links, and for
+  link Markdown whose parsing could differ from swift-markdown
+  (`MoveMarkdown.cs` reimplements the CommonMark rules without a parser).
 - Each operation saves the open note first and refuses if the file changed on
   disk since it was read.
 
-Not yet: rename/move with link rewriting, folder operations, permanent delete
-(the Apple apps also clean history and attachments), duplicate, and undo for
-these operations. The Apple apps' `.zerus/` journals and bulk-history records
+Not yet: relation-property maintenance for moves, folder operations,
+permanent delete (the Apple apps also clean history and attachments),
+duplicate, and undo for these operations. Moves skip the Apple apps' history,
+journal and saved-link index. The Apple apps' `.zerus/` journals and bulk-history records
 are not written.
 
 ## Editor
@@ -198,7 +212,7 @@ cannot reveal these failures.
 
 1. **Editor, next steps**: partial-block selections, rich inline editing,
    table editing.
-2. Note operations, next steps: rename/move with link rewriting, folders,
+2. Note operations, next steps: relation maintenance for moves, folders,
    permanent delete, properties panel, tabs, quick open.
 3. Settings and themes (Light/Dark/custom palettes), CLI registration review.
 4. Packaging: MSIX with the Store identity in `docs/WINDOWS.md`, signing and

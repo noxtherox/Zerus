@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -109,22 +110,37 @@ public static partial class NoteOperations
         throw new NoteOperationException("Could not find a free name for this note.");
     }
 
-    /// <summary>NativeNoteRename.cleanTitle: trimmed, 1–250 characters, no
-    /// control characters.</summary>
+    /// <summary>NativeNoteRename.cleanTitle: trimmed, 1–250 characters
+    /// (grapheme clusters), with no control or format characters (Cc, Cf)
+    /// and no line separators.</summary>
     public static string? CleanTitle(string title)
     {
-        var trimmed = title.Trim();
-        return trimmed.Length is > 0 and <= 250 && !trimmed.Any(char.IsControl) ? trimmed : null;
+        var trimmed = AppleText.TrimWhitespaceAndNewlines(title);
+        var length = new System.Globalization.StringInfo(trimmed).LengthInTextElements;
+        var invalid = trimmed.EnumerateRunes().Any(rune => AppleText.IsNewline((char)Math.Min(rune.Value, char.MaxValue))
+            || Rune.GetUnicodeCategory(rune) is System.Globalization.UnicodeCategory.Control or System.Globalization.UnicodeCategory.Format);
+        return length is > 0 and <= 250 && !invalid ? trimmed : null;
     }
 
-    /// <summary>NativeNoteRename.suggestedFilename: a portable file stem for a title.</summary>
+    /// <summary>NativeNoteRename.suggestedFilename: a portable file name for
+    /// a title, keeping the extension of <paramref name="path"/>.</summary>
+    public static string SuggestedFileName(string title, string path) =>
+        SuggestedFileName(title) + "." + AppleText.PathExtension(path);
+
+    /// <summary>NativeNoteRename.suggestedFilename without the extension:
+    /// a portable file stem for a title.</summary>
     public static string SuggestedFileName(string title)
     {
-        var replaced = new string(title.Select(c => c is '/' or '\\' or ':' or '*' or '?' or '"' or '<' or '>' or '|' or '#' or '[' or ']' || char.IsControl(c) ? '-' : c).ToArray()).Trim();
-        replaced = replaced.TrimStart('.');
+        var replaced = AppleText.TrimWhitespaceAndNewlines(new string(title.Select(c => c is '/' or '\\' or ':' or '*' or '?' or '"' or '<' or '>' or '|' or '#' or '[' or ']' or < ' ' ? '-' : c).ToArray()));
+        // Swift removes whole characters: a dot that carries a combining mark stays.
+        while (replaced.StartsWith('.') && System.Globalization.StringInfo.GetNextTextElementLength(replaced) == 1)
+        {
+            replaced = replaced[1..];
+        }
         while (NoteEdit.Utf8.GetByteCount(replaced) > 180)
         {
-            replaced = replaced[..^(char.IsLowSurrogate(replaced[^1]) ? 2 : 1)];
+            var elements = System.Globalization.StringInfo.ParseCombiningCharacters(replaced);
+            replaced = replaced[..elements[^1]];
         }
         replaced = replaced.TrimEnd('.', ' ');
         if (ReservedName().IsMatch(replaced))

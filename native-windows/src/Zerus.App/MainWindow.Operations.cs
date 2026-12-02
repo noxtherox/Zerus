@@ -86,6 +86,11 @@ public sealed partial class MainWindow
             e.Handled = true;
             await ToggleTrashAsync(item.Note);
         }
+        else if (e.Key == Windows.System.VirtualKey.F2 && NoteList.SelectedItem is NoteItem selected && !NoteOperations.IsTrashed(selected.Note.Path))
+        {
+            e.Handled = true;
+            await RenameAsync(selected.Note);
+        }
     }
 
     private MenuFlyout NoteMenu(ScannedNote note)
@@ -105,6 +110,9 @@ public sealed partial class MainWindow
         {
             Add(note.Pinned ? "Unpin" : "Pin", note.Pinned ? "" : "", () => SetFlagAsync(note, Metadata.ZerusPinnedKey, !note.Pinned));
             Add(note.Archived ? "Unarchive" : "Archive", "", () => SetFlagAsync(note, Metadata.ZerusArchivedKey, !note.Archived));
+            menu.Items.Add(new MenuFlyoutSeparator());
+            Add("Rename…", "", () => RenameAsync(note));
+            Add("Move to…", "", () => MoveAsync(note));
             menu.Items.Add(new MenuFlyoutSeparator());
             Add("Move to Trash", "", () => ToggleTrashAsync(note));
         }
@@ -182,6 +190,140 @@ public sealed partial class MainWindow
         {
             ShowStatus(InfoBarSeverity.Error, failure, error is EditException { Kind: EditErrorKind.Conflict }
                 ? "The note changed outside Zerus. Select it again to reload, then retry."
+                : error.Message);
+        }
+    }
+
+    // ---- Rename and move (NoteMoves: links elsewhere are kept working) ----
+
+    private async Task RenameAsync(ScannedNote note)
+    {
+        var box = new TextBox { Text = note.Title, MinWidth = 360, AcceptsReturn = false };
+        box.SelectAll();
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "Rename note",
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    box,
+                    new TextBlock
+                    {
+                        Text = "The title and file name change together. Links to this note in other notes keep working.",
+                        TextWrapping = TextWrapping.Wrap,
+                        Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                        Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                    },
+                },
+            },
+            PrimaryButtonText = "Rename",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || box.Text.Trim() == note.Title)
+        {
+            return;
+        }
+        var title = box.Text;
+        await RunMoveAsync(note, "Couldn't rename this note", (root, notes) => NoteMoves.PrepareRename(root, notes, note.Path, title));
+    }
+
+    private async Task MoveAsync(ScannedNote note)
+    {
+        if (_library is not { } library)
+        {
+            return;
+        }
+        const string RootLabel = "Vault root";
+        var folders = library.FolderPaths();
+        var choices = new List<string> { RootLabel };
+        choices.AddRange(folders.Where(folder => folder != note.Folder));
+        if (note.Folder.Length == 0)
+        {
+            choices.Remove(RootLabel);
+        }
+        var list = new ListView { ItemsSource = new BindableItems(choices), SelectionMode = ListViewSelectionMode.Single, MaxHeight = 360 };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = $"Move “{note.Title}” to",
+            Content = list,
+            PrimaryButtonText = "Move",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = false,
+        };
+        list.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = list.SelectedItem is string;
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || list.SelectedItem is not string folder)
+        {
+            return;
+        }
+        var name = note.Path[(note.Path.LastIndexOf('/') + 1)..];
+        var destination = folder == RootLabel ? name : $"{folder}/{name}";
+        await RunMoveAsync(note, "Couldn't move this note", (root, notes) => NoteMoves.PrepareMove(root, notes, note.Path, destination));
+    }
+
+    /// <summary>Saves the open note, plans the move against the notes on
+    /// disk, applies it, then refreshes and keeps the note open at its new path.</summary>
+    private async Task RunMoveAsync(ScannedNote note, string failure, Func<string, IReadOnlyList<ScannedNote>, MovePlan> prepare)
+    {
+        if (_library is not { } library)
+        {
+            return;
+        }
+        var wasOpen = _session?.RelativePath == note.Path;
+        if (wasOpen && _session is { } session)
+        {
+            await session.SaveAsync();
+            if (session.State is SaveState.Conflict or SaveState.Failed)
+            {
+                ShowStatus(InfoBarSeverity.Error, failure, "Save or reload your changes first. " + session.LastError);
+                return;
+            }
+        }
+        try
+        {
+            var plan = await Task.Run(() =>
+            {
+                // Plan from what is on disk now, not from the possibly stale list.
+                var notes = Vault.Scan(library.Root, (_, _) => { });
+                var prepared = prepare(library.Root, notes);
+                NoteMoves.Apply(library.Root, prepared);
+                return prepared;
+            });
+            foreach (var change in plan.Changes)
+            {
+                if (change.After is null)
+                {
+                    library.Remove(change.Path);
+                }
+                else if (change.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) || change.Path.EndsWith(".markdown", StringComparison.OrdinalIgnoreCase))
+                {
+                    library.Replace(await Task.Run(() => Vault.ReadNote(library.Root, change.Path)));
+                }
+            }
+            if (wasOpen)
+            {
+                _reopenSelected = true;
+                await CloseSessionAsync();
+            }
+            RefreshSidebar(selectKey: null);
+            RefreshNotes(selectPath: plan.Destination, fallbackIndex: NoteList.SelectedIndex);
+            var others = plan.Changes.Count(change => change.Path != plan.Source && change.Path != plan.Destination && change.After is not null);
+            if (others > 0)
+            {
+                ShowStatus(InfoBarSeverity.Success, "Links updated", others == 1
+                    ? "1 other note was updated so its links keep working."
+                    : $"{others} other notes were updated so their links keep working.");
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or EditException or NoteOperationException or VaultException or System.Text.DecoderFallbackException)
+        {
+            ShowStatus(InfoBarSeverity.Error, failure, error is EditException { Kind: EditErrorKind.Conflict }
+                ? "A note changed outside Zerus while moving. Nothing was lost; try again."
                 : error.Message);
         }
     }

@@ -160,6 +160,23 @@ public sealed class VaultLibrary
 
     public ScannedNote? Find(string path) => _all.Find(note => note.Path == path);
 
+    /// <summary>Every scanned note, including archived and trashed ones.</summary>
+    public IReadOnlyList<ScannedNote> All => _all;
+
+    /// <summary>Every folder that holds notes (outside the Trash), sorted.</summary>
+    public List<string> FolderPaths()
+    {
+        var folders = new SortedSet<string>(StringComparer.CurrentCultureIgnoreCase);
+        foreach (var note in _all.Where(note => !NoteOperations.IsTrashed(note.Path)))
+        {
+            for (var folder = note.Folder; folder.Length > 0; folder = folder.LastIndexOf('/') is var slash and >= 0 ? folder[..slash] : string.Empty)
+            {
+                folders.Add(folder);
+            }
+        }
+        return [.. folders];
+    }
+
     /// <summary>A copy of the notes keyed by path, for <see cref="Vault.Reconcile"/>.</summary>
     public Dictionary<string, ScannedNote> Snapshot() => _all.ToDictionary(note => note.Path, StringComparer.Ordinal);
 
