@@ -310,38 +310,26 @@ public sealed class VaultLibrary
             return library;
         }, cancellation);
 
-    public IEnumerable<NoteItem> Filter(FolderItem? folder, string query)
+    public IEnumerable<NoteItem> Filter(FolderItem? folder, string query, Zerus.Core.Collections.CollectionFilters? filters = null) =>
+        Collection(folder, query, filters).Select(note => new NoteItem(note));
+
+    /// <summary>The notes of a sidebar collection through
+    /// <see cref="Zerus.Core.Collections.CollectionMembership"/> (Mac
+    /// <c>MacNoteCollection.filter</c>): pinned first, then the view's sort
+    /// (the default-sort setting when no view filters are given), then path.
+    /// "Newest" and "Oldest" use the file creation time.</summary>
+    public List<ScannedNote> Collection(FolderItem? folder, string query, Zerus.Core.Collections.CollectionFilters? filters = null)
     {
-        var notes = folder?.Kind switch
+        filters ??= new Zerus.Core.Collections.CollectionFilters(Zerus.Core.Collections.CollectionFilters.Preferred(AppSettings.Current.DefaultSort));
+        var (destination, isFolder) = folder?.Kind switch
         {
-            CollectionKind.Pinned => Notes.Where(note => note.Pinned),
-            CollectionKind.Archive => _all.Where(note => note.Archived && !NoteOperations.IsTrashed(note.Path)),
-            CollectionKind.Trash => _all.Where(note => NoteOperations.IsTrashed(note.Path)),
-            CollectionKind.Folder when folder.Path is { } path =>
-                Notes.Where(note => note.Folder == path || note.Folder.StartsWith(path + "/", StringComparison.Ordinal)),
-            _ => Notes,
+            CollectionKind.Pinned => (Zerus.Core.Collections.CollectionMembership.Pinned, false),
+            CollectionKind.Archive => (Zerus.Core.Collections.CollectionMembership.Archive, false),
+            CollectionKind.Trash => (Zerus.Core.Collections.CollectionMembership.Trash, false),
+            CollectionKind.Folder when folder.Path is { } path => (path, true),
+            _ => (Zerus.Core.Collections.CollectionMembership.AllNotes, false),
         };
-        query = query.Trim();
-        if (query.Length > 0)
-        {
-            notes = notes.Where(note =>
-                note.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase)
-                || note.Path.Contains(query, StringComparison.CurrentCultureIgnoreCase)
-                || note.Content.Contains(query, StringComparison.CurrentCultureIgnoreCase));
-        }
-        // NativeCollectionFilters: pinned first, then the chosen order, then path.
-        var pinnedFirst = notes.OrderByDescending(note => note.Pinned);
-        var titles = Comparer<string>.Create((a, b) => CultureInfo.CurrentCulture.CompareInfo.Compare(a, b, CompareOptions.IgnoreCase | CompareOptions.NumericOrdering));
-        var ordered = AppSettings.Current.DefaultSort switch
-        {
-            "Recently updated" => pinnedFirst.ThenByDescending(note => note.UpdatedAtMs),
-            "Least recently updated" => pinnedFirst.ThenBy(note => note.UpdatedAtMs),
-            "Oldest" => pinnedFirst.ThenBy(Created),
-            "Title: A–Z" => pinnedFirst.ThenBy(note => note.Title, titles),
-            "Title: Z–A" => pinnedFirst.ThenByDescending(note => note.Title, titles),
-            _ => pinnedFirst.ThenByDescending(Created),
-        };
-        return ordered.ThenBy(note => note.Path, StringComparer.Ordinal).Select(note => new NoteItem(note));
+        return Zerus.Core.Collections.CollectionMembership.Select(_all, destination, isFolder, filters, query.Trim(), created: note => Created(note));
     }
 
     private readonly Dictionary<string, (long Updated, long Created)> _created = new(StringComparer.Ordinal);

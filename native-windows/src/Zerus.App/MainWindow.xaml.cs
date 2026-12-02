@@ -124,6 +124,7 @@ public sealed partial class MainWindow : Window
             _settings.LastVaultPath = root;
             _settings.Save();
             ShowLibrary(library);
+            SelectTestCollection();
             if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_SEARCH") is { Length: > 0 } query)
             {
                 // UI tests: open Search Everything before the first layout pass.
@@ -233,7 +234,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
-        var notes = new BindableItems(_library.Filter(FolderList.SelectedItem as FolderItem, SearchBox.Text));
+        var notes = new BindableItems(_library.Filter(FolderList.SelectedItem as FolderItem, SearchBox.Text, CollectionFiltersForList()));
         NoteList.ItemsSource = notes;
         NoteCount.Text = notes.Count == 1 ? "1 note" : string.Create(CultureInfo.CurrentCulture, $"{notes.Count} notes");
         if (notes.Count > 0)
@@ -253,12 +254,14 @@ public sealed partial class MainWindow : Window
         {
             _ = ShowNoteAsync(null);
         }
+        RenderCollection();
     }
 
     private void FolderList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         var tasks = FolderList.SelectedItem is FolderItem { Kind: CollectionKind.Tasks };
         ShowTasks(tasks);
+        ApplyCollectionVisibility();
         if (!_rebuildingSidebar && !tasks)
         {
             RefreshNotes();

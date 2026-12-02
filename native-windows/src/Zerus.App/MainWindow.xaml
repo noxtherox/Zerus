@@ -142,7 +142,9 @@
                     </Button>
                 </Grid>
                 <TextBlock x:Name="NoteCount" Grid.Row="1" Margin="12,0,0,0" Style="{StaticResource CaptionTextBlockStyle}"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                <!-- Layout, Sort & filter and saved views for the collection (Collections/CollectionToolbar.cs). -->
+                <ContentControl x:Name="CollectionToolbarHost" Grid.Row="1" HorizontalAlignment="Right" Margin="0,-4,0,-4" IsTabStop="False" />
                 <ListView x:Name="NoteList" Grid.Row="2" SelectionMode="Single" SelectionChanged="NoteList_SelectionChanged"
                           ContextRequested="NoteList_ContextRequested" KeyDown="NoteList_KeyDown">
                     <ListView.ItemTemplate>
@@ -241,6 +243,10 @@
 
             <!-- Tasks (MacTasksView), shown instead of the note list and editor. -->
             <ContentControl x:Name="TasksHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Visibility="Collapsed"
+                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" />
+
+            <!-- A folder's Table/Gallery/Kanban/Calendar layout (Collections/CollectionView.cs), shown instead of the note list and editor. -->
+            <ContentControl x:Name="CollectionHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Visibility="Collapsed"
                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" />
 
             <!-- Inspector (MacPropertiesPane): properties, outline, backlinks for the open note. -->
