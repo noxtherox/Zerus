@@ -106,6 +106,97 @@ public static partial class NoteOperations
         NoteEdit.AtomicWrite(file, text, before is null ? null : Metadata.ContentRevision(before));
     }
 
+    // ---- Note link completion (MacNoteLinkCompletion) ----
+
+    /// <summary>MacNoteLinkTrigger.match: "@query" after a line start, space
+    /// or "(", or "[[query"; returns where the trigger starts in
+    /// <paramref name="beforeCaret"/> and the query typed so far.</summary>
+    public static (int Start, string Query)? LinkTrigger(string beforeCaret)
+    {
+        var line = beforeCaret[(beforeCaret.LastIndexOf('\n') + 1)..];
+        var offset = beforeCaret.Length - line.Length;
+        var match = LinkTriggerPattern().Match(line);
+        if (!match.Success) return null;
+        var group = match.Groups[1].Success ? 1 : 3;
+        return (offset + match.Groups[group].Index, match.Groups[group + 1].Value);
+    }
+
+    [GeneratedRegex(@"(?:^|[\s(])(@([^@\[\]\n]{0,100}))$|(?:^|[^\[])(\[\[([^\[\]\n]{0,100}))$")]
+    private static partial Regex LinkTriggerPattern();
+
+    /// <summary>MacNoteLinkTrigger.candidates: up to eight non-trashed notes
+    /// whose title or path contains the query (case and diacritics folded),
+    /// exact title matches first, then by path.</summary>
+    public static List<ScannedNote> LinkCandidates(IEnumerable<ScannedNote> notes, string query)
+    {
+        var folded = Fold(query.Trim(' ', '\t'));
+        var titles = notes.Where(note => !IsTrashed(note.Path))
+            .Select(note => (Note: note, Title: AppleTitle(note.Path, note.Content)))
+            .Where(item => folded.Length == 0 || Fold(item.Title + " " + item.Note.Path).Contains(folded, StringComparison.Ordinal))
+            .ToList();
+        var compare = System.Globalization.CultureInfo.CurrentCulture.CompareInfo;
+        return titles
+            .OrderByDescending(item => compare.Compare(item.Title, query, System.Globalization.CompareOptions.IgnoreCase) == 0)
+            .ThenBy(item => item.Note.Path, Comparer<string>.Create((a, b) => compare.Compare(a, b, System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.NumericOrdering)))
+            .Take(8)
+            .Select(item => item.Note)
+            .ToList();
+    }
+
+    private static string Fold(string text)
+    {
+        var decomposed = text.Normalize(System.Text.NormalizationForm.FormD);
+        var builder = new System.Text.StringBuilder(decomposed.Length);
+        foreach (var c in decomposed)
+        {
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark)
+            {
+                builder.Append(c);
+            }
+        }
+        return builder.ToString().ToLowerInvariant();
+    }
+
+    /// <summary>The link the editor inserts for a chosen note: a stable
+    /// <c>[[zerus:id|Title]]</c> (or the path without ".md" when the note has
+    /// no id), as NoteReference.markdown with an explicit label.</summary>
+    public static string LinkMarkdown(ScannedNote note)
+    {
+        var apple = new AppleNote(note.Path, note.Content);
+        var target = apple.StableId is { } id ? "zerus:" + id : (note.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? note.Path[..^3] : note.Path);
+        var title = apple.Title;
+        if (target.IndexOfAny(['[', ']', '|', '\\', '\r', '\n']) >= 0 || title.IndexOfAny(['[', ']', '|', '\\', '\r', '\n', '<', '>', '&']) >= 0)
+        {
+            return "[" + LinkLabelEscape().Replace(title, @"\$1") + "](" + new AppleReference(target, title, true).FragmentDestination(title) + ")";
+        }
+        return "[[" + target + "|" + title + "]]";
+    }
+
+    /// <summary>VaultFiles.createLinkTarget: an existing note with that title,
+    /// or a new one in <paramref name="folder"/> (the default folder for the
+    /// vault root or hidden folders). Returns its path.</summary>
+    public static string CreateLinkTarget(string root, IReadOnlyList<ScannedNote> notes, string title, string folder)
+    {
+        title = CleanTitle(title) ?? throw new NoteOperationException("Enter a title on one line, up to 250 characters.");
+        var matches = notes.Where(note => !IsTrashed(note.Path)
+            && System.Globalization.CultureInfo.CurrentCulture.CompareInfo.Compare(AppleTitle(note.Path, note.Content), title, System.Globalization.CompareOptions.IgnoreCase) == 0).ToList();
+        if (matches.Count == 1) return matches[0].Path;
+        if (matches.Count > 1) throw new NoteOperationException("More than one note has this title. Choose a specific note from the suggestions.");
+        var directory = folder.Length == 0 || folder.StartsWith('.') ? DefaultNoteFolder(root) : folder;
+        var path = directory + "/" + SuggestedFileName(title) + ".md";
+        if (notes.Any(note => note.Path.Equals(path, StringComparison.OrdinalIgnoreCase)) || File.Exists(Full(root, path)))
+        {
+            throw new NoteOperationException("That filename already exists. Choose another title.");
+        }
+        var full = Full(root, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        using (var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(NoteEdit.Utf8.GetBytes(NewNoteContent(title, Guid.NewGuid())));
+        }
+        return path;
+    }
+
     /// <summary>"Copy Note Link": <c>[[Title]]</c>, or a <c>#zerus-note:</c>
     /// fragment link when the title has characters a wikilink cannot hold
     /// (NoteReference.markdown).</summary>

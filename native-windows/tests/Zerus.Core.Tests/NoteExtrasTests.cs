@@ -94,6 +94,39 @@ public sealed class NoteExtrasTests : IDisposable
     }
 
     [Theory]
+    [InlineData("See @pla", 4, "pla")]
+    [InlineData("@", 0, "")]
+    [InlineData("(@Ana", 1, "Ana")]
+    [InlineData("mail me@host", -1, null)]
+    [InlineData("Link [[Road", 5, "Road")]
+    [InlineData("first\nsecond [[x", 13, "x")]
+    [InlineData("done [[a]] ok", -1, null)]
+    public void LinkTriggersMatchMacOS(string before, int start, string? query)
+    {
+        var trigger = NoteOperations.LinkTrigger(before);
+        Assert.Equal(start, trigger?.Start ?? -1);
+        Assert.Equal(query, trigger?.Query);
+    }
+
+    [Fact]
+    public void LinkCompletionRanksAndInserts()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "Work"));
+        File.WriteAllText(Path.Combine(_root, "Work", "Café plan.md"), "---\nzerus-id: c1\n---\n# Café plan\n");
+        File.WriteAllText(Path.Combine(_root, "Plan.md"), "# Plan\n");
+        File.WriteAllText(Path.Combine(_root, "Other.md"), "# Other\n");
+        var notes = Vault.Scan(_root);
+        Assert.Equal(["Plan.md", "Work/Café plan.md"], NoteOperations.LinkCandidates(notes, "plan").Select(note => note.Path));
+        Assert.Equal(["Work/Café plan.md"], NoteOperations.LinkCandidates(notes, "cafe").Select(note => note.Path));
+        Assert.Equal("[[zerus:c1|Café plan]]", NoteOperations.LinkMarkdown(notes.Single(note => note.Path == "Work/Café plan.md")));
+        Assert.Equal("[[Plan|Plan]]", NoteOperations.LinkMarkdown(notes.Single(note => note.Path == "Plan.md")));
+        Assert.Equal("Plan.md", NoteOperations.CreateLinkTarget(_root, notes, "plan", "Work"));
+        var created = NoteOperations.CreateLinkTarget(_root, notes, "New idea", "Work");
+        Assert.Equal("Work/New idea.md", created);
+        Assert.Matches("^---\nzerus-id: [0-9a-f-]{36}\n---\n# New idea\n\n$", File.ReadAllText(Path.Combine(_root, "Work", "New idea.md")));
+    }
+
+    [Theory]
     [InlineData("Notes/Plan.md", "# Plan\n", "[[Plan]]")]
     [InlineData("Notes/Plan.md", "No heading\n", "[[Plan]]")]
     [InlineData("A.md", "# Q&A [draft]\n", "[Q\\&A \\[draft\\]](#zerus-note:Q%26A%20%5Bdraft%5D%7CQ%26A%20%5Bdraft%5D)")]
