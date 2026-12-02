@@ -4,11 +4,24 @@ using Zerus.Core;
 namespace Zerus.App.Models;
 
 /// <summary>A note row in the list. Partial so CsWinRT can marshal it under Native AOT.</summary>
-public sealed partial class NoteItem(ScannedNote note)
+public sealed partial class NoteItem(ScannedNote note) : System.ComponentModel.INotifyPropertyChanged
 {
-    public ScannedNote Note { get; } = note;
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    public ScannedNote Note { get; private set; } = note;
     public string Title => Note.Title;
-    public string Excerpt { get; } = BuildExcerpt(note);
+    public string Excerpt { get; private set; } = BuildExcerpt(note);
+
+    /// <summary>Shows a saved revision of the same note without rebuilding the list.</summary>
+    public void Update(ScannedNote note)
+    {
+        Note = note;
+        Excerpt = BuildExcerpt(note);
+        foreach (var name in new[] { nameof(Title), nameof(Excerpt), nameof(ExcerptVisibility), nameof(Meta) })
+        {
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));
+        }
+    }
     public Microsoft.UI.Xaml.Visibility ExcerptVisibility =>
         Excerpt.Length == 0 ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
     public string Folder => Note.Folder.Length == 0 ? "Vault root" : Note.Folder;
@@ -108,7 +121,29 @@ public sealed class VaultLibrary
 
     public string Root { get; }
     public string Name { get; }
-    public IReadOnlyList<ScannedNote> Notes { get; }
+    public List<ScannedNote> Notes { get; }
+
+    /// <summary>Swaps in a note's newly saved revision (same path).</summary>
+    public void Replace(ScannedNote note)
+    {
+        var index = Notes.FindIndex(existing => existing.Path == note.Path);
+        if (index >= 0)
+        {
+            Notes[index] = note;
+        }
+    }
+
+    /// <summary>Resolves a [[wiki link]] target: a vault-relative path (with or
+    /// without ".md"), a file name, or a note title; case-insensitive.</summary>
+    public ScannedNote? FindLinkTarget(string target)
+    {
+        target = target.Split('#')[0].Trim().Replace('\\', '/');
+        if (target.Length == 0) return null;
+        var withExtension = target.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? target : target + ".md";
+        return Notes.FirstOrDefault(note => note.Path.Equals(withExtension, StringComparison.OrdinalIgnoreCase))
+            ?? Notes.FirstOrDefault(note => note.Path.EndsWith("/" + withExtension, StringComparison.OrdinalIgnoreCase))
+            ?? Notes.FirstOrDefault(note => note.Title.Equals(target, StringComparison.OrdinalIgnoreCase));
+    }
     public IReadOnlyList<string> Unreadable { get; }
     public IReadOnlyList<FolderItem> Folders { get; }
 
@@ -146,7 +181,7 @@ public sealed class VaultLibrary
             .Select(note => new NoteItem(note));
     }
 
-    private static List<FolderItem> BuildFolders(IReadOnlyList<ScannedNote> notes)
+    private static List<FolderItem> BuildFolders(List<ScannedNote> notes)
     {
         var counts = new SortedDictionary<string, int>(StringComparer.CurrentCultureIgnoreCase);
         foreach (var note in notes)

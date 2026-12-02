@@ -1,0 +1,359 @@
+namespace Zerus.Core.Editing;
+
+/// <summary>Where the caret should go after a structural edit.</summary>
+public readonly record struct CaretTarget(int Block, int Offset);
+
+/// <summary>A note opened for editing: the untouched frontmatter header and
+/// the body as <see cref="Block"/>s. <see cref="Serialize"/> reproduces the
+/// original file exactly until something is edited, and afterwards changes
+/// only the edited blocks.</summary>
+public sealed class BlockDocument
+{
+    private readonly List<Block> _blocks;
+
+    private BlockDocument(string header, List<Block> blocks, string newline)
+    {
+        Header = header;
+        _blocks = blocks;
+        Newline = newline;
+    }
+
+    /// <summary>BOM and frontmatter exactly as read; never modified by the editor.</summary>
+    public string Header { get; }
+
+    public IReadOnlyList<Block> Blocks => _blocks;
+
+    /// <summary>Line ending for new lines: CRLF when the note already uses it.</summary>
+    public string Newline { get; }
+
+    public static BlockDocument Parse(string content)
+    {
+        var body = Frontmatter.NoteBody(content);
+        var header = content[..(content.Length - body.Length)];
+        var newline = content.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var blocks = MarkdownBlocks.Parse(body);
+        if (blocks.Count == 0 || blocks[^1].Ending.Length > 0)
+        {
+            // An empty trailing line to type into; it adds nothing to the file until edited.
+            blocks.Add(new Block(BlockKind.Paragraph, string.Empty, string.Empty, string.Empty, string.Empty));
+        }
+        return new BlockDocument(header, blocks, newline);
+    }
+
+    public string Serialize() => Header + string.Concat(_blocks.Select(block => block.Source));
+
+    public bool IsChanged(string original) => !string.Equals(Serialize(), original, StringComparison.Ordinal);
+
+    /// <summary>Replaces a block's text. A paragraph whose text now starts with
+    /// a Markdown block marker (<c># </c>, <c>- </c>, <c>1. </c>, <c>&gt; </c>,
+    /// <c>[ ] </c> …) becomes that block. Returns true when the kind changed,
+    /// in which case the caret offset shifts by <paramref name="caretShift"/>.</summary>
+    public bool SetText(int index, string text, out int caretShift)
+    {
+        var block = _blocks[index];
+        caretShift = 0;
+        if (block.Kind is BlockKind.Code or BlockKind.Table)
+        {
+            block.SetText(text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'));
+            return false;
+        }
+        text = text.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' ');
+        if (block.Kind is BlockKind.Paragraph or BlockKind.Blank)
+        {
+            var (kind, prefix, rest) = MarkdownBlocks.ClassifyLine(block.Prefix + text);
+            // Convert only once the space after the marker is typed: "#" alone is
+            // a valid empty heading, but converting then would turn "##" into an
+            // H1 whose text starts with "#".
+            if (kind is not (BlockKind.Paragraph or BlockKind.Blank or BlockKind.Rule)
+                && prefix.Length > block.Prefix.Length
+                && prefix[^1] is ' ' or '\t')
+            {
+                caretShift = -(prefix.Length - block.Prefix.Length);
+                block.Reshape(kind, prefix, rest);
+                return true;
+            }
+            block.Reshape(text.Length == 0 && block.Prefix.Trim().Length == 0 ? BlockKind.Paragraph : BlockKind.Paragraph, block.Prefix, text);
+            return false;
+        }
+        if (block.Kind == BlockKind.Bullet && TaskShortcut(text) is { } length)
+        {
+            caretShift = -length;
+            block.Reshape(BlockKind.Task, block.Prefix + text[..length], text[length..]);
+            return true;
+        }
+        block.SetText(text);
+        return false;
+    }
+
+    private static int? TaskShortcut(string text) =>
+        text.StartsWith("[ ] ", StringComparison.Ordinal) || text.StartsWith("[x] ", StringComparison.OrdinalIgnoreCase) ? 4
+        : text.StartsWith("[] ", StringComparison.Ordinal) ? null
+        : null;
+
+    /// <summary>Enter at <paramref name="caret"/>.</summary>
+    public CaretTarget Split(int index, int caret)
+    {
+        var block = _blocks[index];
+        caret = Math.Clamp(caret, 0, block.Text.Length);
+        var left = block.Text[..caret];
+        var right = block.Text[caret..];
+
+        if (block.Kind == BlockKind.Paragraph && caret == block.Text.Length && FenceShortcut(block) is { } fence)
+        {
+            var code = Block.Code(Block.LeadingWhitespace(block.Prefix) + fence, Newline, string.Empty, Block.LeadingWhitespace(block.Prefix) + fence[..3], block.Ending.Length > 0 ? block.Ending : Newline, Newline, null);
+            _blocks[index] = code;
+            EnsureTrailingParagraph();
+            return new CaretTarget(index, 0);
+        }
+
+        if (block.IsListItem)
+        {
+            if (block.Text.Length == 0)
+            {
+                if (block.Indent > 0)
+                {
+                    Outdent(index);
+                    return new CaretTarget(index, 0);
+                }
+                block.Reshape(BlockKind.Paragraph, string.Empty, string.Empty);
+                return new CaretTarget(index, 0);
+            }
+            block.SetText(left);
+            Insert(index + 1, block, NextListPrefix(block), right, block.Kind);
+            return new CaretTarget(index + 1, 0);
+        }
+
+        if (block.Kind == BlockKind.Quote)
+        {
+            if (block.Text.Length == 0)
+            {
+                block.Reshape(BlockKind.Paragraph, string.Empty, string.Empty);
+                return new CaretTarget(index, 0);
+            }
+            block.SetText(left);
+            Insert(index + 1, block, block.Prefix, right, BlockKind.Quote);
+            return new CaretTarget(index + 1, 0);
+        }
+
+        if (block.Kind is BlockKind.Code or BlockKind.Table)
+        {
+            return new CaretTarget(index, caret);
+        }
+
+        // Paragraphs and headings: a new paragraph, separated by a blank line
+        // so other Markdown readers keep them apart. Enter at the start of a
+        // non-empty line opens space above it instead.
+        if (caret == 0 && block.Text.Length > 0)
+        {
+            Insert(index, null, Block.LeadingWhitespace(block.Prefix), string.Empty, BlockKind.Paragraph, Newline);
+            if (block.Kind == BlockKind.Paragraph)
+            {
+                Insert(index + 1, null, string.Empty, string.Empty, BlockKind.Blank, Newline);
+                return new CaretTarget(index, 0);
+            }
+            return new CaretTarget(index, 0);
+        }
+        block.SetText(left);
+        var ending = block.Ending;
+        block.Ending = Newline;
+        block.MarkDirty();
+        _blocks.Insert(index + 1, new Block(BlockKind.Blank, string.Empty, string.Empty, Newline, null));
+        var paragraph = new Block(BlockKind.Paragraph, block.Kind == BlockKind.Paragraph ? Block.LeadingWhitespace(block.Prefix) : string.Empty, right, ending, null);
+        _blocks.Insert(index + 2, paragraph);
+        return new CaretTarget(index + 2, 0);
+    }
+
+    private static string? FenceShortcut(Block block)
+    {
+        var text = block.Text.TrimEnd();
+        return text.Length >= 3 && text.StartsWith("```", StringComparison.Ordinal) && !text[3..].Contains('`', StringComparison.Ordinal)
+            ? text
+            : null;
+    }
+
+    /// <summary>Backspace at the start of a block. Structured blocks first
+    /// become plain paragraphs; a paragraph joins the previous text block.
+    /// Returns null when nothing changes.</summary>
+    public CaretTarget? MergeBackward(int index)
+    {
+        var block = _blocks[index];
+        if (block.Kind is BlockKind.Heading or BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task or BlockKind.Quote)
+        {
+            block.Reshape(BlockKind.Paragraph, string.Empty, block.Text);
+            return new CaretTarget(index, 0);
+        }
+        if (block.Kind is not BlockKind.Paragraph)
+        {
+            return null;
+        }
+        var previous = index - 1;
+        while (previous >= 0 && _blocks[previous].Kind == BlockKind.Blank)
+        {
+            previous--;
+        }
+        if (previous < 0)
+        {
+            if (index > 0 && block.Text.Length == 0)
+            {
+                // Only blank lines above: drop them.
+                _blocks.RemoveRange(0, index);
+                return new CaretTarget(0, 0);
+            }
+            return null;
+        }
+        var target = _blocks[previous];
+        if (target.Kind == BlockKind.Rule)
+        {
+            _blocks.RemoveRange(previous, index - previous);
+            return new CaretTarget(previous, 0);
+        }
+        if (!target.IsEditable || target.Kind is BlockKind.Code or BlockKind.Table)
+        {
+            if (block.Text.Length == 0)
+            {
+                RemoveJoined(previous, index);
+                return new CaretTarget(previous, target.Text.Length);
+            }
+            return new CaretTarget(previous, target.Text.Length);
+        }
+        var caret = target.Text.Length;
+        target.SetText(target.Text + block.Text);
+        RemoveJoined(previous, index);
+        return new CaretTarget(previous, caret);
+    }
+
+    /// <summary>Removes blocks after <paramref name="keep"/> up to and including
+    /// <paramref name="last"/>, carrying the last block's ending over so a file
+    /// without a final newline keeps that shape.</summary>
+    private void RemoveJoined(int keep, int last)
+    {
+        var target = _blocks[keep];
+        if (last == _blocks.Count - 1 && target.Ending != _blocks[last].Ending)
+        {
+            target.Ending = _blocks[last].Ending;
+            target.MarkDirty();
+        }
+        _blocks.RemoveRange(keep + 1, last - keep);
+        EnsureTrailingParagraph();
+    }
+
+    /// <summary>Tab on a list item: nest it under the item above.</summary>
+    public bool Indent(int index)
+    {
+        var block = _blocks[index];
+        if (!block.IsListItem) return false;
+        var parent = PreviousListItem(index, block.Indent, sameOrDeeper: true);
+        if (parent is null) return false;
+        var contentColumn = parent.Prefix.Length - parent.Prefix.TrimStart(' ', '\t').Length + parent.ListMarker.Length + 1;
+        var whitespace = new string(' ', Math.Max(contentColumn, block.Indent + 2));
+        if (Block.IndentWidth(whitespace) <= block.Indent) return false;
+        block.Reshape(block.Kind, whitespace + block.Prefix.TrimStart(' ', '\t'), block.Text);
+        return true;
+    }
+
+    /// <summary>Shift+Tab on a list item.</summary>
+    public bool Outdent(int index)
+    {
+        var block = _blocks[index];
+        if (!block.IsListItem || block.Indent == 0) return false;
+        var parent = PreviousListItem(index, block.Indent, sameOrDeeper: false);
+        var whitespace = parent is null ? string.Empty : Block.LeadingWhitespace(parent.Prefix);
+        block.Reshape(block.Kind, whitespace + block.Prefix.TrimStart(' ', '\t'), block.Text);
+        return true;
+    }
+
+    private Block? PreviousListItem(int index, int indent, bool sameOrDeeper)
+    {
+        for (var cursor = index - 1; cursor >= 0; cursor--)
+        {
+            var candidate = _blocks[cursor];
+            if (!candidate.IsListItem) return null;
+            if (sameOrDeeper ? candidate.Indent == indent : candidate.Indent < indent) return candidate;
+            if (sameOrDeeper && candidate.Indent < indent) return null;
+        }
+        return null;
+    }
+
+    public void ToggleTask(int index)
+    {
+        var block = _blocks[index];
+        if (block.Kind != BlockKind.Task) return;
+        var box = MarkdownBlocks.TaskBox().Match(block.Prefix);
+        var replacement = block.IsChecked ? "[ ]" : "[x]";
+        block.Reshape(BlockKind.Task, block.Prefix[..box.Index] + replacement + block.Prefix[(box.Index + box.Length)..], block.Text);
+    }
+
+    /// <summary>Changes a text block's type, keeping its text (toolbar/menu actions).</summary>
+    public void Convert(int index, BlockKind kind, int headingLevel = 1)
+    {
+        var block = _blocks[index];
+        if (!block.IsEditable || block.Kind is BlockKind.Code or BlockKind.Table) return;
+        var indent = block.IsListItem && kind is BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task ? Block.LeadingWhitespace(block.Prefix) : string.Empty;
+        var prefix = kind switch
+        {
+            BlockKind.Heading => new string('#', Math.Clamp(headingLevel, 1, 6)) + " ",
+            BlockKind.Bullet => indent + "- ",
+            BlockKind.Ordered => indent + "1. ",
+            BlockKind.Task => indent + "- [ ] ",
+            BlockKind.Quote => "> ",
+            _ => string.Empty,
+        };
+        block.Reshape(kind, prefix, block.Text);
+    }
+
+    private void Insert(int at, Block? template, string prefix, string text, BlockKind kind, string? ending = null)
+    {
+        string blockEnding;
+        if (template is not null)
+        {
+            // The new block takes the template's ending (it may be the last
+            // line); the template now ends with a newline.
+            blockEnding = template.Ending;
+            if (template.Ending != Newline)
+            {
+                template.Ending = Newline;
+                template.MarkDirty();
+            }
+        }
+        else
+        {
+            blockEnding = ending ?? Newline;
+        }
+        _blocks.Insert(at, new Block(kind, prefix, text, blockEnding, null));
+    }
+
+    private static string NextListPrefix(Block block)
+    {
+        var prefix = block.Prefix;
+        if (block.Kind == BlockKind.Task)
+        {
+            prefix = MarkdownBlocks.TaskBox().Replace(prefix, "[ ]", 1);
+        }
+        var number = block.Number;
+        if (number > 0)
+        {
+            var marker = block.ListMarker;
+            var next = (number + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + marker[^1];
+            var at = prefix.IndexOf(marker, StringComparison.Ordinal);
+            // Keep the text column: shrink the spacing when the number grows a digit.
+            var after = prefix[(at + marker.Length)..];
+            var grow = next.Length - marker.Length;
+            if (grow > 0 && after.StartsWith("  ", StringComparison.Ordinal)) after = after[grow..];
+            prefix = prefix[..at] + next + after;
+        }
+        return prefix;
+    }
+
+    private void EnsureTrailingParagraph()
+    {
+        if (_blocks.Count == 0 || _blocks[^1].Ending.Length > 0 || !_blocks[^1].IsEditable || _blocks[^1].Kind is BlockKind.Code or BlockKind.Table)
+        {
+            if (_blocks.Count > 0 && _blocks[^1].Ending.Length == 0)
+            {
+                _blocks[^1].Ending = Newline;
+                _blocks[^1].MarkDirty();
+            }
+            _blocks.Add(new Block(BlockKind.Paragraph, string.Empty, string.Empty, string.Empty, string.Empty));
+        }
+    }
+}

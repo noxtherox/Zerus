@@ -68,14 +68,50 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
 - At launch, reopens the last vault, otherwise the CLI registry's default
   (`%APPDATA%\zerus\vaults.json`). The registry is read only; the app never
   registers or edits vaults there.
-- Per-device preferences live in `%LOCALAPPDATA%\Zerus\WinUI\settings.json`;
-  nothing is written into the vault (no manifest is created).
+- Per-device preferences live in `%LOCALAPPDATA%\Zerus\WinUI\settings.json`.
+  The app writes into the vault only when you edit a note (no manifest is created).
 - Sidebar: All notes, Pinned, and the folder tree with counts. Note list:
   pinned first, then most recently edited, with search across title, path and
   content. Archived notes and `.trash` are hidden.
-- The note pane is a **read-only** plain-text view until the native editor lands.
 - Notes that are not valid UTF-8 are skipped and reported, never modified.
 - Diagnostics: unexpected errors are appended to `%TEMP%\Zerus-WinUI.log`.
+
+## Editor
+
+The note pane is a native block editor (`Zerus.App/Editor`) over
+`Zerus.Core.Editing`, which has no UI dependency and is unit-tested.
+
+- **Model:** `MarkdownBlocks` splits the body into line blocks (paragraph,
+  heading, bullet/ordered/task item, quote, rule, blank) plus fenced code and
+  pipe tables. Every block keeps its exact source; only edited blocks are
+  rebuilt. `BlockDocument` keeps the BOM/frontmatter header untouched, uses
+  the note's own line endings for new lines, and preserves a missing final
+  newline. A randomized test checks that 3,000 generated notes round-trip
+  byte-for-byte.
+- **Rows:** idle blocks show formatted inline Markdown (`InlineMarkdown`:
+  bold, italic, code, strikethrough, links, `[[wiki links]]`, images as
+  labels); clicking one edits its Markdown source in a borderless text box,
+  with the caret on the clicked character. Tasks have real checkboxes, tables
+  render as a grid, and code blocks use a monospace box.
+- **Keys:** Enter continues lists (next number, unchecked task) and starts a
+  new paragraph after a blank line; Enter on an empty item outdents, then
+  leaves the list. Backspace at the start unwraps a heading/list/quote, then
+  joins the previous block. Tab/Shift+Tab nest list items. Typing `# `,
+  `- `, `1. `, `> `, `- [ ] ` (or `[ ] ` in a bullet) converts the block once
+  the space is typed; ```` ```lang ```` + Enter opens a code block
+  (Ctrl+Enter leaves it). Ctrl+B/Ctrl+I wrap the selection. Arrow keys move
+  between blocks at the edges.
+- **Saving:** 700 ms after the last edit, on switching notes, and before the
+  window closes, through `NoteEdit.AtomicWrite` with the revision the note was
+  read at. If the file changed on disk meanwhile, nothing is written: the
+  pane offers **Reload from disk** or **Keep my version**. Links open in the
+  browser; wiki links open the matching note.
+
+Not yet supported: selection or copy across blocks, undo of structural edits
+(text undo works within a block), editing inline formatting as rich text,
+table grid editing, image previews, live reload when another app edits the
+open note (detected at save time instead), and virtualization for very long
+notes.
 
 ## Native AOT
 
@@ -105,8 +141,8 @@ cannot reveal these failures.
 
 ## Roadmap
 
-1. **Native editor**: block-based XAML editor (per-block text controls)
-   matching the macOS/iOS behaviour, with coordinated, conflict-checked saves.
+1. **Editor, next steps**: cross-block selection and copy, document-level
+   undo, rich inline editing, table editing, image previews.
 2. File watching and external-change reconciliation (`FileSystemWatcher`).
 3. Note operations: create, rename/move, Trash, pin/archive, properties panel,
    tabs, quick open.

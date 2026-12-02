@@ -91,10 +91,10 @@
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="models:NoteItem">
                             <StackPanel Padding="4,10" Spacing="2">
-                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{x:Bind Excerpt}" Visibility="{x:Bind ExcerptVisibility}" TextTrimming="CharacterEllipsis" MaxLines="2" TextWrapping="Wrap"
+                                <TextBlock Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind Excerpt, Mode=OneWay}" Visibility="{x:Bind ExcerptVisibility, Mode=OneWay}" TextTrimming="CharacterEllipsis" MaxLines="2" TextWrapping="Wrap"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="{x:Bind Meta}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis"
+                                <TextBlock Text="{x:Bind Meta, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis"
                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                             </StackPanel>
                         </DataTemplate>
@@ -102,17 +102,34 @@
                 </ListView>
             </Grid>
 
-            <!-- Note (read-only until the native editor lands) -->
+            <!-- Note editor -->
             <Grid Grid.Column="2" Background="{ThemeResource LayerFillColorDefaultBrush}"
                   BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,1,0,0">
-                <ScrollViewer x:Name="NoteScroller" Visibility="Collapsed">
-                    <StackPanel MaxWidth="760" Padding="48,32,48,64" Spacing="12">
-                        <TextBlock x:Name="NoteTitle" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                        <TextBlock x:Name="NoteMeta" Style="{StaticResource CaptionTextBlockStyle}"
-                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}" IsTextSelectionEnabled="True" />
-                        <TextBlock x:Name="NoteBody" TextWrapping="Wrap" IsTextSelectionEnabled="True" LineHeight="24" />
-                    </StackPanel>
-                </ScrollViewer>
+                <Grid x:Name="NotePane" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid Padding="20,10,16,6" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="NotePath" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        <TextBlock x:Name="SaveStatus" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    </Grid>
+                    <InfoBar x:Name="ConflictBar" Grid.Row="1" Margin="16,0,16,8" Severity="Warning" IsClosable="False" IsOpen="False"
+                             Title="Changed outside Zerus">
+                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,12">
+                            <Button Content="Reload from disk" Click="ReloadNote_Click" />
+                            <Button Content="Keep my version" Click="OverwriteNote_Click" />
+                        </StackPanel>
+                    </InfoBar>
+                    <editor:NoteEditor x:Name="Editor" Grid.Row="2" xmlns:editor="using:Zerus.App.Editor" />
+                </Grid>
                 <TextBlock x:Name="NoSelection" Text="Select a note" HorizontalAlignment="Center" VerticalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
             </Grid>

@@ -1,0 +1,158 @@
+using Microsoft.UI.Dispatching;
+using Zerus.Core;
+using Zerus.Core.Editing;
+
+namespace Zerus.App.Editor;
+
+public enum SaveState
+{
+    Saved,
+    Pending,
+    Saving,
+    Conflict,
+    Failed,
+}
+
+/// <summary>
+/// One note open for editing. Saves are debounced, written off the UI thread
+/// through <see cref="NoteEdit.AtomicWrite"/>, and refuse to overwrite a file
+/// that changed on disk since it was read (<see cref="SaveState.Conflict"/>).
+/// </summary>
+public sealed partial class NoteSession : IDisposable
+{
+    private static readonly TimeSpan SaveDelay = TimeSpan.FromMilliseconds(700);
+
+    private readonly DispatcherQueueTimer _timer;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private string _savedContent;
+    private string _revision;
+
+    private NoteSession(string root, string relativePath, string absolutePath, string content, DispatcherQueue dispatcher)
+    {
+        Root = root;
+        RelativePath = relativePath;
+        AbsolutePath = absolutePath;
+        _savedContent = content;
+        _revision = Metadata.ContentRevision(content);
+        Document = BlockDocument.Parse(content);
+        _timer = dispatcher.CreateTimer();
+        _timer.Interval = SaveDelay;
+        _timer.IsRepeating = false;
+        _timer.Tick += async (_, _) => await SaveAsync();
+    }
+
+    public string Root { get; }
+    public string RelativePath { get; }
+    public string AbsolutePath { get; }
+    public BlockDocument Document { get; private set; }
+    public SaveState State { get; private set; } = SaveState.Saved;
+    public string? LastError { get; private set; }
+    public bool HasUnsavedChanges => !string.Equals(Document.Serialize(), _savedContent, StringComparison.Ordinal);
+
+    /// <summary>Raised on the UI thread whenever <see cref="State"/> changes.</summary>
+    public event EventHandler? StateChanged;
+
+    /// <summary>Raised on the UI thread after a successful write, with the saved note.</summary>
+    public event EventHandler<ScannedNote>? Saved;
+
+    /// <summary>Reads the note fresh from disk (the scan may be stale).</summary>
+    public static async Task<NoteSession> OpenAsync(string root, string relativePath, DispatcherQueue dispatcher)
+    {
+        var absolute = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        var content = await VaultFiles.ReadTextAsync(absolute).ConfigureAwait(true);
+        return new NoteSession(root, relativePath, absolute, content, dispatcher);
+    }
+
+    /// <summary>Call after every edit to the document.</summary>
+    public void MarkChanged()
+    {
+        if (State == SaveState.Conflict)
+        {
+            return;
+        }
+        SetState(HasUnsavedChanges ? SaveState.Pending : SaveState.Saved);
+        _timer.Stop();
+        if (State == SaveState.Pending)
+        {
+            _timer.Start();
+        }
+    }
+
+    /// <summary>Writes pending changes now (note switch, window close).</summary>
+    public async Task SaveAsync(bool overwriteExternalChanges = false)
+    {
+        _timer.Stop();
+        if (State == SaveState.Conflict && !overwriteExternalChanges)
+        {
+            return;
+        }
+        await _writeLock.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            var content = Document.Serialize();
+            if (string.Equals(content, _savedContent, StringComparison.Ordinal))
+            {
+                SetState(SaveState.Saved);
+                return;
+            }
+            SetState(SaveState.Saving);
+            var expected = overwriteExternalChanges ? null : _revision;
+            var path = AbsolutePath;
+            try
+            {
+                _revision = await Task.Run(() => NoteEdit.AtomicWrite(path, content, expected)).ConfigureAwait(true);
+                _savedContent = content;
+                LastError = null;
+                SetState(HasUnsavedChanges ? SaveState.Pending : SaveState.Saved);
+                if (State == SaveState.Pending)
+                {
+                    _timer.Start();
+                }
+                Saved?.Invoke(this, Vault.ReadNote(Root, RelativePath));
+            }
+            catch (EditException error) when (error.Kind == EditErrorKind.Conflict)
+            {
+                LastError = "This note changed outside Zerus since it was opened.";
+                SetState(SaveState.Conflict);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                LastError = error.Message;
+                SetState(SaveState.Failed);
+                _timer.Start();
+            }
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    /// <summary>Discards local edits and loads the file as it is on disk now.</summary>
+    public async Task ReloadAsync()
+    {
+        _timer.Stop();
+        var content = await VaultFiles.ReadTextAsync(AbsolutePath).ConfigureAwait(true);
+        _savedContent = content;
+        _revision = Metadata.ContentRevision(content);
+        Document = BlockDocument.Parse(content);
+        LastError = null;
+        SetState(SaveState.Saved);
+    }
+
+    private void SetState(SaveState state)
+    {
+        if (State == state)
+        {
+            return;
+        }
+        State = state;
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void Dispose()
+    {
+        _timer.Stop();
+        _writeLock.Dispose();
+    }
+}

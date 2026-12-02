@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Zerus.App.Editor;
 using Zerus.App.Models;
 using Zerus.Core;
 
@@ -13,6 +14,9 @@ public sealed partial class MainWindow : Window
     private readonly AppSettings _settings = AppSettings.Load();
     private VaultLibrary? _library;
     private CancellationTokenSource? _loading;
+    private NoteSession? _session;
+    private int _noteVersion;
+    private bool _closingAfterSave;
 
     public MainWindow(string? vaultPath = null)
     {
@@ -29,6 +33,8 @@ public sealed partial class MainWindow : Window
         }
 
         Closed += (_, _) => _loading?.Dispose();
+        AppWindow.Closing += AppWindow_Closing;
+        Editor.LinkInvoked += Editor_LinkInvoked;
 
         if ((vaultPath is not null && Directory.Exists(vaultPath) ? Path.GetFullPath(vaultPath) : _settings.StartupVault()) is { } startup)
         {
@@ -130,7 +136,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            ShowNote(null);
+            _ = ShowNoteAsync(null);
         }
     }
 
@@ -145,33 +151,147 @@ public sealed partial class MainWindow : Window
     }
 
     private void NoteList_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
-        ShowNote((NoteList.SelectedItem as NoteItem)?.Note);
+        _ = ShowNoteAsync((NoteList.SelectedItem as NoteItem)?.Note);
 
-    private void ShowNote(ScannedNote? note)
+    /// <summary>Saves the open note, then opens <paramref name="note"/> fresh from disk.</summary>
+    private async Task ShowNoteAsync(ScannedNote? note)
     {
-        NoteScroller.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
-        NoSelection.Visibility = note is null ? Visibility.Visible : Visibility.Collapsed;
-        if (note is null)
+        var version = ++_noteVersion;
+        await CloseSessionAsync();
+        if (version != _noteVersion)
         {
             return;
         }
-        NoteTitle.Text = note.Title;
-        var updated = DateTimeOffset.FromUnixTimeMilliseconds(note.UpdatedAtMs).ToLocalTime();
-        NoteMeta.Text = $"{note.Path} · Edited {updated.ToString("g", CultureInfo.CurrentCulture)}";
-        NoteBody.Text = BodyWithoutTitle(note);
-        NoteScroller.ChangeView(null, 0, null, disableAnimation: true);
+        NotePane.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+        NoSelection.Visibility = note is null ? Visibility.Visible : Visibility.Collapsed;
+        if (note is null || _library is null)
+        {
+            return;
+        }
+        NoteSession session;
+        try
+        {
+            session = await NoteSession.OpenAsync(_library.Root, note.Path, DispatcherQueue);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+        {
+            NotePane.Visibility = Visibility.Collapsed;
+            NoSelection.Visibility = Visibility.Visible;
+            ShowStatus(InfoBarSeverity.Error, "Couldn't open this note", error.Message);
+            return;
+        }
+        if (version != _noteVersion)
+        {
+            session.Dispose();
+            return;
+        }
+        _session = session;
+        session.StateChanged += (_, _) => UpdateSaveStatus();
+        session.Saved += (_, saved) => NoteSaved(saved);
+        NotePath.Text = note.Path;
+        Editor.Load(session);
+        UpdateSaveStatus();
     }
 
-    /// <summary>The body as plain source text, minus a leading heading that
-    /// repeats the title shown above it.</summary>
-    private static string BodyWithoutTitle(ScannedNote note)
+    private async Task CloseSessionAsync()
     {
-        var body = Frontmatter.NoteBody(note.Content).TrimStart('﻿').TrimStart('\r', '\n');
-        var end = body.IndexOf('\n', StringComparison.Ordinal);
-        var first = (end < 0 ? body : body[..end]).Trim();
-        return first.StartsWith('#') && first.TrimStart('#').Trim() == note.Title
-            ? (end < 0 ? string.Empty : body[(end + 1)..].TrimStart('\r', '\n'))
-            : body;
+        if (_session is not { } session)
+        {
+            return;
+        }
+        _session = null;
+        Editor.Load(null);
+        await session.SaveAsync();
+        if (session.State == SaveState.Conflict || session.State == SaveState.Failed)
+        {
+            ShowStatus(InfoBarSeverity.Error, $"Changes to {session.RelativePath} were not saved", session.LastError ?? string.Empty);
+        }
+        session.Dispose();
+    }
+
+    private void UpdateSaveStatus()
+    {
+        if (_session is not { } session)
+        {
+            return;
+        }
+        SaveStatus.Text = session.State switch
+        {
+            SaveState.Saved => "Saved",
+            SaveState.Pending => "Edited",
+            SaveState.Saving => "Saving…",
+            SaveState.Conflict => "Not saved",
+            _ => "Couldn't save – retrying",
+        };
+        ConflictBar.IsOpen = session.State == SaveState.Conflict;
+        ConflictBar.Message = session.LastError ?? string.Empty;
+    }
+
+    private void NoteSaved(ScannedNote saved)
+    {
+        _library?.Replace(saved);
+        if (NoteList.ItemsSource is BindableItems items)
+        {
+            foreach (var item in items.OfType<NoteItem>().Where(item => item.Note.Path == saved.Path))
+            {
+                item.Update(saved);
+            }
+        }
+    }
+
+    private async void ReloadNote_Click(object sender, RoutedEventArgs e)
+    {
+        if (_session is { } session)
+        {
+            await session.ReloadAsync();
+            Editor.Reload();
+            UpdateSaveStatus();
+            NoteSaved(Vault.ReadNote(session.Root, session.RelativePath));
+        }
+    }
+
+    private async void OverwriteNote_Click(object sender, RoutedEventArgs e)
+    {
+        if (_session is { } session)
+        {
+            await session.SaveAsync(overwriteExternalChanges: true);
+        }
+    }
+
+    private async void Editor_LinkInvoked(object? sender, (string Target, bool IsWiki) link)
+    {
+        if (!link.IsWiki && Uri.TryCreate(link.Target, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto")
+        {
+            await Windows.System.Launcher.LaunchUriAsync(uri);
+            return;
+        }
+        var target = link.IsWiki ? link.Target : Uri.UnescapeDataString(link.Target);
+        if (_library?.FindLinkTarget(target) is not { } note)
+        {
+            ShowStatus(InfoBarSeverity.Informational, "Note not found", $"No note matches “{target}”.");
+            return;
+        }
+        SearchBox.Text = string.Empty;
+        FolderList.SelectedIndex = 0;
+        RefreshNotes();
+        if (NoteList.ItemsSource is BindableItems items
+            && items.OfType<NoteItem>().FirstOrDefault(item => item.Note.Path == note.Path) is { } match)
+        {
+            NoteList.SelectedItem = match;
+            NoteList.ScrollIntoView(match);
+        }
+    }
+
+    private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_session is not { HasUnsavedChanges: true } || _closingAfterSave)
+        {
+            return;
+        }
+        args.Cancel = true;
+        _closingAfterSave = true;
+        await CloseSessionAsync();
+        Close();
     }
 
     private void ShowStatus(InfoBarSeverity severity, string title, string message)

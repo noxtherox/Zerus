@@ -1,0 +1,501 @@
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.System;
+using Windows.UI.Text;
+using Zerus.Core.Editing;
+using Block = Zerus.Core.Editing.Block;
+
+namespace Zerus.App.Editor;
+
+/// <summary>
+/// One block of the note. Shows formatted inline Markdown while idle and
+/// swaps in a borderless <see cref="TextBox"/> (the block's Markdown source
+/// without its marker) while being edited. Structural keys are forwarded to
+/// <see cref="NoteEditor"/>, which owns the document.
+/// </summary>
+internal sealed partial class BlockRow : Grid
+{
+    internal const double BodySize = 15;
+    private static readonly FontFamily Mono = new("Cascadia Mono, Consolas");
+
+    private readonly NoteEditor _editor;
+    private readonly Border _gutter = new() { Width = 28, VerticalAlignment = VerticalAlignment.Top };
+    private readonly Border _content = new();
+    private readonly RichTextBlock _display = new() { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = false };
+    private List<InlineRun> _runs = [];
+    private readonly List<Run> _displayRuns = [];
+    private TextBox? _textBox;
+    private bool _syncingText;
+
+    public BlockRow(NoteEditor editor, Block block)
+    {
+        _editor = editor;
+        Block = block;
+        ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        SetColumn(_content, 1);
+        Children.Add(_gutter);
+        Children.Add(_content);
+        Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        PointerPressed += OnPointerPressed;
+        Refresh();
+    }
+
+    public Block Block { get; }
+
+    public bool IsEditing => _textBox is not null;
+
+    private int Index => _editor.IndexOf(this);
+
+    /// <summary>Rebuilds the visuals after the block's kind or text changed.</summary>
+    public void Refresh()
+    {
+        ApplyLayout();
+        if (_textBox is null)
+        {
+            ShowDisplay();
+        }
+        else
+        {
+            StyleText(_textBox);
+            SyncTextBox();
+        }
+    }
+
+    private void ApplyLayout()
+    {
+        var block = Block;
+        _gutter.Child = null;
+        _gutter.Visibility = block.IsListItem ? Visibility.Visible : Visibility.Collapsed;
+        _content.BorderThickness = new Thickness(0);
+        _content.Padding = new Thickness(0);
+        _content.Background = null;
+        _content.CornerRadius = new CornerRadius(0);
+        Margin = new Thickness(block.IsListItem ? block.Indent * 8 : 0, 0, 0, 0);
+        Padding = block.Kind switch
+        {
+            BlockKind.Heading => new Thickness(0, block.HeadingLevel <= 2 ? 14 : 8, 0, 4),
+            BlockKind.Code or BlockKind.Table => new Thickness(0, 6, 0, 6),
+            BlockKind.Rule => new Thickness(0, 12, 0, 12),
+            _ => new Thickness(0, 2, 0, 2),
+        };
+        MinHeight = block.Kind == BlockKind.Blank ? 10 : 0;
+        Height = block.Kind == BlockKind.Blank ? 10 : double.NaN;
+
+        switch (block.Kind)
+        {
+            case BlockKind.Bullet:
+                _gutter.Child = GutterText(block.Indent >= 4 ? "▪" : block.Indent >= 2 ? "◦" : "•");
+                break;
+            case BlockKind.Ordered:
+                _gutter.Child = GutterText(block.ListMarker);
+                break;
+            case BlockKind.Task:
+                var box = new CheckBox { IsChecked = block.IsChecked, MinWidth = 0, Padding = new Thickness(0), Margin = new Thickness(0, -5, 0, 0) };
+                box.Click += (_, _) => _editor.ToggleTask(this);
+                _gutter.Child = box;
+                break;
+            case BlockKind.Quote:
+                _content.BorderThickness = new Thickness(3, 0, 0, 0);
+                _content.BorderBrush = Brush("AccentFillColorDefaultBrush");
+                _content.Padding = new Thickness(12, 0, 0, 0);
+                break;
+            case BlockKind.Code:
+            case BlockKind.Table:
+                _content.Background = Brush("SubtleFillColorSecondaryBrush");
+                _content.CornerRadius = new CornerRadius(6);
+                _content.Padding = new Thickness(12, 8, 12, 8);
+                break;
+        }
+    }
+
+    private static TextBlock GutterText(string text) => new()
+    {
+        Text = text,
+        FontSize = BodySize,
+        Foreground = Brush("TextFillColorSecondaryBrush"),
+        HorizontalAlignment = HorizontalAlignment.Left,
+        Margin = new Thickness(4, 0, 0, 0),
+    };
+
+    private void ShowDisplay()
+    {
+        var block = Block;
+        if (block.Kind is BlockKind.Blank)
+        {
+            _content.Child = null;
+            return;
+        }
+        if (block.Kind is BlockKind.Rule)
+        {
+            _content.Child = new Border { Height = 1, Background = Brush("DividerStrokeColorDefaultBrush") };
+            return;
+        }
+        if (block.Kind is BlockKind.Table)
+        {
+            _content.Child = TableView.Create(block.Text);
+            return;
+        }
+
+        _display.Blocks.Clear();
+        _displayRuns.Clear();
+        StyleText(_display);
+        var paragraph = new Paragraph();
+        if (block.Kind == BlockKind.Code)
+        {
+            _runs = [new InlineRun(block.Text, InlineStyle.None, null, Enumerable.Range(0, block.Text.Length).ToArray())];
+            var run = new Run { Text = block.Text.Length == 0 ? " " : block.Text };
+            _displayRuns.Add(run);
+            paragraph.Inlines.Add(run);
+        }
+        else
+        {
+            _runs = InlineMarkdown.Parse(block.Text);
+            foreach (var inline in _runs)
+            {
+                var run = new Run { Text = inline.Text };
+                if (inline.Style.HasFlag(InlineStyle.Bold)) run.FontWeight = FontWeights.SemiBold;
+                if (inline.Style.HasFlag(InlineStyle.Italic)) run.FontStyle = Windows.UI.Text.FontStyle.Italic;
+                if (inline.Style.HasFlag(InlineStyle.Strike)) run.TextDecorations = TextDecorations.Strikethrough;
+                if (inline.Style.HasFlag(InlineStyle.Code))
+                {
+                    run.FontFamily = Mono;
+                    run.Foreground = Brush("AccentTextFillColorPrimaryBrush");
+                }
+                if (inline.Style.HasFlag(InlineStyle.Link) || inline.Style.HasFlag(InlineStyle.WikiLink) || inline.Style.HasFlag(InlineStyle.Image))
+                {
+                    run.Foreground = Brush("AccentTextFillColorPrimaryBrush");
+                    run.TextDecorations |= inline.Style.HasFlag(InlineStyle.WikiLink) ? TextDecorations.None : TextDecorations.Underline;
+                }
+                _displayRuns.Add(run);
+                paragraph.Inlines.Add(run);
+            }
+            if (_runs.Count == 0)
+            {
+                // Keep a line's height so empty blocks can be clicked.
+                var spacer = new Run { Text = "​" };
+                paragraph.Inlines.Add(spacer);
+            }
+        }
+        _display.Blocks.Add(paragraph);
+        if (block.Kind == BlockKind.Task && block.IsChecked)
+        {
+            _display.Foreground = Brush("TextFillColorTertiaryBrush");
+            _display.TextDecorations = TextDecorations.Strikethrough;
+        }
+        _content.Child = _display;
+    }
+
+    private void StyleText(FrameworkElement element)
+    {
+        var block = Block;
+        var (size, weight) = block.Kind == BlockKind.Heading
+            ? (block.HeadingLevel switch { 1 => 28.0, 2 => 22.0, 3 => 18.0, _ => 16.0 }, FontWeights.SemiBold)
+            : (BodySize, FontWeights.Normal);
+        var family = block.Kind is BlockKind.Code or BlockKind.Table ? Mono : FontFamily.XamlAutoFontFamily;
+        if (block.Kind is BlockKind.Code or BlockKind.Table) size = 13.5;
+        Brush foreground = block.Kind == BlockKind.Quote ? Brush("TextFillColorSecondaryBrush") : Brush("TextFillColorPrimaryBrush");
+        switch (element)
+        {
+            case RichTextBlock rich:
+                rich.FontSize = size;
+                rich.FontWeight = weight;
+                rich.FontFamily = family;
+                rich.Foreground = foreground;
+                rich.TextDecorations = TextDecorations.None;
+                rich.LineHeight = size * 1.5;
+                break;
+            case TextBox box:
+                box.FontSize = size;
+                box.FontWeight = weight;
+                box.FontFamily = family;
+                box.Foreground = foreground;
+                break;
+        }
+    }
+
+    // ---- Editing ----
+
+    private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_textBox is not null || !Block.IsEditable)
+        {
+            return;
+        }
+        var caret = Block.Text.Length;
+        if (_content.Child == _display)
+        {
+            var point = e.GetCurrentPoint(_display).Position;
+            if (point.X >= 0 && point.Y >= 0 && point.X <= _display.ActualWidth && point.Y <= _display.ActualHeight)
+            {
+                var position = _display.GetPositionFromPoint(point);
+                var display = DisplayOffset(position);
+                if (display >= 0)
+                {
+                    var link = LinkAt(display);
+                    if (link is not null)
+                    {
+                        e.Handled = true;
+                        _editor.FollowLink(link.Value.Target, link.Value.IsWiki);
+                        return;
+                    }
+                    caret = Block.Kind == BlockKind.Code ? display : InlineMarkdown.SourceOffset(_runs, display);
+                }
+            }
+        }
+        e.Handled = true;
+        BeginEdit(caret);
+    }
+
+    private int DisplayOffset(TextPointer position)
+    {
+        var displayStart = 0;
+        for (var index = 0; index < _displayRuns.Count; index++)
+        {
+            var run = _displayRuns[index];
+            if (position.Offset >= run.ContentStart.Offset && position.Offset <= run.ContentEnd.Offset)
+            {
+                return displayStart + Math.Min(position.Offset - run.ContentStart.Offset, run.Text.Length);
+            }
+            displayStart += run.Text.Length;
+        }
+        return _displayRuns.Count == 0 ? 0 : displayStart;
+    }
+
+    private (string Target, bool IsWiki)? LinkAt(int displayOffset)
+    {
+        var start = 0;
+        foreach (var run in _runs)
+        {
+            if (displayOffset < start + run.Text.Length)
+            {
+                return run.Target is { Length: > 0 } target ? (target, run.Style.HasFlag(InlineStyle.WikiLink)) : null;
+            }
+            start += run.Text.Length;
+        }
+        return null;
+    }
+
+    /// <summary>Shows the text box and places the caret (clamped).</summary>
+    public void BeginEdit(int caret)
+    {
+        if (!Block.IsEditable)
+        {
+            return;
+        }
+        if (_textBox is null)
+        {
+            var multiline = Block.Kind is BlockKind.Code or BlockKind.Table;
+            _textBox = new TextBox
+            {
+                AcceptsReturn = multiline,
+                TextWrapping = TextWrapping.Wrap,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                MinHeight = 0,
+                Background = null,
+                IsSpellCheckEnabled = !multiline,
+                IsTextPredictionEnabled = !multiline,
+            };
+            foreach (var key in new[] { "TextControlBackground", "TextControlBackgroundPointerOver", "TextControlBackgroundFocused", "TextControlBorderBrush", "TextControlBorderBrushPointerOver", "TextControlBorderBrushFocused" })
+            {
+                _textBox.Resources[key] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            }
+            _textBox.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
+            _textBox.Resources["TextControlThemePadding"] = new Thickness(0);
+            StyleText(_textBox);
+            SyncTextBox();
+            _textBox.TextChanged += OnTextChanged;
+            _textBox.PreviewKeyDown += OnPreviewKeyDown;
+            _textBox.LostFocus += OnLostFocus;
+            _content.Child = _textBox;
+        }
+        var target = Math.Clamp(caret, 0, _textBox.Text.Length);
+        _textBox.Focus(FocusState.Programmatic);
+        _textBox.Select(target, 0);
+        _editor.NoteEditing(this);
+    }
+
+    public void EndEdit()
+    {
+        if (_textBox is null)
+        {
+            return;
+        }
+        _textBox.TextChanged -= OnTextChanged;
+        _textBox.PreviewKeyDown -= OnPreviewKeyDown;
+        _textBox.LostFocus -= OnLostFocus;
+        _textBox = null;
+        ShowDisplay();
+    }
+
+    private void SyncTextBox()
+    {
+        if (_textBox is null || _textBox.Text.Replace("\r", "\n", StringComparison.Ordinal) == Block.Text)
+        {
+            return;
+        }
+        _syncingText = true;
+        _textBox.Text = Block.Text;
+        _syncingText = false;
+    }
+
+    private void OnLostFocus(object sender, RoutedEventArgs e)
+    {
+        // Focus moving to a flyout or the window deactivating keeps editing state.
+        if (FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsWithin(focused, this))
+        {
+            return;
+        }
+        EndEdit();
+    }
+
+    private static bool IsWithin(DependencyObject element, DependencyObject ancestor)
+    {
+        for (var current = element; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current == ancestor) return true;
+        }
+        return false;
+    }
+
+    private void OnTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingText || _textBox is null)
+        {
+            return;
+        }
+        var caret = _textBox.SelectionStart;
+        var kindChanged = _editor.TextEdited(this, _textBox.Text, out var shift);
+        if (kindChanged)
+        {
+            ApplyLayout();
+            StyleText(_textBox);
+            SyncTextBox();
+            _textBox.Select(Math.Clamp(caret + shift, 0, _textBox.Text.Length), 0);
+        }
+    }
+
+    private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_textBox is null)
+        {
+            return;
+        }
+        var ctrl = IsDown(VirtualKey.Control);
+        var shift = IsDown(VirtualKey.Shift);
+        var multiline = Block.Kind is BlockKind.Code or BlockKind.Table;
+        var caret = _textBox.SelectionStart;
+        var noSelection = _textBox.SelectionLength == 0;
+        var length = _textBox.Text.Length;
+
+        switch (e.Key)
+        {
+            case VirtualKey.Enter when !multiline && !shift:
+                e.Handled = true;
+                if (!noSelection) DeleteSelection();
+                _editor.Split(this, _textBox.SelectionStart);
+                break;
+            case VirtualKey.Enter when multiline && ctrl:
+                e.Handled = true;
+                _editor.FocusNext(this);
+                break;
+            case VirtualKey.Back when noSelection && caret == 0 && !multiline:
+            case VirtualKey.Back when noSelection && caret == 0 && multiline && length == 0:
+                e.Handled = true;
+                _editor.MergeBackward(this);
+                break;
+            case VirtualKey.Tab when Block.IsListItem:
+                e.Handled = true;
+                _editor.Indent(this, outdent: shift);
+                break;
+            case VirtualKey.Tab when multiline && !shift:
+                e.Handled = true;
+                InsertText("    ");
+                break;
+            case VirtualKey.Up when noSelection && OnFirstLine():
+                e.Handled = true;
+                _editor.FocusPrevious(this);
+                break;
+            case VirtualKey.Down when noSelection && OnLastLine():
+                e.Handled = true;
+                _editor.FocusNext(this);
+                break;
+            case VirtualKey.Left when noSelection && caret == 0 && !shift:
+                e.Handled = true;
+                _editor.FocusPrevious(this);
+                break;
+            case VirtualKey.Right when noSelection && caret == length && !shift:
+                e.Handled = true;
+                _editor.FocusNext(this);
+                break;
+            case VirtualKey.B when ctrl && !multiline:
+                e.Handled = true;
+                Wrap("**");
+                break;
+            case VirtualKey.I when ctrl && !multiline:
+                e.Handled = true;
+                Wrap("*");
+                break;
+            case VirtualKey.Escape:
+                e.Handled = true;
+                EndEdit();
+                break;
+        }
+    }
+
+    private static bool IsDown(VirtualKey key) =>
+        Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+    private bool OnFirstLine()
+    {
+        var box = _textBox!;
+        if (box.Text.Length == 0) return true;
+        var caret = box.GetRectFromCharacterIndex(Math.Min(box.SelectionStart, box.Text.Length - 1), box.SelectionStart >= box.Text.Length);
+        var first = box.GetRectFromCharacterIndex(0, false);
+        return caret.Top <= first.Top + 1;
+    }
+
+    private bool OnLastLine()
+    {
+        var box = _textBox!;
+        if (box.Text.Length == 0) return true;
+        var caret = box.GetRectFromCharacterIndex(Math.Min(box.SelectionStart, box.Text.Length - 1), box.SelectionStart >= box.Text.Length);
+        var last = box.GetRectFromCharacterIndex(box.Text.Length - 1, true);
+        return caret.Top >= last.Top - 1;
+    }
+
+    private void DeleteSelection()
+    {
+        var box = _textBox!;
+        var start = box.SelectionStart;
+        box.Text = box.Text.Remove(start, box.SelectionLength);
+        box.Select(start, 0);
+    }
+
+    private void InsertText(string text)
+    {
+        var box = _textBox!;
+        var start = box.SelectionStart;
+        box.Text = box.Text.Remove(start, box.SelectionLength).Insert(start, text);
+        box.Select(start + text.Length, 0);
+    }
+
+    private void Wrap(string marker)
+    {
+        var box = _textBox!;
+        var start = box.SelectionStart;
+        var selected = box.SelectedText;
+        box.Text = box.Text.Remove(start, box.SelectionLength).Insert(start, marker + selected + marker);
+        box.Select(start + marker.Length, selected.Length);
+    }
+
+    internal static Brush Brush(string key) =>
+        Application.Current.Resources.TryGetValue(key, out var value) && value is Brush brush
+            ? brush
+            : new SolidColorBrush(Microsoft.UI.Colors.Gray);
+}
