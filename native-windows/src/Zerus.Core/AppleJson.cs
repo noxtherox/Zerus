@@ -79,15 +79,29 @@ internal static partial class AppleJson
             ? list.Cast<Dictionary<string, object?>>().ToList()
             : null;
 
-    public static string Write(object? value, bool pretty)
+    public static string Write(object? value, bool pretty) => Write(value, pretty, emptyContainers: false, fractions: false);
+
+    /// <summary>
+    /// <see cref="Write(object?, bool)"/> with opt-in extensions.
+    /// <paramref name="emptyContainers"/>: Foundation pretty-prints an empty
+    /// array or object as the opening bracket, two newlines, the closing
+    /// indent and the closing bracket (<c>"[\n\n  ]"</c>), as Mac-written
+    /// <c>.zerus/views.json</c> and <c>.zerus/saved-views.json</c> show.
+    /// <paramref name="fractions"/> writes non-integer numbers as parsed, for
+    /// device-local files no Apple app reads.
+    /// </summary>
+    public static string Write(object? value, bool pretty, bool emptyContainers, bool fractions)
     {
         var builder = new StringBuilder();
-        WriteValue(builder, value, pretty, 0);
+        WriteValue(builder, value, new Style(pretty, emptyContainers, fractions), 0);
         return builder.ToString();
     }
 
-    private static void WriteValue(StringBuilder builder, object? value, bool pretty, int depth)
+    private readonly record struct Style(bool Pretty, bool EmptyContainers, bool Fractions);
+
+    private static void WriteValue(StringBuilder builder, object? value, Style style, int depth)
     {
+        var pretty = style.Pretty;
         switch (value)
         {
             case null:
@@ -100,6 +114,11 @@ internal static partial class AppleJson
                 WriteString(builder, text);
                 break;
             case AppleJsonNumber number:
+                if (style.Fractions && double.TryParse(number.Raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var fraction) && double.IsFinite(fraction))
+                {
+                    builder.Append(number.Raw);
+                    break;
+                }
                 if (!IntegerPattern().IsMatch(number.Raw) || number.Raw == "-0" || !long.TryParse(number.Raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
                 {
                     throw new AppleJsonUnsupportedException($"the number {number.Raw}");
@@ -109,6 +128,13 @@ internal static partial class AppleJson
             case List<object?> list:
                 if (list.Count == 0)
                 {
+                    if (pretty && style.EmptyContainers)
+                    {
+                        builder.Append("[\n");
+                        NewLine(builder, pretty, depth);
+                        builder.Append(']');
+                        break;
+                    }
                     if (pretty)
                     {
                         throw new AppleJsonUnsupportedException("an empty list");
@@ -121,7 +147,7 @@ internal static partial class AppleJson
                 {
                     if (index > 0) builder.Append(',');
                     NewLine(builder, pretty, depth + 1);
-                    WriteValue(builder, list[index], pretty, depth + 1);
+                    WriteValue(builder, list[index], style, depth + 1);
                 }
                 NewLine(builder, pretty, depth);
                 builder.Append(']');
@@ -129,6 +155,13 @@ internal static partial class AppleJson
             case Dictionary<string, object?> map:
                 if (map.Count == 0)
                 {
+                    if (pretty && style.EmptyContainers)
+                    {
+                        builder.Append("{\n");
+                        NewLine(builder, pretty, depth);
+                        builder.Append('}');
+                        break;
+                    }
                     if (pretty)
                     {
                         throw new AppleJsonUnsupportedException("an empty object");
@@ -145,7 +178,7 @@ internal static partial class AppleJson
                     NewLine(builder, pretty, depth + 1);
                     WriteString(builder, key);
                     builder.Append(pretty ? " : " : ":");
-                    WriteValue(builder, map[key], pretty, depth + 1);
+                    WriteValue(builder, map[key], style, depth + 1);
                 }
                 NewLine(builder, pretty, depth);
                 builder.Append('}');
