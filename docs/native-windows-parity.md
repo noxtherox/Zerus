@@ -94,7 +94,7 @@ ships there. There is no telemetry.
 - 🟡 Files hub (`.zerus/files/`, `file-locations.json`): core link (copy/original/backup), replace, detach, locations, device mappings — ⬜ app UI, Google Drive folders
 - ✅ Attach a file (note menu; copies to `assets/<uuid>-name`, appends an image or file link)
 - 🟡 Images: inline previews, paste a clipboard image (`assets/<uuid>-Image.png`), zoom viewer (double-click; Ctrl+=/−/9/0) — ⬜ insert from URL, size/alt/title, resize
-- ⬜ Images manager (`.zerus/trashed-images.json`, `.trash/assets/`)
+- 🟡 Images manager (note menu › Images…): images in this note (remove with review), recently deleted (restore/re-attach, delete permanently), undo last removal — ⬜ vault image files list
 - ⬜ PDF reader (Windows: WebView2 or Windows.Data.Pdf)
 - ⬜ HTML preview (Windows: WebView2)
 

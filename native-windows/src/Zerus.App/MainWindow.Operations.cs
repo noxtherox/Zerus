@@ -101,6 +101,23 @@ public sealed partial class MainWindow
             var attach = new MenuFlyoutItem { Text = "Attach File…", Icon = new FontIcon { Glyph = "" } };
             attach.Click += async (_, _) => await AttachFileAsync(session);
             menu.Items.Insert(0, attach);
+            var images = new MenuFlyoutItem { Text = "Images…", Icon = new FontIcon { Glyph = "" } };
+            images.Click += async (_, _) =>
+            {
+                if (_library is not { } library) return;
+                await session.SaveAsync();
+                var window = new ImagesWindow(library.Root, session.RelativePath, async () =>
+                {
+                    if (!ReferenceEquals(session, _session)) return;
+                    await session.ReloadAsync();
+                    Editor.Reload();
+                    UpdateSaveStatus();
+                    NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
+                });
+                if (App.Automation) window.AppWindow.Show(activateWindow: false);
+                else window.Activate();
+            };
+            menu.Items.Insert(1, images);
             var history = new MenuFlyoutItem { Text = "Version History…", Icon = new FontIcon { Glyph = "" } };
             history.Click += (_, _) => ShowHistory(session);
             menu.Items.Insert(1, history);
