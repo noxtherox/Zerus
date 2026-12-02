@@ -18,6 +18,11 @@ const app = resolve(root, 'src/Zerus.App/Zerus.App.csproj');
 const tests = resolve(root, 'tests/Zerus.Core.Tests/Zerus.Core.Tests.csproj');
 const rid = `win-${arch() === 'arm64' ? 'arm64' : 'x64'}`;
 const env = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' };
+// Native AOT links through vcvarsall.bat, which runs vswhere.exe by name; the
+// Build Tools installer does not put its folder on PATH.
+const vsInstaller = resolve(process.env['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)', 'Microsoft Visual Studio/Installer');
+const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'Path';
+if (existsSync(resolve(vsInstaller, 'vswhere.exe'))) env[pathKey] = `${vsInstaller};${env[pathKey] ?? ''}`;
 const dotnet = (args) => execFileSync('dotnet', args, { stdio: 'inherit', env, cwd: root });
 
 try {

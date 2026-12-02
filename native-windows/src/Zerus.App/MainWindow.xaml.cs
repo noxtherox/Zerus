@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.Globalization;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -101,7 +100,7 @@ public sealed partial class MainWindow : Window
         TitleVaultName.Text = library.Name;
         Title = $"{library.Name} – Zerus";
         // A fresh collection per change resets the list once instead of per item.
-        FolderList.ItemsSource = new ObservableCollection<FolderItem>(library.Folders);
+        FolderList.ItemsSource = new BindableItems(library.Folders);
         FolderList.SelectedIndex = 0;
         if (library.Unreadable.Count > 0)
         {
@@ -122,7 +121,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
-        var notes = new ObservableCollection<NoteItem>(_library.Filter(FolderList.SelectedItem as FolderItem, SearchBox.Text));
+        var notes = new BindableItems(_library.Filter(FolderList.SelectedItem as FolderItem, SearchBox.Text));
         NoteList.ItemsSource = notes;
         NoteCount.Text = notes.Count == 1 ? "1 note" : string.Create(CultureInfo.CurrentCulture, $"{notes.Count} notes");
         if (notes.Count > 0)

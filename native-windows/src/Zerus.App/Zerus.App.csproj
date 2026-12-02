@@ -41,4 +41,15 @@
   <ItemGroup>
     <Content Include="Assets\Zerus.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!--
+    Unpackaged `dotnet publish` omits the compiled XAML (*.xbf) and the app's
+    resource index (Zerus.pri) from the publish folder, and the app then fails
+    at launch with "XAML parsing failed". Publish them explicitly.
+  -->
+  <Target Name="ZerusPublishXamlResources" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <_ZerusXamlResource Include="$(OutDir)*.xbf;$(OutDir)$(AssemblyName).pri" />
+      <ResolvedFileToPublish Include="@(_ZerusXamlResource)" RelativePath="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 </Project>

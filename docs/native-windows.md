@@ -22,9 +22,10 @@ Build output goes to `artifacts/native-windows/` (git-ignored) via
 - Windows 10 2004 (19041) or newer, x64 or ARM64
 - .NET 10 SDK, pinned by `native-windows/global.json`
   (`winget install Microsoft.DotNet.SDK.10`)
-- For `windows:native:publish` only: Visual Studio 2022+ Build Tools with
+- For `windows:native:publish` only: Visual Studio 2022 Build Tools with
   **Desktop development with C++** (Native AOT needs the MSVC linker). This
-  is the same workload the Tauri build already requires.
+  is the same workload the Tauri build already requires:
+  `winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`.
 
 Visual Studio is not needed for day-to-day work; `dotnet build` compiles the
 XAML. NuGet versions: Windows App SDK 2.7.0, Windows SDK BuildTools
@@ -78,16 +79,29 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
 
 ## Native AOT
 
-Publishing is configured for Native AOT (`PublishAot` only during
-`dotnet publish`). It is **not verified yet** because the build machine lacks
-the MSVC linker. Known risk: with dynamic code disabled, C#/WinRT 2.x cannot
-create WinRT collection interfaces at run time, and its generator did not
-emit them for collections assigned to `ItemsControl.ItemsSource` (every
-`ItemsSource` assignment then fails with `E_INVALIDARG`). That is why Debug
-builds do not set `PublishAot`. `GeneratedWinRTExposedExternalType` had no
-effect with generator 2.3.1. Before shipping AOT, verify lists populate in the
-published app; options are a newer projection/CsWinRT 3.0 or a custom
-`IBindableVector` collection.
+`dotnet publish` (`pnpm windows:native:publish`) produces a Native AOT,
+trimmed, self-contained build in
+`artifacts/native-windows/publish/Zerus.App/release_win-<arch>/` (about 6 MB
+executable plus the Windows App SDK runtime). Debug builds do not set
+`PublishAot`, so they keep C#/WinRT's dynamic interop. Rules that keep the AOT
+build working, both verified by launching the published app:
+
+- **Lists:** pass `Models/BindableItems` (or another non-generic `partial`
+  class declared in this project that implements `IList`) to
+  `ItemsControl.ItemsSource`. With dynamic code disabled, C#/WinRT 2.x only
+  marshals collections whose interop tables its generator emitted, and it does
+  not emit them for `List<T>`/`ObservableCollection<T>` boxed to `object` or
+  for classes deriving from them; the assignment then fails with
+  `E_INVALIDARG` ("The parameter is incorrect").
+- **XAML resources:** unpackaged publish omits `*.xbf` and `Zerus.pri`;
+  the `ZerusPublishXamlResources` target in `Zerus.App.csproj` adds them.
+  Without it the app exits at launch with "XAML parsing failed".
+- **Linker:** Native AOT links through `vcvarsall.bat`, which runs
+  `vswhere.exe` by name. `scripts/native-windows.mjs` puts the Visual Studio
+  Installer folder on `PATH`; plain `dotnet publish` needs it there too.
+
+Always launch the published build after adding XAML features; Debug builds
+cannot reveal these failures.
 
 ## Roadmap
 
@@ -97,6 +111,5 @@ published app; options are a newer projection/CsWinRT 3.0 or a custom
 3. Note operations: create, rename/move, Trash, pin/archive, properties panel,
    tabs, quick open.
 4. Settings and themes (Light/Dark/custom palettes), CLI registration review.
-5. Packaging: MSIX with the Store identity in `docs/WINDOWS.md`, signing,
-   updates, and Native AOT verification. Then decide replacement of the Tauri
-   Windows release.
+5. Packaging: MSIX with the Store identity in `docs/WINDOWS.md`, signing and
+   updates. Then decide replacement of the Tauri Windows release.
