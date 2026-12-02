@@ -320,12 +320,14 @@ public static partial class NoteMoves
                     }
                 }
             }
-            var sourceDefinitions = AppleSchema.CheckedEffective(source, Tree);
+            // A saved link or file note filed from .zerus/ has no folder definitions.
+            var managed = source.StartsWith(".zerus/", StringComparison.Ordinal);
+            var sourceDefinitions = managed ? [] : AppleSchema.CheckedEffective(source, Tree);
             foreach (var definition in sourceDefinitions.Where(definition => definition.IsRelation && Find(source).Frontmatter.Entry(definition.Name) is not null))
             {
                 Reconcile(source, definition.Name);
             }
-            sourceDefinitions = AppleSchema.CheckedEffective(source, Tree);
+            sourceDefinitions = managed ? [] : AppleSchema.CheckedEffective(source, Tree);
             var destinationDefinitions = AppleSchema.CheckedEffective(destination, Tree);
             var restores = new List<(string Name, AppleValue? Value)>();
             foreach (var definition in sourceDefinitions.Where(definition => definition.IsRelation))

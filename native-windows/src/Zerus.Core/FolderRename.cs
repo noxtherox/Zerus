@@ -278,10 +278,9 @@ public static partial class FolderOperations
                 changes.Add(new FileChange(original.Path, before, NoteEdit.Utf8.GetBytes(next)));
             }
         }
-        if (changes.Any(change => change.Writes && (change.Path.StartsWith(".zerus/links/", StringComparison.Ordinal) || change.Path.StartsWith(".trash/.zerus/links/", StringComparison.Ordinal))))
-        {
-            throw new NoteOperationException("This rename would update a saved link, and Zerus on Windows can’t update the saved-link index yet. " + Elsewhere);
-        }
+        // includingSavedLinkIndex: rewritten saved links keep the shared index
+        // in the transaction (trashed links are not indexed).
+        changes = Links.SavedLinks.IncludingIndex(root, changes);
         foreach (var path in MetadataFiles)
         {
             var before = Read(root, path);

@@ -308,7 +308,7 @@ internal static partial class MoveMarkdown
 
     // ---- The scanner ----
 
-    private sealed class Scanner
+    private sealed partial class Scanner
     {
         private readonly string _text;
         private readonly int _length;

@@ -24,14 +24,15 @@ public sealed record MovePlan(string Source, string Destination, IReadOnlyList<V
 /// and a file rename updates <c>.zerus/tasks.json</c> supporting-note links.
 /// <para>
 /// Anything the port does not reproduce is refused with a
-/// <see cref="NoteOperationException"/> instead: saved links and other
-/// <c>.zerus</c> notes, JSON the port cannot write byte-for-byte like
-/// Foundation (see <see cref="AppleJson"/>), and links whose
-/// treatment depends on swift-markdown parsing details (see
-/// <see cref="MoveMarkdown"/>). The Apple apps also record automatic note
-/// history, the move journal and the saved-link index in the same
-/// transaction; this port writes none of those (history is optional
-/// metadata, and the cases that would change the saved-link index are refused).
+/// <see cref="NoteOperationException"/> instead: renaming saved links and
+/// other <c>.zerus</c> notes (moving one out of <c>.zerus/links</c> or
+/// <c>.zerus/files</c> files it, as on the Apple apps), JSON the port cannot
+/// write byte-for-byte like Foundation (see <see cref="AppleJson"/>), and
+/// links whose treatment depends on swift-markdown parsing details (see
+/// <see cref="MoveMarkdown"/>). Like the Apple <c>includingSavedLinkIndex</c>,
+/// a plan that writes a saved link includes <c>.zerus/links.json</c>. The
+/// Apple apps also record automatic note history and the move journal in the
+/// same transaction; this port writes neither (history is optional metadata).
 /// </para>
 /// </summary>
 public static partial class NoteMoves
@@ -120,7 +121,8 @@ public static partial class NoteMoves
             using var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             stream.Write(NoteEdit.Utf8.GetBytes(change.After!));
         }
-        foreach (var change in plan.Changes.Where(change => change.Before is not null && change.After is not null))
+        // Equal texts (the saved-link index as a read dependency) are only checked.
+        foreach (var change in plan.Changes.Where(change => change.Before is not null && change.After is not null && change.Before != change.After))
         {
             NoteEdit.AtomicWrite(Full(root, change.Path), change.After!, Metadata.ContentRevision(change.Before!));
         }
@@ -136,6 +138,8 @@ public static partial class NoteMoves
     }
 
     private static string NewId() => Guid.NewGuid().ToString("D");
+
+    private static string? Text(byte[]? bytes) => bytes is null ? null : NoteEdit.Utf8.GetString(bytes);
 
     // ---- Snapshot (VaultFiles.scan) ----
 
@@ -275,7 +279,12 @@ public static partial class NoteMoves
         public void Run()
         {
             Full(root, destination);
-            RefuseManaged(source);
+            // Saved links and file notes can be filed into the vault (the
+            // Apple prepareMove allows .zerus/links and .zerus/files sources).
+            if (!source.StartsWith(Links.SavedLinks.Folder + "/", StringComparison.Ordinal) && !source.StartsWith(".zerus/files/", StringComparison.Ordinal))
+            {
+                RefuseManaged(source);
+            }
             var original = snapshot.Find(note => note.Path == source);
             if ((source == destination && !renaming) || original is null || original.Trashed
                 || destination.StartsWith(".zerus/", StringComparison.Ordinal) || destination.StartsWith(".trash/", StringComparison.Ordinal)
@@ -317,21 +326,27 @@ public static partial class NoteMoves
                     changes.Add(new VaultFileChange(note.Path, note.Content, after));
                 }
             }
-            if (changes.Any(change => change.Path.StartsWith(".zerus/links/", StringComparison.Ordinal)))
-            {
-                throw new NoteOperationException("This change would update a saved link, and Zerus on Windows can’t update the saved-link index yet. " + Elsewhere);
-            }
             if (_relations?.SchemaChange is { } schema)
             {
                 changes.Add(schema);
             }
             changes.AddRange(files);
+            // includingSavedLinkIndex: link writes keep .zerus/links.json in
+            // the same plan (a read dependency when its paths are unchanged).
+            if (Links.SavedLinks.IndexUpdate(root, changes.Select(change => (change.Path, change.Before != change.After, change.After, change.After is null))) is { } index)
+            {
+                changes.Add(new VaultFileChange(Links.SavedLinks.IndexPath, Text(index.Before), Text(index.After)));
+            }
             var all = new List<string>(_relations?.Summaries ?? []);
             if (_rewrites > 0)
             {
                 all.Add($"Update {_rewrites} note and attachment destinations. Labels, captions and attachment files are preserved.");
             }
             all.AddRange(summaries);
+            if (source.StartsWith(Links.SavedLinks.Folder + "/", StringComparison.Ordinal))
+            {
+                all.Add("Keep this link in Saved links and update its shared index as it is filed into the vault.");
+            }
             return new MovePlan(source, destination, changes, all);
         }
 

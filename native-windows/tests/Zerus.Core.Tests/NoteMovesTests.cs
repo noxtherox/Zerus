@@ -457,12 +457,16 @@ public sealed class NoteMovesTests : IDisposable
     }
 
     [Fact]
-    public void ManagedTrashedAndSavedLinkNotesAreRefused()
+    public void TrashedNotesAndSavedLinkRenamesAreRefusedAndLinkEditsKeepTheIndex()
     {
         Write("Work/Note.md", "# Note\n");
         Write(".trash/Old.md", "# Old\n");
         Write(".zerus/links/abc.md", "---\nzerus-id: abc\nzerus-link-id: abc\n---\n# Link\n\n[[Note]]\n");
-        Assert.Contains("saved link", Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", "Archive/Note.md")).Message, StringComparison.Ordinal);
+        // A saved link that links to the moved note is rewritten with .zerus/links.json as a dependency.
+        var plan = Move("Work/Note.md", "Archive/Note.md");
+        Assert.Contains(plan.Changes, change => change.Path == ".zerus/links/abc.md" && change.After!.Contains("[[zerus:", StringComparison.Ordinal));
+        Assert.Contains(plan.Changes, change => change.Path == ".zerus/links.json" && change.Before is null && change.After is null);
+        Assert.Contains("Saved links", Assert.Throws<NoteOperationException>(() => Rename(".zerus/links/abc.md", "New")).Message, StringComparison.Ordinal);
         Assert.Equal("Choose a regular note and another folder.", Assert.Throws<NoteOperationException>(() => Move(".trash/Old.md", "Old.md")).Message);
         Assert.Equal("Restore the note before renaming it.", Assert.Throws<NoteOperationException>(() => Rename(".trash/Old.md", "New")).Message);
         Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", ".zerus/Note.md"));

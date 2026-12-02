@@ -122,8 +122,12 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
   created, paired or re-keyed when a note crosses a relation type folder, and
   `.zerus/tasks.json` `linkedNoteIds` follow a file rename. JSON is written in
   Apple's exact formats (`AppleJson.cs`).
+- A saved link or file note can be moved (filed) out of `.zerus/links` or
+  `.zerus/files`; every plan that writes a saved link carries
+  `.zerus/links.json` like the Apple `includingSavedLinkIndex`. Renaming a
+  saved link stays refused.
 - Moves and renames are **refused** (with a message pointing to the Mac or
-  iPhone app) for saved links, for link Markdown whose parsing could differ
+  iPhone app) for link Markdown whose parsing could differ
   from swift-markdown (`MoveMarkdown.cs` reimplements the CommonMark rules
   without a parser), and for JSON shapes whose Apple serialization cannot be
   reproduced exactly (empty collections, fractional numbers, uncertain key
@@ -145,9 +149,31 @@ The app should call `FolderOperations.Recover` when a vault opens.
 
 Not yet: folder operations in the app,
 permanent delete (the Apple apps also clean history and attachments),
-duplicate, and undo for these operations. Moves skip the Apple apps' history,
-journal and saved-link index. The Apple apps' `.zerus/` journals and bulk-history records
+duplicate, and undo for these operations. Moves skip the Apple apps' history
+and move journal. The Apple apps' `.zerus/` journals and bulk-history records
 are not written.
+
+**Saved links, Files hub and external notes (core only, not yet in the app):**
+`Zerus.Core/Links` ports `NativeSavedLinks`, `NativeFileHubs`/`NativeFileMappings`
+and `NativeExternalNotes`/`NativeExternalTransfer`/`NativeExternalMoveJournal`:
+
+- `SavedLinks`: `Create` (deduplicated by the Mac's browser address identity,
+  `WebAddress`, a WHATWG URL subset that refuses IDNA/IPv6 hosts), `UpdateAddress`
+  (moves the managed `<url>` card; `WithUrl`/`WithoutUrl`), `Trash`/`Restore`,
+  all keeping `.zerus/links.json` in the same transaction. The card is found
+  by reading CommonMark block structure; ambiguous Markdown is refused.
+- `Links.Files`: `FileHub` (`zerus-file-*` keys), `FileHubs.Prepare`/`Apply`
+  (copy into `.zerus/attachments/<uuid>/`, keep original, original + backup,
+  replace, detach), `FileLocations` (`.zerus/file-locations.json`, foreign
+  fields kept) and `FileMappings`, this device's located files and location
+  folders under `%LOCALAPPDATA%ZerusWinUIFiles<vault hash>mappings.json`
+  (plain paths; Apple bookmarks are not readable here).
+- `Links.External`: `ExternalNotes` (device list `files.json`, recovery drafts,
+  project folders; saves compare exact bytes), `ExternalTransfer` (copy/move into
+  a vault with `assets/` rebasing) and `ExternalMoveStore` (pending moves that
+  can be resumed or finished without touching a recreated original).
+  File identity (`fileResourceIdentifier`) has no Windows equivalent here, so
+  a file replaced with identical bytes is treated as unchanged.
 
 ## Editor
 
