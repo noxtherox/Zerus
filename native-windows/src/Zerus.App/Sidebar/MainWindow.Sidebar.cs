@@ -320,7 +320,7 @@ public sealed partial class MainWindow
         if (!App.Automation || Environment.GetEnvironmentVariable("ZERUS_TEST_SIDEBAR") is not { Length: > 0 } request) return;
         var colon = request.IndexOf(':', StringComparison.Ordinal);
         var (action, folder) = colon < 0 ? (request, string.Empty) : (request[..colon], request[(colon + 1)..]);
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
         {
             var ordering = CurrentOrdering();
             switch (action)
