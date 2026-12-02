@@ -9,7 +9,7 @@ namespace Zerus.App.Collections;
 
 /// <summary>
 /// Collection controls shared by the note list header and the collection
-/// views: the layout menu (<c>MacViewModeMenu</c>, folders only), the
+/// views: the layout menu (<c>MacViewModeMenu</c>), the
 /// Sort &amp; filter button with its active-filter count, and the saved views
 /// menu (<c>MacSavedViewsMenu</c>, folders only).
 /// </summary>
@@ -34,10 +34,8 @@ internal sealed partial class CollectionToolbar : StackPanel
     public void Rebuild()
     {
         Children.Clear();
-        if (_controller.IsFolder)
-        {
-            Children.Add(ModeButton());
-        }
+        // Every note collection has layouts; smart ones keep theirs on this PC.
+        Children.Add(ModeButton());
         Children.Add(FilterButton());
         if (_controller.IsFolder)
         {

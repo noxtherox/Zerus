@@ -18,6 +18,7 @@ internal sealed partial class VaultWatcher : IDisposable
     private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherQueueTimer _debounce;
     private readonly DispatcherQueueTimer _poll;
+    private readonly DispatcherQueueTimer _views;
 
     public VaultWatcher(string root, DispatcherQueue dispatcher)
     {
@@ -26,6 +27,10 @@ internal sealed partial class VaultWatcher : IDisposable
         _debounce.Interval = Debounce;
         _debounce.IsRepeating = false;
         _debounce.Tick += (_, _) => Changed?.Invoke(this, EventArgs.Empty);
+        _views = dispatcher.CreateTimer();
+        _views.Interval = Debounce;
+        _views.IsRepeating = false;
+        _views.Tick += (_, _) => ViewsChanged?.Invoke(this, EventArgs.Empty);
         _poll = dispatcher.CreateTimer();
         _poll.Interval = Poll;
         _poll.IsRepeating = true;
@@ -58,6 +63,10 @@ internal sealed partial class VaultWatcher : IDisposable
     /// <summary>Raised on the UI thread, at most every 500 ms while events arrive.</summary>
     public event EventHandler? Changed;
 
+    /// <summary>Raised on the UI thread when the shared collection views
+    /// (<c>.zerus/views.json</c>, <c>saved-views.json</c>) changed on disk.</summary>
+    public event EventHandler? ViewsChanged;
+
     /// <summary>Requests a check soon, e.g. when the window is activated.</summary>
     public void Signal() => _dispatcher.TryEnqueue(() =>
     {
@@ -69,6 +78,15 @@ internal sealed partial class VaultWatcher : IDisposable
     {
         // App metadata and our own atomic-write temporaries are not notes.
         var name = e.Name ?? string.Empty;
+        if (IsSharedView(name) || (e is RenamedEventArgs renamed && IsSharedView(renamed.OldName ?? string.Empty)))
+        {
+            _dispatcher.TryEnqueue(() =>
+            {
+                _views.Stop();
+                _views.Start();
+            });
+            return;
+        }
         if (name.StartsWith(".zerus", StringComparison.OrdinalIgnoreCase)
             || Path.GetFileName(name).StartsWith(".zerus-write-", StringComparison.Ordinal))
         {
@@ -77,8 +95,12 @@ internal sealed partial class VaultWatcher : IDisposable
         Signal();
     }
 
+    private static bool IsSharedView(string name) =>
+        name.Replace('/', '\\').ToLowerInvariant() is ".zerus\\views.json" or ".zerus\\saved-views.json";
+
     public void Dispose()
     {
+        _views.Stop();
         _debounce.Stop();
         _poll.Stop();
         _watcher?.Dispose();

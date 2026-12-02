@@ -11,4 +11,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Zerus.Core.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- PDF text for Search Everything (MacFileSearchIndex uses PDFKit).
+         Managed, Apache-2.0; checked under Native AOT without IL warnings. -->
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+  </ItemGroup>
 </Project>

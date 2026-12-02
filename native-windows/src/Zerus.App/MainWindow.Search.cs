@@ -81,6 +81,7 @@ public sealed partial class MainWindow
             FillSearchTaskFilters();
         }
         _buildingSearchFilters = false;
+        EnsureSearchRefresh();
         SearchOverlay.Visibility = Visibility.Visible;
         if (!App.Automation)
         {

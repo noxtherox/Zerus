@@ -67,7 +67,13 @@ public sealed partial class NoteEditor : UserControl
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        root.Children.Add(_toolbar);
+        var bar = new Grid();
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.Children.Add(_toolbar);
+        Grid.SetColumn(_accessory, 1);
+        bar.Children.Add(_accessory);
+        root.Children.Add(bar);
         Grid.SetRow(_scroller, 1);
         root.Children.Add(_scroller);
         Content = root;
@@ -96,6 +102,7 @@ public sealed partial class NoteEditor : UserControl
         if (session is not null)
         {
             Sync();
+            RunTestHooks();
         }
         _scroller.ChangeView(null, 0, null, disableAnimation: true);
     }

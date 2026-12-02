@@ -17,6 +17,9 @@ public sealed partial class MainWindow
         _watcher?.Dispose();
         _watcher = new VaultWatcher(library.Root, DispatcherQueue);
         _watcher.Changed += async (_, _) => await ReconcileAsync();
+        // The poll (and other changes) also re-check views, for drives that drop events.
+        _watcher.Changed += (_, _) => SharedViewsChanged();
+        _watcher.ViewsChanged += (_, _) => SharedViewsChanged();
     }
 
     private async Task ReconcileAsync()

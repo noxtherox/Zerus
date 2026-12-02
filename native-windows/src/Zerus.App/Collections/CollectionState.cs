@@ -12,7 +12,10 @@ namespace Zerus.App.Collections;
 /// shared through <c>.zerus/views.json</c> and named views through
 /// <c>.zerus/saved-views.json</c>; smart collections (All notes, Pinned,
 /// Archive, Trash) and the folder filter, which the shared format has no
-/// field for, are kept on this device (<see cref="CollectionPrefs"/>).
+/// field for, are kept on this device (<see cref="CollectionPrefs"/>), like
+/// the Mac's per-collection navigation state, smart-collection layouts
+/// included. <see cref="ReloadShared"/> adopts a views.json changed on disk
+/// (<c>adoptSharedView</c>).
 /// </summary>
 internal sealed class CollectionController(string root)
 {
@@ -37,6 +40,11 @@ internal sealed class CollectionController(string root)
     /// <summary>The filters can't be stored yet (an unfinished property filter).</summary>
     public bool Draft { get; private set; }
 
+    /// <summary>The views.json bytes last read or written here, so a change
+    /// on disk is told apart from this window's own writes.</summary>
+    private byte[]? _shared;
+    private string _savedViewNames = string.Empty;
+
     /// <summary>Raised after filters, mode or layout change.</summary>
     public event EventHandler? Changed;
 
@@ -56,11 +64,19 @@ internal sealed class CollectionController(string root)
         Layout = new CollectionLayout();
         SavedViews = [];
         Filters = local?.Filters(Preferred) ?? new CollectionFilters(Preferred);
+        _shared = null;
+        _savedViewNames = string.Empty;
+        if (Folder is null && local?.View is { } view)
+        {
+            Mode = view.ViewMode;
+            Layout = view.Layout();
+        }
         if (Folder is { } owner)
         {
             try
             {
                 var shared = CollectionViews.Load(Root);
+                _shared = shared.Bytes;
                 if (shared.Filters(owner, Preferred) is { } filters)
                 {
                     filters.Folders = Filters.Folders;
@@ -87,6 +103,7 @@ internal sealed class CollectionController(string root)
         try
         {
             SavedViews = Core.Collections.SavedViews.Load(Root).Entries(owner);
+            _savedViewNames = string.Join("\n", SavedViews.Select(view => view.Name));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
         {
@@ -100,11 +117,13 @@ internal sealed class CollectionController(string root)
     public void SetFilters(CollectionFilters next)
     {
         Filters = next;
-        CollectionPrefs.Set(Root, Key, StoredFilters.From(next, Preferred));
+        var stored = StoredFilters.From(next, Preferred);
+        stored.View = CollectionPrefs.Get(Root, Key)?.View;
+        CollectionPrefs.Set(Root, Key, stored);
         Draft = IsFolder && !SharedFilters.CanPersist(next);
         if (Folder is { } owner && !Draft)
         {
-            Store(() => CollectionViews.SaveFilters(Root, owner, next), "Couldn't save the filters");
+            Store(() => Shared(CollectionViews.SaveFilters(Root, owner, next)), "Couldn't save the filters");
         }
         Changed?.Invoke(this, EventArgs.Empty);
     }
@@ -117,10 +136,17 @@ internal sealed class CollectionController(string root)
         var (previousLayout, previousMode) = (Layout, Mode);
         Layout = layout;
         Mode = mode ?? Mode;
-        if (Folder is { } owner && !Store(() => CollectionViews.SaveView(Root, owner, Mode, layout), "Couldn't save this view"))
+        if (Folder is { } owner && !Store(() => Shared(CollectionViews.SaveView(Root, owner, Mode, layout)), "Couldn't save this view"))
         {
             Layout = previousLayout;
             Mode = previousMode;
+        }
+        else if (Folder is null)
+        {
+            // Smart collections keep their layout on this device.
+            var stored = CollectionPrefs.Get(Root, Key) ?? StoredFilters.From(Filters, Preferred);
+            stored.View = StoredView.From(Mode, layout);
+            CollectionPrefs.Set(Root, Key, stored);
         }
         Changed?.Invoke(this, EventArgs.Empty);
     }
@@ -148,6 +174,7 @@ internal sealed class CollectionController(string root)
         ViewsSnapshot? result = null;
         if (Store(() => result = Core.Collections.SavedViews.Apply(Root, owner, entry), "Couldn't apply this view") && result is not null)
         {
+            _shared = result.Bytes;
             var folders = Filters.Folders;
             Filters = result.Filters(owner, Preferred) ?? Filters;
             Filters.Folders = folders;
@@ -170,6 +197,56 @@ internal sealed class CollectionController(string root)
         var done = Folder is { } owner && Store(() => Core.Collections.SavedViews.Delete(Root, owner, entry), "Couldn't delete this view");
         ReloadSavedViews();
         return done;
+    }
+
+    private ViewsSnapshot Shared(ViewsSnapshot written)
+    {
+        _shared = written.Bytes;
+        return written;
+    }
+
+    /// <summary>
+    /// <c>adoptSharedView</c>: when <c>.zerus/views.json</c> changed on disk
+    /// (another device, app or window), takes this folder's mode, layout
+    /// and, unless a filter is being edited, filters from it; saved views are
+    /// re-read too. True (and <see cref="Changed"/> raised) when anything
+    /// shown changed.
+    /// </summary>
+    public bool ReloadShared()
+    {
+        if (Folder is not { } owner)
+        {
+            return false;
+        }
+        var names = _savedViewNames;
+        ReloadSavedViews();
+        var changed = names != _savedViewNames;
+        try
+        {
+            var shared = CollectionViews.Load(Root);
+            if (!(shared.Bytes ?? []).AsSpan().SequenceEqual(_shared ?? []))
+            {
+                _shared = shared.Bytes;
+                changed = true;
+                if (shared.Layout(owner) is { } layout) Layout = layout;
+                if (shared.Mode(owner) is { } mode) Mode = mode;
+                if (!Draft && shared.Filters(owner, Preferred) is { } filters)
+                {
+                    filters.Folders = Filters.Folders;
+                    Filters = filters;
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
+        {
+            // A half-synced file is read again on the next change.
+            App.Log(error);
+        }
+        if (changed)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+        return changed;
     }
 
     private bool Store(Func<object> write, string title)
@@ -224,9 +301,43 @@ internal sealed class StoredProperty
     public int RelativeDate { get; set; }
 }
 
+/// <summary>A smart collection's layout kept on this device (the Mac keeps
+/// it in its per-collection navigation state).</summary>
+internal sealed class StoredView
+{
+    public string Mode { get; set; } = "List";
+    public string? GroupBy { get; set; }
+    public string? DateProperty { get; set; }
+    public List<string> VisibleProperties { get; set; } = [];
+    public Dictionary<string, List<string>> BoardColumnOrder { get; set; } = [];
+
+    [JsonIgnore]
+    public ViewMode ViewMode => CollectionController.Modes.FirstOrDefault(mode => CollectionController.ModeLabel(mode) == Mode);
+
+    public static StoredView From(ViewMode mode, CollectionLayout layout) => new()
+    {
+        Mode = CollectionController.ModeLabel(mode),
+        GroupBy = layout.GroupBy,
+        DateProperty = layout.DateProperty,
+        VisibleProperties = [.. layout.VisibleProperties],
+        BoardColumnOrder = layout.BoardColumnOrder.ToDictionary(pair => pair.Key, pair => pair.Value.ToList(), StringComparer.Ordinal),
+    };
+
+    public CollectionLayout Layout() => new()
+    {
+        GroupBy = GroupBy,
+        DateProperty = DateProperty,
+        VisibleProperties = [.. VisibleProperties],
+        BoardColumnOrder = BoardColumnOrder.ToDictionary(pair => pair.Key, pair => pair.Value.ToList(), StringComparer.Ordinal),
+    };
+}
+
 /// <summary>Filters kept on this device. A null sort follows the default-sort setting.</summary>
 internal sealed class StoredFilters
 {
+    /// <summary>A smart collection's layout (folders use views.json).</summary>
+    public StoredView? View { get; set; }
+
     public int? Sort { get; set; }
     public int Date { get; set; }
     public bool IncludeArchived { get; set; }

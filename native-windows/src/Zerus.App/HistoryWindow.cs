@@ -59,6 +59,11 @@ internal sealed partial class HistoryWindow : Window
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(_restore);
         actions.Children.Add(_keep);
+        var revisionActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var button in RevisionButtons()) revisionActions.Children.Add(button);
+        var footer = new StackPanel { Spacing = 8 };
+        footer.Children.Add(actions);
+        footer.Children.Add(revisionActions);
         var right = new Grid { Padding = new Thickness(16, 12, 16, 12), RowSpacing = 8 };
         foreach (var height in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
         {
@@ -72,8 +77,8 @@ internal sealed partial class HistoryWindow : Window
         var scroller = new ScrollViewer { Content = _preview, Padding = new Thickness(12), CornerRadius = new CornerRadius(6), Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"] };
         Grid.SetRow(scroller, 3);
         right.Children.Add(scroller);
-        Grid.SetRow(actions, 4);
-        right.Children.Add(actions);
+        Grid.SetRow(footer, 4);
+        right.Children.Add(footer);
 
         var layout = new Grid();
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
@@ -114,6 +119,7 @@ internal sealed partial class HistoryWindow : Window
             _detail.Text = problems.Count > 0 ? string.Join("\n", problems)
                 : _listing.Settings.Enabled ? "Versions are recorded as you edit, on this PC and your other devices." : "Version history is turned off for this vault.";
             _restore.IsEnabled = _keep.IsEnabled = false;
+            UpdateRevisionButtons();
             return;
         }
         if (problems.Count > 0) _detail.Text = string.Join("\n", problems);
@@ -134,6 +140,7 @@ internal sealed partial class HistoryWindow : Window
         _detail.Text = entry.Detail + (entry.Label is { Length: > 0 } label ? $" · “{label}”" : string.Empty);
         _restore.IsEnabled = !entry.Incomplete && !entry.Current;
         _keep.IsEnabled = entry.Kind != HistoryEntryKind.Revision && !entry.Incomplete;
+        UpdateRevisionButtons();
         _preview.Blocks.Clear();
         var paragraph = new Paragraph();
         try

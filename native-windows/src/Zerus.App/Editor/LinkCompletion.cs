@@ -21,6 +21,9 @@ internal sealed class LinkCompletion
     private int _index;
     private TextBox? _box;
     private int _start;
+    // Manual picker (toolbar › Note Link Suggestions): the selection it replaces.
+    private int? _end;
+    private string? _baseline;
 
     public LinkCompletion()
     {
@@ -60,13 +63,36 @@ internal sealed class LinkCompletion
         }
         _box = box;
         _start = trigger.Start;
-        var notes = Notes();
+        _end = null;
+        _baseline = null;
+        Show(box, trigger.Query, caret);
+    }
+
+    /// <summary>
+    /// The link picker (MacMarkdown showNoteLinks(automatic: false)): suggestions
+    /// for the selected text, shown whether or not the "@"/"[[" shortcuts are on;
+    /// choosing replaces the selection with the note link.
+    /// </summary>
+    public void ShowManual(TextBox box)
+    {
+        if (Notes is null) return;
+        _box = box;
+        _start = box.SelectionStart;
+        _end = box.SelectionStart + box.SelectionLength;
+        _baseline = box.Text;
+        var query = box.SelectionLength > 0 ? box.SelectedText.Replace('\r', ' ') : string.Empty;
+        Show(box, query, _end.Value);
+    }
+
+    private void Show(TextBox box, string rawQuery, int caret)
+    {
+        var notes = Notes!();
         _choices.Clear();
-        foreach (var note in NoteOperations.LinkCandidates(notes, trigger.Query))
+        foreach (var note in NoteOperations.LinkCandidates(notes, rawQuery))
         {
-            _choices.Add((note, trigger.Query));
+            _choices.Add((note, rawQuery));
         }
-        var query = trigger.Query.Trim();
+        var query = rawQuery.Trim();
         var compare = System.Globalization.CultureInfo.CurrentCulture.CompareInfo;
         if (query.Length > 0 && Create is not null && !_choices.Any(choice => compare.Compare(NoteOperations.AppleTitle(choice.Note!.Path, choice.Note.Content), query, System.Globalization.CompareOptions.IgnoreCase) == 0))
         {
@@ -91,6 +117,8 @@ internal sealed class LinkCompletion
     {
         _popup.IsOpen = false;
         _box = null;
+        _end = null;
+        _baseline = null;
     }
 
     /// <summary>Handles a key while open; returns true when consumed.</summary>
@@ -160,6 +188,8 @@ internal sealed class LinkCompletion
     {
         if (_box is not { } box || index < 0 || index >= _choices.Count) return;
         var start = _start;
+        var end = _end;
+        var baseline = _baseline;
         var (note, query) = _choices[index];
         Close();
         if (note is null && Create is not null)
@@ -167,6 +197,15 @@ internal sealed class LinkCompletion
             note = await Create(query);
         }
         if (note is null) return;
+        if (end is { } manualEnd)
+        {
+            // The picker replaces the selection it was opened on, unless the text changed.
+            if (!string.Equals(box.Text, baseline, StringComparison.Ordinal) || manualEnd > box.Text.Length) return;
+            var inserted = NoteOperations.LinkMarkdown(note);
+            box.Text = box.Text.Remove(start, manualEnd - start).Insert(start, inserted);
+            box.Select(start + inserted.Length, 0);
+            return;
+        }
         var caret = box.SelectionStart;
         if (start > box.Text.Length || caret < start) return;
         var link = NoteOperations.LinkMarkdown(note);

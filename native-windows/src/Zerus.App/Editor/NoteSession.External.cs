@@ -20,6 +20,28 @@ public sealed partial class NoteSession
     internal static NoteSession ForExternal(string folder, string name, string content, Func<string, Task> write, DispatcherQueue dispatcher) =>
         new(folder, name, Path.Combine(folder, name), content, dispatcher) { _externalWrite = write };
 
+    /// <summary>Whether this session edits an external file.</summary>
+    internal bool IsExternal => _externalWrite is not null;
+
+    /// <summary>The external file's project folder (MacExternalImages): local
+    /// images preview only through it, confined to its root.</summary>
+    internal Zerus.Core.Links.External.ExternalProject? Project { get; set; }
+
+    /// <summary>The file a local image reference of an external note names,
+    /// or null without a project folder or outside it.</summary>
+    internal string? ExternalImagePath(string reference)
+    {
+        if (Project is not { } project) return null;
+        try
+        {
+            return project.Location(reference);
+        }
+        catch (Exception error) when (error is NoteOperationException or ArgumentException or IOException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Raised on the UI thread after the external writer succeeded.</summary>
     internal event EventHandler? ExternalSaved;
 

@@ -37,6 +37,8 @@ internal static class FileLocationsDialog
             await Reload();
         }
 
+        var drive = Models.GoogleDrive.Roots();
+
         async Task Reload()
         {
             list.Children.Clear();
@@ -81,7 +83,8 @@ internal static class FileLocationsDialog
                 title.Children.Add(rename);
                 card.Children.Add(title);
                 var folder = mappings.LocationFolder(location.Id);
-                card.Children.Add(LinkUi.Caption("On this PC: " + (folder ?? "Not mapped")));
+                var driveLabel = folder is null ? null : Models.GoogleDrive.Label(folder, drive);
+                card.Children.Add(LinkUi.Caption("On this PC: " + (folder is null ? "Not mapped" : driveLabel is null ? folder : $"{driveLabel} ({folder})")));
                 var count = usages.GetValueOrDefault(location.Id);
                 card.Children.Add(LinkUi.Caption($"{count} connected {(count == 1 ? "note" : "notes")}, including Trash."));
                 if (folder is not null && !Directory.Exists(folder)) card.Children.Add(LinkUi.Caption("The mapped folder is unavailable. Choose it again.", 1));
@@ -90,6 +93,19 @@ internal static class FileLocationsDialog
                 {
                     if (await LinkUi.PickFolderAsync(window) is { } chosen) await Task.Run(() => mappings.MapLocation(location.Id, chosen));
                 }), "Choose folder for " + location.Name));
+                if (drive.Count > 0)
+                {
+                    // Google Drive for desktop folders, mapped like any other folder on this PC.
+                    var driveMenu = new MenuFlyout();
+                    foreach (var (label, path) in Models.GoogleDrive.Folders(drive))
+                    {
+                        var target = path;
+                        driveMenu.Items.Add(LinkUi.MenuItem(label, string.Empty, () => _ = Perform(() => Task.Run(() => mappings.MapLocation(location.Id, target)))));
+                    }
+                    var driveButton = new DropDownButton { Content = "Choose in Google Drive", Flyout = driveMenu };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(driveButton, "Choose in Google Drive for " + location.Name);
+                    actions.Children.Add(driveButton);
+                }
                 if (folder is not null)
                 {
                     actions.Children.Add(LinkUi.Button("Disconnect on this PC…", () => _ = Secondary(async () =>

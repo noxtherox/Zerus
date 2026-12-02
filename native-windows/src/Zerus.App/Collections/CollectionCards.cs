@@ -35,7 +35,55 @@ internal sealed class CollectionData
     /// <summary>Shows a message above the view, with an optional Undo.</summary>
     public required Action<InfoBarSeverity, string, Func<Task>?> Report { get; init; }
 
+    /// <summary>The notes chosen for bulk actions (the window's selection),
+    /// read live.</summary>
+    public Func<IReadOnlySet<string>> Selected { get; init; } = () => new HashSet<string>();
+
+    /// <summary>Selection mode is on: clicking a note toggles it.</summary>
+    public Func<bool> Selecting { get; init; } = () => false;
+
+    /// <summary>Adds a note to the selection or removes it (entering selection mode).</summary>
+    public Action<string> Toggle { get; init; } = _ => { };
+
+    /// <summary>Edits one property of a note (<c>editCell</c>): the property
+    /// sheet, or the relation picker for relations.</summary>
+    public Func<string, PropertyDefinition, Task> EditCell { get; init; } = (_, _) => Task.CompletedTask;
+
+    /// <summary>Moves Kanban cards (<c>prepareBoardDrop</c>/<c>moveBoardCard</c>):
+    /// paths, the Group by property and the target column (null: No value).</summary>
+    public Func<List<string>, PropertyDefinition, string?, Task> MoveCards { get; init; } = (_, _, _) => Task.CompletedTask;
+
+    /// <summary>Records a control that shows a note's selected state, so a
+    /// selection change restyles it without rebuilding the view.</summary>
+    public Action<string, FrameworkElement> Mark { get; init; } = (_, _) => { };
+
+    /// <summary>Runs an update whenever the selection changes (for check
+    /// glyphs and counts that aren't plain tints).</summary>
+    public Action<Action<IReadOnlySet<string>>> Watch { get; init; } = _ => { };
+
+    /// <summary>Selects every note of the view (true) or clears the selection.</summary>
+    public Action<bool> SelectAll { get; init; } = _ => { };
+
     public string Root => Controller.Root;
+
+    /// <summary><c>activateCollectionNote</c>: in selection mode, or with
+    /// Ctrl held, a click toggles the note; otherwise it opens.</summary>
+    public void Activate(string path)
+    {
+        var control = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (Selecting() || control) Toggle(path);
+        else Open(path);
+    }
+
+    /// <summary><c>boardSelection</c>: the selected notes of
+    /// <paramref name="scope"/> when <paramref name="path"/> is one of
+    /// them, else just that note.</summary>
+    public List<string> Selection(string path, IReadOnlyList<ScannedNote> scope)
+    {
+        var selected = Selected();
+        return selected.Contains(path) ? scope.Where(note => selected.Contains(note.Path)).Select(note => note.Path).ToList() : [path];
+    }
 }
 
 /// <summary>Cards, property summaries and value labels shared by the views
@@ -149,7 +197,36 @@ internal static class CollectionCards
         return frame;
     }
 
-    /// <summary>A clickable card that opens its note.</summary>
+    /// <summary>Selected notes get the accent tint (<c>MacCollectionBody.card</c>).</summary>
+    public static void Restyle(FrameworkElement element, bool selected)
+    {
+        var row = element.Tag is "row";
+        Brush background = selected ? Tint(0.14) : row ? new SolidColorBrush(Microsoft.UI.Colors.Transparent) : Brush("CardBackgroundFillColorDefaultBrush");
+        var border = selected ? Brush("AccentFillColorDefaultBrush") : Brush("CardStrokeColorDefaultBrush");
+        switch (element)
+        {
+            case Control control:
+                control.Background = background;
+                if (!row) control.BorderBrush = border;
+                break;
+            case Border frame:
+                frame.Background = background;
+                if (!row) frame.BorderBrush = border;
+                break;
+            case Panel panel:
+                panel.Background = background;
+                break;
+        }
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(element, selected ? "Selected" : string.Empty);
+    }
+
+    /// <summary>The accent colour at <paramref name="opacity"/>.</summary>
+    public static SolidColorBrush Tint(double opacity) =>
+        Brush("AccentFillColorDefaultBrush") is SolidColorBrush solid
+            ? new SolidColorBrush(solid.Color) { Opacity = opacity }
+            : new SolidColorBrush(Microsoft.UI.Colors.Gray) { Opacity = opacity };
+
+    /// <summary>A clickable card that opens its note (or toggles it in selection mode).</summary>
     public static Button Card(ScannedNote note, CollectionData data, double width = 240)
     {
         var button = new Button
@@ -166,7 +243,9 @@ internal static class CollectionCards
             Tag = note.Path,
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, note.Title);
-        button.Click += (_, _) => data.Open(note.Path);
+        button.Click += (_, _) => data.Activate(note.Path);
+        Restyle(button, data.Selected().Contains(note.Path));
+        data.Mark(note.Path, button);
         return button;
     }
 

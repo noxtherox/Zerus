@@ -11,13 +11,18 @@ public sealed partial class NoteItem(ScannedNote note) : System.ComponentModel.I
 
     public ScannedNote Note { get; private set; } = note;
     public string Title => Note.Title;
-    public string Excerpt { get; private set; } = BuildExcerpt(note);
+    private string? _excerpt;
+
+    /// <summary>Built when its row is first shown: the list virtualizes rows,
+    /// so a refresh costs no more than the rows on screen (the Mac's
+    /// progressive note list pages 40 rows for the same reason).</summary>
+    public string Excerpt => _excerpt ??= BuildExcerpt(Note);
 
     /// <summary>Shows a saved revision of the same note without rebuilding the list.</summary>
     public void Update(ScannedNote note)
     {
         Note = note;
-        Excerpt = BuildExcerpt(note);
+        _excerpt = null;
         foreach (var name in new[] { nameof(Title), nameof(Excerpt), nameof(ExcerptVisibility), nameof(Meta) })
         {
             PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));

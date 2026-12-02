@@ -216,7 +216,7 @@ internal sealed partial class FilesView : UserControl
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(new FontIcon { Glyph = Glyph(hub.Name), FontSize = 28, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Top });
+        header.Children.Add(HeaderIcon(_resolved, hub.Name));
         var info = new StackPanel { Spacing = 2 };
         var folder = Path.GetDirectoryName(note.Path)?.Replace('\\', '/') ?? string.Empty;
         info.Children.Add(LinkUi.Caption(note.Unfiled ? "Files" : note.Trashed ? "Trash" : folder.Replace("/", " › ", StringComparison.Ordinal)));
@@ -288,6 +288,16 @@ internal sealed partial class FilesView : UserControl
                 body = split;
             }
         }
+        else if (_resolved is { } other && !DocumentPreview.CanPreview(other) && !DocumentPreview.CanPreview(hub.Name))
+        {
+            var stacked = new Grid();
+            stacked.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            stacked.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            stacked.Children.Add(ThumbnailCard(other));
+            Grid.SetRow(_pane, 1);
+            LinkUi.AddTo(stacked, _pane);
+            body = stacked;
+        }
         Grid.SetRow(body, 2);
         LinkUi.AddTo(_detail, body);
     }
@@ -301,10 +311,11 @@ internal sealed partial class FilesView : UserControl
         Grid.SetColumn(panel, 2);
         panel.Children.Add(resolved is null
             ? LinkUi.Button("Locate File…", () => _ = LocateAsync(note), accent: true)
-            : LinkUi.Button("Open", () => LinkUi.Fire(OpenAsync(resolved)), "Open the document in its default app", accent: true));
+            : LinkUi.Button(OpenLabel(resolved), () => LinkUi.Fire(OpenAsync(resolved)), "Open the document in its default app", accent: true));
         var more = LinkUi.IconButton("", "Document actions", () => { });
         var menu = new MenuFlyout();
         menu.Items.Add(LinkUi.MenuItem("Show in File Explorer", "", () => { if (resolved is not null) LinkUi.ShowInExplorer(resolved); }, resolved is not null));
+        if (resolved is not null) AddOpenWith(menu, resolved);
         if (resolved is not null && (Path.GetExtension(resolved).Equals(".pdf", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(resolved).ToLowerInvariant() is ".html" or ".htm"))
         {
             menu.Items.Add(LinkUi.MenuItem("Open in Preview Window", "", () => PreviewWindow.Show(resolved, hub.Id)));

@@ -73,7 +73,24 @@ internal static class FileAssociation
             using var list = Registry.CurrentUser.CreateSubKey($@"{root}\{extension}\OpenWithProgids");
             list.SetValue(ProgId, Array.Empty<byte>(), RegistryValueKind.None);
         }
+        RegisterApplication(root, executable);
         Notify();
+    }
+
+    /// <summary><c>Applications\&lt;exe&gt;</c>: lists Zerus under "Open with ›
+    /// Choose another app" for any document, which opens it in the Files hub.
+    /// An entry that another program (or another copy) owns is left alone.</summary>
+    private static void RegisterApplication(string root, string executable)
+    {
+        var key = $@"{root}\Applications\{Path.GetFileName(executable)}";
+        using (var existing = Registry.CurrentUser.OpenSubKey(key + @"\shell\open\command"))
+        {
+            if (existing?.GetValue(null) is string value && !string.Equals(value, Command(executable), StringComparison.OrdinalIgnoreCase)) return;
+        }
+        using var application = Registry.CurrentUser.CreateSubKey(key);
+        application.SetValue("FriendlyAppName", "Zerus");
+        using var command = application.CreateSubKey(@"shell\open\command");
+        command.SetValue(null, Command(executable));
     }
 
     /// <summary>Removes only what <see cref="Register"/> added.</summary>
@@ -86,6 +103,13 @@ internal static class FileAssociation
             using var list = Registry.CurrentUser.OpenSubKey($@"{root}\{extension}\OpenWithProgids", writable: true);
             list?.DeleteValue(ProgId, throwOnMissingValue: false);
         }
+        var application = $@"{root}\Applications\{Path.GetFileName(Executable)}";
+        bool ours;
+        using (var command = Registry.CurrentUser.OpenSubKey(application + @"\shell\open\command"))
+        {
+            ours = command?.GetValue(null) is string value && string.Equals(value, Command(Executable), StringComparison.OrdinalIgnoreCase);
+        }
+        if (ours) Registry.CurrentUser.DeleteSubKeyTree(application, throwOnMissingSubKey: false);
         Notify();
     }
 

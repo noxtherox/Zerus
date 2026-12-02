@@ -27,11 +27,27 @@ internal static class NoteImages
     /// decodable, or outside the vault.</summary>
     public static async Task<NoteImage?> LoadAsync(string reference, string notePath, string root)
     {
-        var path = VaultFiles.ResourceCandidates(reference, notePath, root).FirstOrDefault(File.Exists);
-        if (path is null)
+        if (RemoteImages.IsRemote(reference))
         {
-            return null;
+            return await RemoteImages.LoadAsync(reference);
         }
+        var path = VaultFiles.ResourceCandidates(reference, notePath, root).FirstOrDefault(File.Exists);
+        return path is null ? null : await LoadFileAsync(path);
+    }
+
+    /// <summary>The preview for a session: an external note's local images
+    /// resolve only through its project folder (MacExternalImages).</summary>
+    public static async Task<NoteImage?> LoadAsync(string reference, NoteSession session)
+    {
+        if (!session.IsExternal || RemoteImages.IsRemote(reference))
+        {
+            return await LoadAsync(reference, session.RelativePath, session.Root);
+        }
+        return session.ExternalImagePath(reference) is { } path && File.Exists(path) ? await LoadFileAsync(path) : null;
+    }
+
+    private static async Task<NoteImage?> LoadFileAsync(string path)
+    {
         try
         {
             var modified = File.GetLastWriteTimeUtc(path);

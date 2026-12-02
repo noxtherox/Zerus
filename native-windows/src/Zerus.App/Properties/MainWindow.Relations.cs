@@ -67,12 +67,12 @@ public sealed partial class MainWindow
 
     /// <summary>The relation picker (MacRelationEditor): find notes in the
     /// relation's target folder, choose them, review the notes both sides
-    /// change, then save them together.</summary>
-    private async Task EditRelationAsync(string name)
+    /// change, then save them together. Edits the open note, or the note at
+    /// <paramref name="notePath"/> (a collection cell).</summary>
+    private async Task EditRelationAsync(string name, string? notePath = null)
     {
-        if (_library is not { } library || _session is not { } session) return;
+        if (_library is not { } library || (notePath ?? _session?.RelativePath) is not { } path) return;
         if (!await SaveBeforeRelationChangeAsync(library)) return;
-        var path = session.RelativePath;
         RelationSession relation;
         try
         {

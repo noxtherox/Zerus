@@ -35,7 +35,7 @@ public sealed partial class NoteEditor
     public bool ShowToolbar
     {
         get => _toolbar.Visibility == Visibility.Visible;
-        set => _toolbar.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        set => _toolbar.Visibility = _accessory.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public bool FocusMode => _focusMode;
@@ -314,6 +314,19 @@ public sealed partial class NoteEditor
                 catch (HtmlClipboardException error)
                 {
                     // Fall back to the plain text, and say why the formatting was dropped.
+                    ReportProblem(error.Message);
+                }
+            }
+            // RTF without HTML (WordPad, some mail apps): converted like the Mac's attributed-string paste.
+            if (markdown is null && !matchStyle && content.Contains(StandardDataFormats.Rtf))
+            {
+                try
+                {
+                    var rtf = await content.GetRtfAsync();
+                    markdown = await Task.Run(() => RtfClipboard.Convert(rtf));
+                }
+                catch (HtmlClipboardException error)
+                {
                     ReportProblem(error.Message);
                 }
             }

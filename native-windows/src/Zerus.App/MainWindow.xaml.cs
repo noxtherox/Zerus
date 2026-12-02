@@ -499,13 +499,25 @@ public sealed partial class MainWindow : Window
 
     private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (_session is not { HasUnsavedChanges: true } || _closingAfterSave)
+        if (_closingAfterSave)
+        {
+            return;
+        }
+        // Closing the last main window quits Zerus (macOS applicationShouldTerminate):
+        // active HTML downloads ask first, as do downloads this window's previews started.
+        var quitting = App.OpenWindows.OfType<MainWindow>().All(window => ReferenceEquals(window, this));
+        var downloads = Links.HtmlDownloads.Blocks(AppWindow.Id, quitting);
+        if (_session is not { HasUnsavedChanges: true } && !downloads)
         {
             return;
         }
         args.Cancel = true;
+        if (downloads && !await Links.HtmlDownloads.ConfirmCloseAsync(Content.XamlRoot, AppWindow.Id, quitting))
+        {
+            return;
+        }
         _closingAfterSave = true;
-        await CloseSessionAsync();
+        if (_session is { HasUnsavedChanges: true }) await CloseSessionAsync();
         Close();
     }
 

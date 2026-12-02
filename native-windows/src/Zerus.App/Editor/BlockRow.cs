@@ -291,13 +291,13 @@ internal sealed partial class BlockRow : Grid
             menu.Items.Add(edit);
             host.ContextFlyout = menu;
         }
-        _ = LoadImageAsync(host, run.Target!, caption, session, markup);
+        _ = LoadImageAsync(host, run.Target!, caption, session, markup, start);
         return host;
     }
 
-    private static async Task LoadImageAsync(Border host, string reference, string caption, NoteSession session, ImageMarkup? markup)
+    private async Task LoadImageAsync(Border host, string reference, string caption, NoteSession session, ImageMarkup? markup, int start)
     {
-        var image = await NoteImages.LoadAsync(reference, session.RelativePath, session.Root);
+        var image = await NoteImages.LoadAsync(reference, session);
         if (image is null)
         {
             host.Child = new Border
@@ -313,6 +313,7 @@ internal sealed partial class BlockRow : Grid
                     Foreground = Brush("TextFillColorTertiaryBrush"),
                 },
             };
+            AddRemoteRetry(host, reference, caption, session, markup, start);
             return;
         }
         var scale = host.XamlRoot?.RasterizationScale ?? 1;
@@ -334,6 +335,7 @@ internal sealed partial class BlockRow : Grid
             picture.Width = width * EditorStyle.Scale;
         }
         host.Child = picture;
+        AttachResize(host, picture, image, markup, start);
         if (!string.IsNullOrWhiteSpace(caption) && caption != "image")
         {
             ToolTipService.SetToolTip(host, caption);
@@ -537,8 +539,8 @@ internal sealed partial class BlockRow : Grid
             case "code": Wrap("`"); break;
             case "link": InsertLink(); break;
             case "noteLink":
-                // Typing "[[" opens the note link suggestions.
-                InsertText("[[");
+                // The link picker: suggestions for the selection (MacMarkdown showNoteLinks).
+                if (_textBox is not null) _editor.Completion.ShowManual(_textBox);
                 break;
         }
     }

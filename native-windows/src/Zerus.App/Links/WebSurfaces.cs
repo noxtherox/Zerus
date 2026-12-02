@@ -248,6 +248,10 @@ internal sealed partial class HtmlPreview : UserControl
         var reload = LinkUi.Button("Reload", () => LinkUi.Fire(PrepareAsync()));
         Grid.SetColumn(reload, 2);
         bar.Children.Add(reload);
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var downloads = LinkUi.Button("Downloads", HtmlDownloads.Show, "HTML downloads");
+        Grid.SetColumn(downloads, 3);
+        bar.Children.Add(downloads);
         var layout = new Grid();
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -262,11 +266,16 @@ internal sealed partial class HtmlPreview : UserControl
         Loaded += async (_, _) => await PrepareAsync();
         Unloaded += (_, _) =>
         {
-            _view.Close();
-            if (_folder is not null)
+            var folder = _folder;
+            // Accepted downloads keep their web view alive until they finish (MacHTMLDownloads).
+            HtmlDownloads.CloseWhenIdle(_core, () =>
             {
-                try { Directory.Delete(_folder, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            }
+                _view.Close();
+                if (folder is not null)
+                {
+                    try { Directory.Delete(folder, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            });
         };
     }
 
@@ -340,6 +349,8 @@ internal sealed partial class HtmlPreview : UserControl
         }
     }
 
+    private static string Quoted(string value) => "'" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "\\'", StringComparison.Ordinal) + "'";
+
     private async Task ShowAsync(HtmlPreviewDocument document, HtmlPreviewMode mode)
     {
         try
@@ -372,7 +383,20 @@ internal sealed partial class HtmlPreview : UserControl
                     args.Handled = true;
                     if (args.IsUserInitiated) LinkUi.Launch(args.Uri);
                 };
-                _core.DownloadStarting += (_, args) => args.Cancel = _mode != HtmlPreviewMode.Full;
+                HtmlDownloads.Attach(_core,
+                    uri => _mode == HtmlPreviewMode.Full && _document is { } current && current.Allows(uri, HtmlPreviewMode.Full, _page),
+                    () => XamlRoot?.ContentIslandEnvironment?.AppWindowId,
+                    message => _issue.Text = message);
+                // UI tests: ZERUS_TEST_HTML_DOWNLOAD="<data: URL>|<name>" starts that download from the
+                // loaded Full preview (the preview's own web content isn't reachable through UIA).
+                if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_HTML_DOWNLOAD") is { Length: > 0 } test && test.Split('|') is [var url, var file])
+                {
+                    _core.NavigationCompleted += async (_, args) =>
+                    {
+                        if (!args.IsSuccess || _mode != HtmlPreviewMode.Full || _core is null) return;
+                        await _core.ExecuteScriptAsync("(() => { const a = document.createElement('a'); a.href = " + Quoted(url) + "; a.download = " + Quoted(file) + "; document.body.appendChild(a); a.click(); })()");
+                    };
+                }
             }
             _core.Settings.IsScriptEnabled = mode == HtmlPreviewMode.Full;
             var name = Guid.NewGuid().ToString("N") + ".html";

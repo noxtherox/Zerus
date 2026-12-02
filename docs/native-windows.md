@@ -73,8 +73,16 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
   `AppInstance` redirection (works unpackaged) and exits. Settings › General
   › "Open .md files with Zerus" adds the `Zerus.WinUI.Markdown` ProgID and
   `OpenWithProgids` entries for `.md`/`.markdown` under
-  `HKCU\Software\Classes` (removable there too); Windows only lets the user
-  choose the default app, so it then opens Default apps.
+  `HKCU\Software\Classes` (removable there too), plus
+  `Applications\Zerus.exe` so "Open with › Choose another app" can open any
+  document with Zerus (an entry another program owns is left alone); Windows
+  only lets the user choose the default app, so it then opens Default apps.
+  Any other document opens in the Files hub as a file note that keeps its
+  original connection (an existing note for the same file opens instead).
+- **Search file contents**: plain-text formats and PDF text (PdfPig, a
+  managed Apache-2.0 library that compiles under Native AOT without IL
+  warnings; the Mac uses PDFKit). Search Everything's Refresh button re-reads
+  the vault and file contents.
 - **Interface zoom and text size** (Settings › Appearance, MacInterfaceZoom /
   MacInterfaceText, `InterfaceScale.cs`): zoom lays the window content out at
   the unscaled size and draws it with a render transform; the main window's
@@ -353,7 +361,11 @@ app is multi-instance unless `ZERUS_SINGLE_INSTANCE_KEY` names a test-only
 instance key, and the file association writes only below
 `HKCU\<ZERUS_TEST_REGISTRY_ROOT>`, which must start with
 `Software\ZerusTest\` (never `Software\Classes`; otherwise nothing is
-written).
+written). `ZERUS_TEST_IMPORT_FILE` replaces the picker for Import Desktop
+Settings, `ZERUS_TEST_GOOGLE_DRIVE` stands in for Google Drive for
+desktop's folder, and `ZERUS_TEST_HTML_DOWNLOAD="<data: URL>|<name>"`
+starts that download from a loaded Full HTML preview (its web content is
+not reachable through UIA).
 
 ## Roadmap
 

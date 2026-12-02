@@ -7,8 +7,7 @@ namespace Zerus.Core.History;
 /// <c>.zerus/revisions/notes/&lt;id&gt;/index.json</c> (<c>NativeRevisionIndex</c>
 /// and <c>NativeRevisionSnapshot.content(for:)</c> in
 /// native-ios/Sources/NativeRevisions.swift). Creating, promoting and
-/// trashing revisions freezes linked files and needs the Apple write-ahead
-/// journal, so those actions are left to the Mac and iPhone apps.
+/// trashing revisions is <see cref="RevisionEditing"/>.
 /// </summary>
 internal static partial class HistoryRevisions
 {

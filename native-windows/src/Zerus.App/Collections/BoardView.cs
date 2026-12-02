@@ -10,10 +10,11 @@ namespace Zerus.App.Collections;
 /// <summary>
 /// The Kanban layout (<c>MacCollectionBody.board</c>, <c>MacBoardInteraction</c>):
 /// a column per value of the Group by property, "No value" first. Dragging
-/// a card to another column (or "Move to" in its menu) rewrites that
-/// property through <see cref="CollectionBoard.PrepareMove"/>, saved with
-/// history; Undo restores the previous value. The arrows in a column header
-/// reorder the columns, stored in the folder's view.
+/// a card to another column (or "Move to column" in its menu) sets that
+/// property through the bulk planner (<see cref="CollectionData.MoveCards"/>):
+/// a selected card carries every selected card of the board, and several
+/// cards (or a move with skipped notes) are reviewed first. The arrows in a
+/// column header reorder the columns, stored in the view.
 /// </summary>
 internal sealed partial class CollectionBoardView : UserControl
 {
@@ -21,7 +22,7 @@ internal sealed partial class CollectionBoardView : UserControl
     private readonly CollectionData _data;
     private readonly PropertyDefinition? _field;
     private readonly List<CollectionGroup> _columns = [];
-    private string? _dragging;
+    private List<string>? _dragging;
     private bool _moving;
 
     public CollectionBoardView(CollectionData data)
@@ -95,7 +96,7 @@ internal sealed partial class CollectionBoardView : UserControl
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(frame, $"{title} column, {column.Notes.Count} notes");
         frame.DragOver += (_, args) =>
         {
-            if (_dragging is { } path && !_moving && CollectionBoard.Accepts(_data.Notes, _columns, _field!, path, column.Value))
+            if (_dragging is { } paths && !_moving && Accepts(paths, column.Value))
             {
                 args.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move;
                 args.DragUIOverride.Caption = "Move to " + title;
@@ -110,17 +111,23 @@ internal sealed partial class CollectionBoardView : UserControl
         frame.Drop += async (_, _) =>
         {
             frame.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            if (_dragging is { } path)
+            if (_dragging is { } paths)
             {
                 _dragging = null;
-                await MoveAsync(path, column.Value);
+                await MoveAsync(paths, column.Value);
             }
         };
         return frame;
     }
 
-    /// <summary>A draggable card. Clicking opens the note; the ⋯ menu opens it
-    /// or moves it to another column without dragging.</summary>
+    /// <summary><c>acceptsBoardDrop</c>: another column, and at least one
+    /// of the notes isn't in it already.</summary>
+    private bool Accepts(List<string> paths, string? target) =>
+        paths.Any(path => CollectionBoard.Accepts(_data.Notes, _columns, _field!, path, target));
+
+    /// <summary>A draggable card. Clicking opens the note (or toggles it while
+    /// selecting, or with Ctrl); the ⋯ menu opens it or moves it — with the
+    /// other selected cards — to another column without dragging.</summary>
     private Grid Card(ScannedNote note)
     {
         var content = CollectionCards.CardContent(note, _data);
@@ -137,36 +144,58 @@ internal sealed partial class CollectionBoardView : UserControl
         };
         card.DragStarting += (_, args) =>
         {
-            _dragging = note.Path;
-            args.Data.SetText(DragPrefix + note.Path);
+            _dragging = _data.Selection(note.Path, _data.Notes);
+            args.Data.SetText(DragPrefix + string.Join("\n", _dragging));
             args.Data.RequestedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move;
         };
         card.DropCompleted += (_, _) => _dragging = null;
-        card.Tapped += (_, _) => _data.Open(note.Path);
-        var menu = new MenuFlyout();
-        var open = new MenuFlyoutItem { Text = "Open note" };
-        open.Click += (_, _) => _data.Open(note.Path);
-        menu.Items.Add(open);
-        var move = new MenuFlyoutSubItem { Text = "Move to column" };
-        foreach (var column in _columns)
-        {
-            var target = column.Value;
-            var item = new MenuFlyoutItem { Text = Title(target), IsEnabled = CollectionBoard.Accepts(_data.Notes, _columns, _field!, note.Path, target) };
-            item.Click += async (_, _) => await MoveAsync(note.Path, target);
-            move.Items.Add(item);
-        }
-        menu.Items.Add(move);
+        card.Tapped += (_, _) => _data.Activate(note.Path);
+        CollectionCards.Restyle(card, _data.Selected().Contains(note.Path));
+        _data.Mark(note.Path, card);
         var more = CollectionCards.IconButton("", "Actions for " + note.Title, () => { });
-        more.Flyout = menu;
+        more.Flyout = Menu(note);
         more.HorizontalAlignment = HorizontalAlignment.Right;
         more.VerticalAlignment = VerticalAlignment.Top;
         more.Margin = new Thickness(0, 6, 6, 0);
-        card.ContextFlyout = menu;
+        // A flyout belongs to one target: the right-click menu gets its own.
+        card.ContextFlyout = Menu(note);
         var grid = new Grid();
         grid.Children.Add(card);
         grid.Children.Add(more);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, note.Title);
         return grid;
+    }
+
+    /// <summary>The card menu: Open note, Select/Deselect, and Move to
+    /// column (built on opening: the selection decides which cards move).</summary>
+    private MenuFlyout Menu(ScannedNote note)
+    {
+        var menu = new MenuFlyout();
+        var open = new MenuFlyoutItem { Text = "Open note" };
+        open.Click += (_, _) => _data.Open(note.Path);
+        menu.Items.Add(open);
+        // Keyboard and screen-reader users can't Ctrl-click a card.
+        var select = new MenuFlyoutItem();
+        select.Click += (_, _) => _data.Toggle(note.Path);
+        menu.Items.Add(select);
+        var move = new MenuFlyoutSubItem { Text = "Move to column" };
+        menu.Items.Add(move);
+        // Built when opened: the selection decides which cards move.
+        menu.Opening += (_, _) =>
+        {
+            select.Text = _data.Selected().Contains(note.Path) ? "Deselect" : "Select";
+            move.Items.Clear();
+            var paths = _data.Selection(note.Path, _data.Notes);
+            move.Text = paths.Count > 1 ? string.Create(System.Globalization.CultureInfo.CurrentCulture, $"Move {paths.Count} notes to column") : "Move to column";
+            foreach (var column in _columns)
+            {
+                var target = column.Value;
+                var item = new MenuFlyoutItem { Text = Title(target), IsEnabled = Accepts(paths, target) };
+                item.Click += async (_, _) => await MoveAsync(paths, target);
+                move.Items.Add(item);
+            }
+        };
+        return menu;
     }
 
     private void Reorder(int index, int offset)
@@ -183,27 +212,16 @@ internal sealed partial class CollectionBoardView : UserControl
         }
     }
 
-    /// <summary><c>moveBoardCard</c>: plans the property change, writes it at
-    /// the note's read revision, and offers Undo.</summary>
-    private async Task MoveAsync(string path, string? target)
+    /// <summary><c>receive</c>: hands the cards and target column to the
+    /// window, which plans the change with the bulk planner, reviews several
+    /// cards (or skipped ones) and records Organization history.</summary>
+    private async Task MoveAsync(List<string> paths, string? target)
     {
-        if (_moving || _field is not { } field) return;
+        if (_moving || _field is not { } field || !Accepts(paths, target)) return;
         _moving = true;
         try
         {
-            var move = CollectionBoard.PrepareMove(_data.Notes, _data.Vault, _data.Schema, field, _columns, path, target);
-            var title = _data.Notes.FirstOrDefault(note => note.Path == path)?.Title ?? path;
-            var data = _data;
-            await data.Write(move.Path, move.Revision, move.After);
-            data.Report(InfoBarSeverity.Success, $"Moved “{title}” to {Title(target)}.", async () =>
-            {
-                var current = Vault.ReadNote(data.Root, move.Path);
-                await data.Write(move.Path, current.Revision, move.Undo(current.Content));
-            });
-        }
-        catch (Exception error) when (error is NoteOperationException or EditException or IOException or UnauthorizedAccessException)
-        {
-            _data.Report(InfoBarSeverity.Error, error is EditException ? "The note changed on disk. Drag it again." : error.Message, null);
+            await _data.MoveCards(paths, field, target);
         }
         finally
         {

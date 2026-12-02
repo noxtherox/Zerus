@@ -448,6 +448,19 @@ public sealed partial class MainWindow
     /// Organization history; =recovery opens Note recovery drafts;
     /// =folder:&lt;path&gt; opens the folder rename review; =newnote the New
     /// note sheet; =revisions Deleted Revisions; =settings:&lt;page&gt; a settings page.</summary>
+    private async Task PasteForTestAsync()
+    {
+        for (var wait = 0; wait < 50 && _session is null; wait++) await Task.Delay(200);
+        await Editor.PasteAtEndForTestAsync();
+    }
+
+    private async Task ImagesForTestAsync()
+    {
+        for (var wait = 0; wait < 50 && _session is null; wait++) await Task.Delay(200);
+        if (_library is not { } library || _session is not { } session) return;
+        new ImagesWindow(library.Root, session.RelativePath, () => Task.CompletedTask).AppWindow.Show(activateWindow: false);
+    }
+
     private void RunBulkTestHook()
     {
         switch (App.Automation ? Environment.GetEnvironmentVariable("ZERUS_TEST_BULK") : null)
@@ -460,6 +473,12 @@ public sealed partial class MainWindow
                 break;
             case "recovery":
                 ShowNoteRecovery();
+                break;
+            case "paste":
+                _ = PasteForTestAsync();
+                break;
+            case "images":
+                _ = ImagesForTestAsync();
                 break;
             case "newnote":
                 _ = NewNoteSheetAsync();

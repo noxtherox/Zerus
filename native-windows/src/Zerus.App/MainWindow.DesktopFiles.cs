@@ -86,7 +86,8 @@ public sealed partial class MainWindow
         }
         if (!IsMarkdown(file))
         {
-            throw new NoteOperationException("Zerus opens Markdown files (.md, .markdown) from File Explorer.");
+            await OpenInFilesHubAsync(library, file);
+            return;
         }
         // Anywhere else: an external note, edited where it is.
         if ((FolderList.ItemsSource as BindableItems)?.OfType<FolderItem>().FirstOrDefault(item => item.Kind == CollectionKind.External) is { } row)
@@ -100,6 +101,41 @@ public sealed partial class MainWindow
         if (SpecialHost.Content is ExternalNotesView external)
         {
             await external.ConnectPathAsync(file);
+        }
+    }
+
+    /// <summary>Any other document (MacDesktopFileOpen): a file note that
+    /// keeps a connection to the original (nothing is copied), titled by the
+    /// file name, in the default note folder, then shown in Files. A note
+    /// that already links the same physical file opens instead.</summary>
+    private async Task OpenInFilesHubAsync(VaultLibrary library, string file)
+    {
+        var root = library.Root;
+        var mappings = new Zerus.Core.Links.Files.FileMappings(LinkUi.DeviceDirectory, root);
+        var path = await Task.Run(() =>
+        {
+            Zerus.Core.Links.Files.FileLocations? locations = null;
+            string? locationIssue = null;
+            try
+            {
+                locations = Zerus.Core.Links.Files.FileLocations.Read(root);
+            }
+            catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+            {
+                locationIssue = error.Message;
+            }
+            return FileHubDialog.Save(root, mappings, null, null, null, file, Zerus.Core.Links.Files.FileStorage.External,
+                Path.GetFileNameWithoutExtension(file), NoteOperations.DefaultNoteFolder(root), locations, locationIssue);
+        });
+        LinkVaultChanged();
+        if (FolderList.ItemsSource is BindableItems folders && folders.OfType<FolderItem>().Any(item => item.Kind == CollectionKind.Files))
+        {
+            await ShowInLinkViewAsync(CollectionKind.Files, path);
+        }
+        else
+        {
+            ShowSpecialView(CollectionKind.Files);
+            if (SpecialHost.Content is FilesView files) await files.ShowAsync(path);
         }
     }
 }

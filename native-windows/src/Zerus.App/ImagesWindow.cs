@@ -82,6 +82,8 @@ internal sealed partial class ImagesWindow : Window
             actions.Children.Add(purge);
             Row(entry.Name, $"{entry.OriginalPath} · deleted {entry.DeletedAt}", actions);
         }
+
+        await AddVaultImagesAsync(snapshot);
     }
 
     /// <summary>Shows the plan's review, then applies it.</summary>
@@ -103,7 +105,7 @@ internal sealed partial class ImagesWindow : Window
             XamlRoot = root.XamlRoot,
             Title = plan.Title,
             Content = new TextBlock { Text = plan.Explanation + (plan.Files.Count > 0 ? "\n\n" + string.Join("\n", plan.Files) : string.Empty), TextWrapping = TextWrapping.Wrap },
-            PrimaryButtonText = plan.Kind switch { ImageChangeKind.Purge => "Delete permanently", ImageChangeKind.Restore => "Restore", ImageChangeKind.Undo => "Undo", _ => "Remove" },
+            PrimaryButtonText = plan.Kind switch { ImageChangeKind.Purge => "Delete permanently", ImageChangeKind.Restore => "Restore", ImageChangeKind.Undo => "Undo", _ when plan.NotesChanged.Count == 0 => "Move to Recently deleted", _ => "Remove" },
             CloseButtonText = "Cancel",
             DefaultButton = plan.Kind == ImageChangeKind.Purge ? ContentDialogButton.Close : ContentDialogButton.Primary,
             RequestedTheme = root.ActualTheme,

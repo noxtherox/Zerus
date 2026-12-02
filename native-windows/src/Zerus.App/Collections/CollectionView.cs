@@ -11,7 +11,9 @@ namespace Zerus.App.Collections;
 /// A folder's Table, Gallery, Kanban or Calendar layout, shown instead of
 /// the note list and editor (<c>MacCollectionViews</c>). The header holds
 /// the layout, Group by / Date property and Properties controls
-/// (<c>MacCollectionBody.controls</c>), filters and saved views.
+/// (<c>MacCollectionBody.controls</c>), Select, filters and saved views; the
+/// window's bulk bar floats over the layout while notes are selected
+/// (<c>floatingBulkBar</c>).
 /// </summary>
 internal sealed partial class CollectionView : UserControl
 {
@@ -26,6 +28,8 @@ internal sealed partial class CollectionView : UserControl
         IsTabStop = false,
     };
     private readonly HashSet<string> _collapsedGroups = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<FrameworkElement>> _marks = new(StringComparer.Ordinal);
+    private readonly List<Action<IReadOnlySet<string>>> _watchers = [];
     private DateOnly _month = CollectionCalendarView.First(DateOnly.FromDateTime(DateTime.Today));
     private string? _scopeKey;
     private CollectionData? _data;
@@ -66,11 +70,53 @@ internal sealed partial class CollectionView : UserControl
         layout.Children.Add(_message);
         Grid.SetRow(_body, 2);
         layout.Children.Add(_body);
+        Grid.SetRow(BarHost, 2);
+        layout.Children.Add(BarHost);
         Content = layout;
     }
 
     /// <summary>The layout menu chose a mode (handled by the window).</summary>
     public event EventHandler<ViewMode>? ModeChosen;
+
+    /// <summary>Select / Done was clicked (handled by the window).</summary>
+    public event EventHandler? SelectClicked;
+
+    /// <summary>Holds the window's bulk bar over the bottom of the layout.</summary>
+    public Grid BarHost { get; } = new()
+    {
+        VerticalAlignment = VerticalAlignment.Bottom,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        MinWidth = 360,
+        MaxWidth = 560,
+        Margin = new Thickness(0, 0, 0, 6),
+    };
+
+    /// <summary>Restyles the rendered notes after the selection changed.</summary>
+    public void MarkSelection(IReadOnlySet<string> selected, bool selecting)
+    {
+        foreach (var (path, controls) in _marks)
+        {
+            foreach (var control in controls) CollectionCards.Restyle(control, selected.Contains(path));
+        }
+        foreach (var watcher in _watchers) watcher(selected);
+        if (_selectButton is not null)
+        {
+            _selectButton.Content = selecting ? "Done" : "Select";
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_selectButton, selecting ? "Done selecting" : "Select notes");
+        }
+    }
+
+    private Button? _selectButton;
+
+    /// <summary>Registers an update to run when the selection changes.</summary>
+    public void Watch(Action<IReadOnlySet<string>> update) => _watchers.Add(update);
+
+    /// <summary>Registers a control showing a note's selected state (<see cref="CollectionData.Mark"/>).</summary>
+    public void Mark(string path, FrameworkElement control)
+    {
+        if (!_marks.TryGetValue(path, out var controls)) _marks[path] = controls = [];
+        controls.Add(control);
+    }
 
     /// <summary>Shows the collection's current layout.</summary>
     public void Render(CollectionData data, string title, Func<IReadOnlyList<ScannedNote>> scope)
@@ -86,6 +132,8 @@ internal sealed partial class CollectionView : UserControl
         _title.Text = title;
         _count.Text = data.Notes.Count == 1 ? "1 note" : string.Create(CultureInfo.CurrentCulture, $"{data.Notes.Count} notes");
         BuildControls(data, scope);
+        _marks.Clear();
+        _watchers.Clear();
         _body.Content = data.Controller.Mode switch
         {
             ViewMode.Table => new CollectionTableView(data),
@@ -182,6 +230,12 @@ internal sealed partial class CollectionView : UserControl
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(propertiesButton, "Visible properties");
         _controls.Children.Add(propertiesButton);
         _controls.Children.Add(toolbar);
+        // Select (MacWorkspaceView selectButton): clicks then toggle notes for bulk actions.
+        _selectButton = new Button { Content = data.Selecting() ? "Done" : "Select" };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_selectButton, data.Selecting() ? "Done selecting" : "Select notes");
+        ToolTipService.SetToolTip(_selectButton, "Select notes for bulk actions (or Ctrl-click them)");
+        _selectButton.Click += (_, _) => SelectClicked?.Invoke(this, EventArgs.Empty);
+        _controls.Children.Add(_selectButton);
     }
 
     private static ComboBox Picker(string header, string none, List<PropertyDefinition> fields, PropertyDefinition? current, Action<string?> changed)

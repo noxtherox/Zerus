@@ -190,6 +190,7 @@ internal sealed partial class LinksView : UserControl
         var menu = new MenuFlyout();
         menu.Items.Add(LinkUi.MenuItem("Copy URL", "", () => LinkUi.CopyText(link.Link.Address)));
         menu.Items.Add(LinkUi.MenuItem("Open in browser", "", () => LinkUi.Fire(LinkUi.OpenInBrowserAsync(link.Link.Address))));
+        if (!link.Trashed) menu.Items.Add(FolderMenu(link));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(link.Trashed
             ? LinkUi.MenuItem("Restore", "", () => LinkUi.Fire(TrashAsync(link)))

@@ -166,6 +166,7 @@ internal sealed partial class ExternalNotesView : UserControl
         if (_session is not { } session) return null;
         _session = null;
         _editor.Load(null);
+        _editor.ToolbarAccessory = null;
         await session.SaveAsync();
         var failure = session.State is SaveState.Conflict or SaveState.Failed ? $"Changes to {session.RelativePath} were not saved; a recovery draft is kept on this PC. {session.LastError}" : null;
         session.Dispose();
@@ -286,7 +287,9 @@ internal sealed partial class ExternalNotesView : UserControl
         var session = NoteSession.ForExternal(folder, Path.GetFileName(snapshot.Path), snapshot.Content, WriteAsync, DispatcherQueue);
         _session = session;
         session.StateChanged += (_, _) => UpdateStatus();
+        session.Project = await LoadProjectAsync(snapshot);
         _editor.Load(session);
+        RenderProjectAccessory();
         RenderDetail(snapshot.Entry);
         UpdateStatus();
     }
@@ -543,6 +546,7 @@ internal sealed partial class ExternalNotesView : UserControl
             }
             _session = null;
             _editor.Load(null);
+            _editor.ToolbarAccessory = null;
             session.Dispose();
         }
         try
@@ -557,6 +561,41 @@ internal sealed partial class ExternalNotesView : UserControl
         }
     }
 
+    private async Task<ExternalProject?> LoadProjectAsync(ExternalSnapshot snapshot)
+    {
+        try
+        {
+            return await Task.Run(() => _store.Project(snapshot));
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The editor toolbar's external-file actions (MacExternalNotesView):
+    /// the project folder that local images resolve through.</summary>
+    private void RenderProjectAccessory()
+    {
+        if (_session is not { } session)
+        {
+            _editor.ToolbarAccessory = null;
+            return;
+        }
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        if (session.Project is { } project)
+        {
+            var name = new TextBlock { Text = Path.GetFileName(project.Root), Style = LinkUi.Style("CaptionTextBlockStyle"), Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 200, TextTrimming = TextTrimming.CharacterEllipsis };
+            ToolTipService.SetToolTip(name, project.Root);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(name, "Project folder " + project.Root);
+            row.Children.Add(name);
+        }
+        var choose = LinkUi.Button(session.Project is null ? "Choose project folder…" : "Change project folder…", () => LinkUi.Fire(ChooseProjectAsync()));
+        ToolTipService.SetToolTip(choose, "Local images and attachments resolve inside the project folder.");
+        row.Children.Add(choose);
+        _editor.ToolbarAccessory = row;
+    }
+
     private async Task ChooseProjectAsync()
     {
         if (_snapshot is not { } snapshot) return;
@@ -564,8 +603,14 @@ internal sealed partial class ExternalNotesView : UserControl
         if (folder is null) return;
         try
         {
-            await Task.Run(() => _store.MapProject(snapshot, folder));
+            var project = await Task.Run(() => _store.MapProject(snapshot, folder));
             _status.Text = "Project folder: " + folder;
+            if (_session is { } session && _snapshot?.Entry.Id == snapshot.Entry.Id)
+            {
+                session.Project = project;
+                _editor.Reload();
+                RenderProjectAccessory();
+            }
         }
         catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
         {
@@ -652,6 +697,7 @@ internal sealed partial class ExternalNotesView : UserControl
             {
                 _session = null;
                 _editor.Load(null);
+                _editor.ToolbarAccessory = null;
                 session.Dispose();
             }
             _snapshot = null;

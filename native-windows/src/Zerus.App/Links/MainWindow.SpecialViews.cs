@@ -154,12 +154,17 @@ public sealed partial class MainWindow
         _fileIndexing?.Dispose();
         var cancellation = _fileIndexing = new CancellationTokenSource();
         var root = library.Root;
+        ShowSearchIndexStatus("Indexing file contents…", null);
         _ = Task.Run(() => VaultFileSources(root, cancellation.Token), cancellation.Token).ContinueWith(task =>
         {
             if (task.IsCompletedSuccessfully && !cancellation.IsCancellationRequested)
             {
                 _search.ReplaceFiles(task.Result);
-                DispatcherQueue.TryEnqueue(RunSearch);
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    ReportFileIndex(task.Result);
+                    RunSearch();
+                });
             }
         }, TaskScheduler.Default);
     }
@@ -171,7 +176,8 @@ public sealed partial class MainWindow
     };
 
     /// <summary>Non-Markdown vault files (<c>MacFileSearchIndex</c> limits:
-    /// 20 MB per file read, 2 MB of text each, 32 MB in all; hidden folders skipped).</summary>
+    /// 20 MB per file read, 2 MB of text each, 32 MB in all; hidden folders
+    /// skipped). PDFs (by extension or <c>%PDF-</c>) contribute their page text.</summary>
     private static List<SearchFileSource> VaultFileSources(string root, CancellationToken cancellation)
     {
         var files = new List<SearchFileSource>();
@@ -205,7 +211,8 @@ public sealed partial class MainWindow
                 var modified = new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds();
                 string content = string.Empty;
                 string? issue = null;
-                if (!TextFormats.Contains(info.Extension))
+                var pdf = !TextFormats.Contains(info.Extension) && Zerus.Core.Search.PdfText.IsPdf(info.FullName);
+                if (!TextFormats.Contains(info.Extension) && !pdf)
                 {
                     issue = "Filename only: content search is not available for this format.";
                 }
@@ -216,6 +223,27 @@ public sealed partial class MainWindow
                 else if (budget <= 0)
                 {
                     issue = "Filename only: the 32 MB search text budget was reached. Use the file’s own search.";
+                }
+                else if (pdf)
+                {
+                    try
+                    {
+                        var text = Zerus.Core.Search.PdfText.Extract(info.FullName, cancellation);
+                        var after = new FileInfo(info.FullName);
+                        if (!after.Exists || after.Length != info.Length || new DateTimeOffset(after.LastWriteTimeUtc).ToUnixTimeMilliseconds() != modified)
+                        {
+                            issue = "Filename only: the file changed while indexing. Refresh to retry.";
+                        }
+                        else
+                        {
+                            budget -= text.Length;
+                            content = text;
+                        }
+                    }
+                    catch (Exception error) when (error is Zerus.Core.Search.SearchFileException or IOException or UnauthorizedAccessException)
+                    {
+                        issue = "Filename only: " + error.Message;
+                    }
                 }
                 else
                 {

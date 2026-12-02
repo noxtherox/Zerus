@@ -71,9 +71,11 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>A layout replaces the list for folders and smart collections
+    /// (All notes, Pinned, Archive, Trash) alike.</summary>
     private bool CollectionLayoutShown =>
-        _collection is { IsFolder: true, Mode: not ViewMode.List } && _browsingCollection
-        && FolderList.SelectedItem is FolderItem { Kind: CollectionKind.Folder };
+        _collection is { Mode: not ViewMode.List } && _browsingCollection
+        && FolderList.SelectedItem is FolderItem { IsStandalone: false };
 
     /// <summary>Shows the layout instead of the list and editor (like Tasks),
     /// or puts the list and editor back.</summary>
@@ -85,6 +87,8 @@ public sealed partial class MainWindow
             return;
         }
         var show = CollectionLayoutShown;
+        if (show) EnsureCollectionView();
+        PlaceBulkBar(show);
         CollectionHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         ListPane.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
         EditorPane.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
@@ -100,12 +104,7 @@ public sealed partial class MainWindow
         {
             return;
         }
-        if (_collectionView is null)
-        {
-            _collectionView = new CollectionView();
-            _collectionView.ModeChosen += (_, mode) => ChooseCollectionMode(mode);
-            CollectionHost.Content = _collectionView;
-        }
+        var view = EnsureCollectionView();
         var notes = NoteList.ItemsSource is BindableItems items ? items.OfType<NoteItem>().Select(item => item.Note).ToList() : [];
         CollectionSchema schema;
         try
@@ -116,7 +115,6 @@ public sealed partial class MainWindow
         {
             schema = CollectionSchema.FromBytes(null);
         }
-        var view = _collectionView;
         var data = new CollectionData
         {
             Controller = controller,
@@ -127,8 +125,35 @@ public sealed partial class MainWindow
             Open = OpenFromCollection,
             Write = WriteCollectionNoteAsync,
             Report = (severity, message, undo) => view.Report(severity, message, undo),
+            Selected = CollectionSelectedPaths,
+            Selecting = () => _bulkSelecting,
+            Toggle = ToggleCollectionSelection,
+            SelectAll = SelectAllCollection,
+            EditCell = EditCollectionCellAsync,
+            MoveCards = MoveCollectionCardsAsync,
+            Mark = view.Mark,
+            Watch = view.Watch,
         };
         view.Render(data, (FolderList.SelectedItem as FolderItem)?.Label ?? string.Empty, CollectionScope);
+        RunBoardTestHook(data);
+    }
+
+    private CollectionView EnsureCollectionView()
+    {
+        if (_collectionView is null)
+        {
+            _collectionView = new CollectionView();
+            _collectionView.ModeChosen += (_, mode) => ChooseCollectionMode(mode);
+            _collectionView.SelectClicked += (_, _) =>
+            {
+                if (_bulkSelecting) ExitBulkSelection();
+                else EnterBulkSelection(Array.Empty<string>());
+                MarkCollectionSelection();
+            };
+            CollectionHost.Content = _collectionView;
+            NoteList.SelectionChanged += (_, _) => MarkCollectionSelection();
+        }
+        return _collectionView;
     }
 
     /// <summary>Opens a note from a layout in the list and editor.</summary>
@@ -175,15 +200,22 @@ public sealed partial class MainWindow
         RefreshNotes(selectPath: (NoteList.SelectedItem as NoteItem)?.Note.Path);
     }
 
-    /// <summary>UI tests: open a folder collection (ZERUS_TEST_COLLECTION, a
-    /// vault-relative path) before the first layout pass.</summary>
+    /// <summary>UI tests: open a collection (ZERUS_TEST_COLLECTION, a
+    /// vault-relative folder, or "view:All"/"view:Pinned"/…) before the first
+    /// layout pass, optionally switching its layout (ZERUS_TEST_MODE, e.g.
+    /// "Table": menus can't be opened through UI Automation in a background window).</summary>
     private void SelectTestCollection()
     {
         if (!App.Automation || Environment.GetEnvironmentVariable("ZERUS_TEST_COLLECTION") is not { Length: > 0 } folder)
         {
             return;
         }
-        RefreshSidebar("folder:" + folder);
+        RefreshSidebar(folder.StartsWith("view:", StringComparison.Ordinal) ? folder[5..] : "folder:" + folder);
         RefreshNotes();
+        if (Environment.GetEnvironmentVariable("ZERUS_TEST_MODE") is { Length: > 0 } mode
+            && CollectionController.Modes.Where(item => CollectionController.ModeLabel(item) == mode).ToList() is [var chosen])
+        {
+            ChooseCollectionMode(chosen);
+        }
     }
 }

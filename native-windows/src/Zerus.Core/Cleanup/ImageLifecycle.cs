@@ -133,7 +133,7 @@ public sealed class ImagePlan
 /// uncertain (<see cref="InlineImage.Exact"/>) are refused.
 /// </para>
 /// </summary>
-public static class ImageLifecycle
+public static partial class ImageLifecycle
 {
     private const long FileLimit = 50L * 1024 * 1024;
     private const long MarkdownLimit = 10L * 1024 * 1024;

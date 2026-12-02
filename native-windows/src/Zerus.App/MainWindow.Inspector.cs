@@ -536,10 +536,12 @@ public sealed partial class MainWindow
     private (string Name, PropertyInput Input)? _pendingProperty;
 
     /// <summary>The macOS "Edit property" sheet: name (new properties only),
-    /// type for undefined properties, a value control per type, Clear value.</summary>
-    private async Task EditPropertyAsync(PropertyField? field)
+    /// type for undefined properties, a value control per type, Clear value.
+    /// Edits the open note, or <paramref name="note"/> (a collection cell).</summary>
+    private async Task EditPropertyAsync(PropertyField? field, CollectionNote? note = null)
     {
-        if (_session is not { } session || _library is not { } library) return;
+        var session = _session;
+        if ((note is null && session is null) || _library is not { } library) return;
         var definition = field?.Definition;
         var panel = new StackPanel { Spacing = 10, MinWidth = 380 };
         var name = new TextBox { Header = "Name", Text = field?.Name ?? string.Empty, IsEnabled = field is null };
@@ -650,13 +652,18 @@ public sealed partial class MainWindow
         };
         _pendingProperty = null;
         var result = await dialog.ShowAsync();
-        if (result == ContentDialogResult.Secondary && field is not null)
+        if (note is not null)
         {
-            await WritePropertyAsync(session, library, field.Name, null, definition);
+            if (result == ContentDialogResult.Secondary && field is not null) await WriteCollectionPropertyAsync(note, field.Name, null, definition);
+            else if (result == ContentDialogResult.Primary && _pendingProperty is { } chosen) await WriteCollectionPropertyAsync(note, chosen.Name, chosen.Input, definition);
+        }
+        else if (result == ContentDialogResult.Secondary && field is not null)
+        {
+            await WritePropertyAsync(session!, library, field.Name, null, definition);
         }
         else if (result == ContentDialogResult.Primary && _pendingProperty is { } pending)
         {
-            await WritePropertyAsync(session, library, pending.Name, pending.Input, definition);
+            await WritePropertyAsync(session!, library, pending.Name, pending.Input, definition);
         }
     }
 

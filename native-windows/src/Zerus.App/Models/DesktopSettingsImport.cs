@@ -10,12 +10,21 @@ namespace Zerus.App.Models;
 /// </summary>
 internal static class DesktopSettingsImport
 {
-    public sealed record Result(IReadOnlyList<string> Applied, IReadOnlyList<string> Skipped, string? DefaultFolder);
+    public sealed record Result(IReadOnlyList<string> Applied, IReadOnlyList<string> Skipped, string? DefaultFolder, VaultPreferences? Vault = null);
+
+    /// <summary>The export's vault preferences (MacDesktopSettingsSnapshot.vault),
+    /// applied to the vault open in this window, never to a path in the file.</summary>
+    public sealed record VaultPreferences(IReadOnlyList<string> FolderOrder, IReadOnlyList<string> KeptOpenFolders, bool? HideSubtypeNotes);
+
+    private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
 
     public static Result Apply(byte[] bytes, AppSettings settings)
     {
         if (bytes.Length > 256 * 1024) throw new InvalidDataException("Choose a desktop settings export smaller than 256 KB.");
-        using var json = JsonDocument.Parse(bytes);
+        // Exports saved by Windows editors may start with a UTF-8 byte order mark.
+        var content = bytes.AsMemory();
+        if (content.Span.StartsWith(Utf8Bom)) content = content[3..];
+        using var json = JsonDocument.Parse(content);
         var root = json.RootElement;
         if (root.ValueKind != JsonValueKind.Object || String(root, "format") != "zerus-desktop-settings" || Int(root, "version") != 1)
         {
@@ -38,6 +47,7 @@ internal static class DesktopSettingsImport
         var linkShortcuts = s.GetProperty("noteLinkShortcuts").GetBoolean();
         var codeBlocks = s.GetProperty("codeBlocks").GetBoolean();
         string? defaultFolder = null;
+        VaultPreferences? vaultPreferences = null;
         if (root.TryGetProperty("vault", out var vault) && vault.ValueKind == JsonValueKind.Object)
         {
             defaultFolder = String(vault, "defaultNoteFolder");
@@ -45,6 +55,15 @@ internal static class DesktopSettingsImport
             {
                 throw new InvalidDataException("The export contains invalid vault preferences. Nothing was changed.");
             }
+            bool? hideSubtypes = vault.TryGetProperty("hideSubtypeNotes", out var hide)
+                ? hide.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => throw new InvalidDataException("The export contains invalid vault preferences. Nothing was changed."),
+                }
+                : null;
+            vaultPreferences = new VaultPreferences(Folders(vault, "folderOrder"), Folders(vault, "keptOpenFolders"), hideSubtypes);
         }
 
         settings.DateFormat = dateFormat;
@@ -58,10 +77,35 @@ internal static class DesktopSettingsImport
         settings.InterfaceZoom = zoom;
         ThemeLibrary.Merge(saved);
         settings.Apply();
-        var skipped = new List<string>();
-        if (vault.ValueKind == JsonValueKind.Object) skipped.Add("Folder order and kept-open folders");
-        return new Result((string[])["Date format", "Interface zoom", "Writing width and alignment", "Note link shortcuts", "Appearance", "Light and dark palettes", "Saved themes"], skipped, string.IsNullOrEmpty(defaultFolder) ? null : defaultFolder);
+        return new Result((string[])["Date format", "Interface zoom", "Writing width and alignment", "Note link shortcuts", "Appearance", "Light and dark palettes", "Saved themes"], [], string.IsNullOrEmpty(defaultFolder) ? null : defaultFolder, vaultPreferences);
     }
+
+    /// <summary>A folder list: at most 2000 vault-relative folders of at most
+    /// 2048 bytes each (MacDesktopSettingsSnapshot limits); missing means none.</summary>
+    private static List<string> Folders(JsonElement vault, string name)
+    {
+        var result = new List<string>();
+        if (!vault.TryGetProperty(name, out var list) || list.ValueKind == JsonValueKind.Null) return result;
+        if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > 2000) throw new InvalidDataException("The export contains invalid vault preferences. Nothing was changed.");
+        foreach (var item in list.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String
+                || item.GetString() is not { Length: > 0 } folder
+                || System.Text.Encoding.UTF8.GetByteCount(folder) > 2048
+                || !Ordinary(folder))
+            {
+                throw new InvalidDataException("The export contains invalid vault preferences. Nothing was changed.");
+            }
+            if (!result.Contains(folder, StringComparer.Ordinal)) result.Add(folder);
+        }
+        return result;
+    }
+
+    /// <summary>A plain vault-relative folder path: "/"-separated non-empty
+    /// parts, no "." or "..", backslashes, colons or control characters.</summary>
+    private static bool Ordinary(string folder) =>
+        folder.Split('/').All(part => part.Length > 0 && part is not ("." or "..")
+            && !part.Contains('\\', StringComparison.Ordinal) && !part.Contains(':', StringComparison.Ordinal) && !part.Any(char.IsControl));
 
     private static string String(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : throw new InvalidDataException($"The export is missing {name}.");

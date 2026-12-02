@@ -129,6 +129,16 @@ internal sealed partial class PreviewWindow : Window
         layout.RequestedTheme = Models.AppSettings.Current.Appearance switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         Content = layout;
         InterfaceScale.Track(this);
+        // Closing the window ends its HTML preview's downloads: ask first.
+        var confirmed = false;
+        AppWindow.Closing += async (_, args) =>
+        {
+            if (confirmed || !HtmlDownloads.Blocks(AppWindow.Id, quitting: false)) return;
+            args.Cancel = true;
+            if (!await HtmlDownloads.ConfirmCloseAsync(layout.XamlRoot, AppWindow.Id, quitting: false)) return;
+            confirmed = true;
+            Close();
+        };
     }
 
     /// <summary>Opens a preview window (shown without activation under UI automation).</summary>

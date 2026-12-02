@@ -125,18 +125,29 @@ internal sealed partial class SettingsWindow : Window
         import.Click += async (_, _) =>
         {
             if (_open is null) return;
-            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(_open.AppWindow.Id);
-            picker.FileTypeFilter.Add(".json");
-            var file = await picker.PickSingleFileAsync();
-            if (file is null) return;
+            // UI tests name the export instead of using the picker.
+            var path = App.Automation ? Environment.GetEnvironmentVariable("ZERUS_TEST_IMPORT_FILE") : null;
+            if (path is not { Length: > 0 })
+            {
+                var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(_open.AppWindow.Id);
+                picker.FileTypeFilter.Add(".json");
+                path = (await picker.PickSingleFileAsync())?.Path;
+            }
+            if (path is null) return;
             try
             {
-                var result = Models.DesktopSettingsImport.Apply(await File.ReadAllBytesAsync(file.Path), Settings);
+                var result = Models.DesktopSettingsImport.Apply(await File.ReadAllBytesAsync(path), Settings);
                 var text = "Applied: " + string.Join(", ", result.Applied) + "." + (result.Skipped.Count > 0 ? " Not available here yet: " + string.Join(", ", result.Skipped) + "." : string.Empty);
                 if (result.DefaultFolder is { } folder && Vault?.Invoke() is { } vault)
                 {
                     Zerus.Core.NoteOperations.SetDefaultNoteFolder(vault.Root, folder);
                     text += $" New notes now go to {folder}.";
+                }
+                if (result.Vault is { } preferences)
+                {
+                    text += Vault?.Invoke() is { } open
+                        ? " " + Sidebar.SidebarImport.Apply(open.Root, preferences)
+                        : " Open the destination vault before importing vault settings (folder order and kept-open folders were not applied).";
                 }
                 importResult.Text = text;
             }
@@ -145,7 +156,7 @@ internal sealed partial class SettingsWindow : Window
                 importResult.Text = error.Message;
             }
         };
-        Row(panel, "Desktop settings", "Apply an export from the Zerus desktop (Tauri) app: date format, writing width, appearance, colours and the vault's new-note folder.", import);
+        Row(panel, "Desktop settings", "Apply an export from the Zerus desktop (Tauri) app: date format, writing width, appearance, colours, and for the open vault its new-note folder, folder order and kept-open folders.", import);
         panel.Children.Add(importResult);
         Header(panel, "Storage");
         Row(panel, "Notes", null, Caption("Markdown files in your vault"));
