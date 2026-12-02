@@ -227,12 +227,39 @@ build working, both verified by launching the published app:
 Always launch the published build after adding XAML features; Debug builds
 cannot reveal these failures.
 
+## Feature parity with macOS
+
+The macOS app is the reference. Feature-by-feature status lives in
+[`docs/native-windows-parity.md`](native-windows-parity.md); keep it current
+as features land. Highlights so far: tabs and back/forward, Search Everything,
+the inspector (typed properties, outline, backlinks), Tasks, version history
+(shared with Mac and iPhone), folder operations, rename/move with link and
+relation maintenance, settings (appearance, palettes, typography, default
+folder, CLI and agent skills), note link completion, find and replace, code
+highlighting, image paste/attach/zoom, and live updates from sync.
+
+Shared vault data is written byte-for-byte like the Apple apps (JSON through
+`Zerus.Core/AppleJson.cs`, multi-file changes through the Apple-format
+journals in `VaultTransaction.cs`), so either platform can read, continue or
+recover the other's work.
+
+## UI testing
+
+Never send synthetic keyboard or mouse input to test the app: the user may be
+typing. Launch it with `ZERUS_AUTOMATION=1` (window shown without
+activation, no programmatic text focus, settings not saved unless
+`ZERUS_SETTINGS_PATH` points at a scratch file) on a scratch vault, drive it
+with UI Automation patterns (Invoke, Selection, Toggle, Value), and capture
+with `PrintWindow`. Layout of content made visible after startup may not run
+in a window that was never activated; check state through UI Automation and
+the files on disk, or open views at startup for screenshots
+(`ZERUS_TEST_SEARCH=<query>` opens Search Everything).
+
 ## Roadmap
 
-1. **Editor, next steps**: partial-block selections, rich inline editing,
-   table editing.
-2. Note operations, next steps: relation maintenance for moves, folders,
-   permanent delete, properties panel, tabs, quick open.
-3. Settings and themes (Light/Dark/custom palettes), CLI registration review.
-4. Packaging: MSIX with the Store identity in `docs/WINDOWS.md`, signing and
-   updates. Then decide replacement of the Tauri Windows release.
+1. Finish parity items in `docs/native-windows-parity.md` (collection views,
+   export/print, saved links, files hub, external notes, images manager,
+   permanent delete, rich table editing, interface zoom).
+2. Packaging: MSIX with the Store identity in `docs/WINDOWS.md`, signing and
+   updates; bundle the Windows `zerus.exe` CLI. Then decide replacement of the
+   Tauri Windows release (only when the user promotes it).
