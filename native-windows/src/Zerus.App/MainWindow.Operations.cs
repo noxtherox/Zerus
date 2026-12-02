@@ -84,7 +84,10 @@ public sealed partial class MainWindow
             };
             find.Click += (_, _) => OpenFind();
             menu.Items.Insert(0, find);
-            menu.Items.Insert(1, new MenuFlyoutSeparator());
+            var history = new MenuFlyoutItem { Text = "Version History…", Icon = new FontIcon { Glyph = "" } };
+            history.Click += (_, _) => ShowHistory(session);
+            menu.Items.Insert(1, history);
+            menu.Items.Insert(2, new MenuFlyoutSeparator());
             menu.ShowAt((FrameworkElement)sender);
         }
     }
@@ -271,6 +274,26 @@ public sealed partial class MainWindow
             OpenVault_Click(this, new RoutedEventArgs());
             return Task.CompletedTask;
         });
+    }
+
+    /// <summary>Opens Version History for the open note; a restore reloads it.</summary>
+    private void ShowHistory(Editor.NoteSession session)
+    {
+        if (_library is not { } library) return;
+        _ = session.SaveAsync();
+        var window = new HistoryWindow(library.Root, session.RelativePath, NoteOperations.AppleTitle(session.RelativePath, session.Document.Serialize()),
+            () => session.Revision,
+            async () =>
+            {
+                if (!ReferenceEquals(session, _session)) return;
+                await session.ReloadAsync();
+                Editor.Reload();
+                UpdateSaveStatus();
+                NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
+                RefreshInspector();
+            });
+        if (App.Automation) window.AppWindow.Show(activateWindow: false);
+        else window.Activate();
     }
 
     // ---- Rename and move (NoteMoves: links elsewhere are kept working) ----

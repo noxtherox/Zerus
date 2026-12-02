@@ -113,7 +113,23 @@ public sealed partial class NoteSession : IDisposable
             var path = AbsolutePath;
             try
             {
-                _revision = await Task.Run(() => NoteEdit.AtomicWrite(path, content, expected)).ConfigureAwait(true);
+                var root = Root;
+                var relative = RelativePath;
+                _revision = await Task.Run(() =>
+                {
+                    // Record version history like the Apple apps (.zerus/history), so
+                    // edits made here appear in Version History on every device.
+                    if (expected is not null)
+                    {
+                        var (revision, history) = Zerus.Core.History.NoteHistory.SaveNote(root, relative, content, expected);
+                        if (history.Skipped is { } reason) App.Log(new IOException($"History not recorded for {relative}: {reason}"));
+                        return revision;
+                    }
+                    var before = File.Exists(path) ? VaultFiles.ReadText(path) : string.Empty;
+                    var skipped = Zerus.Core.History.NoteHistory.RecordSave(root, relative, before, content).Skipped;
+                    if (skipped is not null) App.Log(new IOException($"History not recorded for {relative}: {skipped}"));
+                    return NoteEdit.AtomicWrite(path, content, null);
+                }).ConfigureAwait(true);
                 _savedContent = content;
                 LastError = null;
                 SetState(HasUnsavedChanges ? SaveState.Pending : SaveState.Saved);

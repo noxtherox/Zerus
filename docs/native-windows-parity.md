@@ -102,7 +102,7 @@ ships there. There is no telemetry.
 - ⬜ Connect/new Markdown outside the vault; copy/move/import; recovery drafts
 
 ## History / revisions / recovery / trash
-- ⬜ Version history (`.zerus/history/`, `.zerus/revisions/`)
+- ✅ Version history: saves record Apple-format history (`.zerus/history/`); Version History window (versions + revisions, changes/full text, Restore, Keep this version) — ⬜ create/promote revisions
 - ⬜ History settings (`.zerus/history-settings.json`)
 - ⬜ Note recovery drafts (device-local)
 - 🟡 Trash: move/restore — ⬜ empty trash / delete permanently
