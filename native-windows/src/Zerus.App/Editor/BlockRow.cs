@@ -222,6 +222,11 @@ internal sealed partial class BlockRow : Grid
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        if (_textBox is null && IsDown(VirtualKey.Shift) && _editor.ExtendSelectionTo(this))
+        {
+            e.Handled = true;
+            return;
+        }
         if (_textBox is not null || !Block.IsEditable)
         {
             return;
@@ -312,6 +317,7 @@ internal sealed partial class BlockRow : Grid
             _textBox.TextChanged += OnTextChanged;
             _textBox.PreviewKeyDown += OnPreviewKeyDown;
             _textBox.LostFocus += OnLostFocus;
+            _textBox.Paste += OnPaste;
             _content.Child = _textBox;
         }
         var target = Math.Clamp(caret, 0, _textBox.Text.Length);
@@ -329,8 +335,57 @@ internal sealed partial class BlockRow : Grid
         _textBox.TextChanged -= OnTextChanged;
         _textBox.PreviewKeyDown -= OnPreviewKeyDown;
         _textBox.LostFocus -= OnLostFocus;
+        _textBox.Paste -= OnPaste;
         _textBox = null;
         ShowDisplay();
+    }
+
+    /// <summary>The caret within the block's text, or 0 when not editing.</summary>
+    public int Caret => _textBox?.SelectionStart ?? 0;
+
+    public void SetSelected(bool selected)
+    {
+        if (selected)
+        {
+            var accent = Application.Current.Resources.TryGetValue("SystemAccentColor", out var value) && value is Windows.UI.Color color
+                ? color
+                : Microsoft.UI.Colors.SteelBlue;
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x48, accent.R, accent.G, accent.B));
+        }
+        else
+        {
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        }
+    }
+
+    /// <summary>Multi-line text pasted into a line block becomes blocks
+    /// (paragraphs, list items…) instead of being squashed onto one line.</summary>
+    private async void OnPaste(object sender, TextControlPasteEventArgs e)
+    {
+        if (_textBox is null || Block.Kind is BlockKind.Code or BlockKind.Table)
+        {
+            return;
+        }
+        e.Handled = true;
+        var box = _textBox;
+        var (start, length) = (box.SelectionStart, box.SelectionLength);
+        var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+        if (!content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
+        {
+            return;
+        }
+        var text = await content.GetTextAsync();
+        if (_textBox != box)
+        {
+            return;
+        }
+        if (text.IndexOfAny(['\r', '\n']) < 0)
+        {
+            box.Select(start, length);
+            InsertText(text);
+            return;
+        }
+        _editor.Paste(this, start, length, text);
     }
 
     private void SyncTextBox()
@@ -370,7 +425,7 @@ internal sealed partial class BlockRow : Grid
             return;
         }
         var caret = _textBox.SelectionStart;
-        var kindChanged = _editor.TextEdited(this, _textBox.Text, out var shift);
+        var kindChanged = _editor.TextEdited(this, _textBox.Text, caret, out var shift);
         if (kindChanged)
         {
             ApplyLayout();
@@ -395,6 +450,28 @@ internal sealed partial class BlockRow : Grid
 
         switch (e.Key)
         {
+            case VirtualKey.Z when ctrl && !shift:
+                e.Handled = true;
+                _editor.Undo(this);
+                break;
+            case VirtualKey.Y when ctrl:
+            case VirtualKey.Z when ctrl && shift:
+                e.Handled = true;
+                _editor.Redo(this);
+                break;
+            case VirtualKey.A when ctrl && _textBox.SelectionLength == length:
+                // Second Ctrl+A (or in an empty block): select every block.
+                e.Handled = true;
+                _editor.SelectAll();
+                break;
+            case VirtualKey.Up when shift && caret == 0 && OnFirstLine():
+                e.Handled = true;
+                _editor.SelectFrom(this, -1);
+                break;
+            case VirtualKey.Down when shift && caret + _textBox.SelectionLength == length && OnLastLine():
+                e.Handled = true;
+                _editor.SelectFrom(this, 1);
+                break;
             case VirtualKey.Enter when !multiline && !shift:
                 e.Handled = true;
                 if (!noSelection) DeleteSelection();
@@ -411,7 +488,7 @@ internal sealed partial class BlockRow : Grid
                 break;
             case VirtualKey.Tab when Block.IsListItem:
                 e.Handled = true;
-                _editor.Indent(this, outdent: shift);
+                _editor.Indent(this, outdent: shift, caret);
                 break;
             case VirtualKey.Tab when multiline && !shift:
                 e.Handled = true;
@@ -448,7 +525,7 @@ internal sealed partial class BlockRow : Grid
         }
     }
 
-    private static bool IsDown(VirtualKey key) =>
+    internal static bool IsDown(VirtualKey key) =>
         Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
 
     private bool OnFirstLine()

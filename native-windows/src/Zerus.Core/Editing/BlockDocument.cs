@@ -3,6 +3,14 @@ namespace Zerus.Core.Editing;
 /// <summary>Where the caret should go after a structural edit.</summary>
 public readonly record struct CaretTarget(int Block, int Offset);
 
+public enum ChangeKind
+{
+    /// <summary>Text typed within one block; consecutive typing merges into one undo step.</summary>
+    Typing,
+    /// <summary>Anything else (Enter, Backspace joins, paste, delete, toggles): its own undo step.</summary>
+    Structure,
+}
+
 /// <summary>A note opened for editing: the untouched frontmatter header and
 /// the body as <see cref="Block"/>s. <see cref="Serialize"/> reproduces the
 /// original file exactly until something is edited, and afterwards changes
@@ -40,9 +48,108 @@ public sealed class BlockDocument
         return new BlockDocument(header, blocks, newline);
     }
 
-    public string Serialize() => Header + string.Concat(_blocks.Select(block => block.Source));
+    public string Serialize() => Header + SerializeBody();
+
+    private string SerializeBody() => string.Concat(_blocks.Select(block => block.Source));
 
     public bool IsChanged(string original) => !string.Equals(Serialize(), original, StringComparison.Ordinal);
+
+    // ---- Undo ----
+
+    private const int UndoLimit = 500;
+    private static readonly TimeSpan TypingMergeWindow = TimeSpan.FromSeconds(1.5);
+    private readonly List<(string Body, CaretTarget Caret)> _undo = [];
+    private readonly List<(string Body, CaretTarget Caret)> _redo = [];
+    private (int Block, DateTimeOffset At)? _lastTyping;
+
+    public bool CanUndo => _undo.Count > 0;
+    public bool CanRedo => _redo.Count > 0;
+
+    /// <summary>Call before every change, with the caret as it was before it.
+    /// Typing in the same block within a short pause joins the previous step.</summary>
+    public void RecordChange(ChangeKind kind, CaretTarget caret, DateTimeOffset now)
+    {
+        if (kind == ChangeKind.Typing && _lastTyping is { } last && last.Block == caret.Block && now - last.At < TypingMergeWindow)
+        {
+            _lastTyping = (caret.Block, now);
+            _redo.Clear();
+            return;
+        }
+        _undo.Add((SerializeBody(), caret));
+        if (_undo.Count > UndoLimit) _undo.RemoveAt(0);
+        _redo.Clear();
+        _lastTyping = kind == ChangeKind.Typing ? (caret.Block, now) : null;
+    }
+
+    /// <summary>Restores the state before the last change. Blocks are rebuilt
+    /// from that exact text, so unedited lines keep their original bytes.</summary>
+    public CaretTarget? Undo(CaretTarget current) => Step(_undo, _redo, current);
+
+    public CaretTarget? Redo(CaretTarget current) => Step(_redo, _undo, current);
+
+    private CaretTarget? Step(List<(string Body, CaretTarget Caret)> from, List<(string Body, CaretTarget Caret)> to, CaretTarget current)
+    {
+        if (from.Count == 0) return null;
+        var (body, caret) = from[^1];
+        from.RemoveAt(from.Count - 1);
+        to.Add((SerializeBody(), current));
+        _blocks.Clear();
+        _blocks.AddRange(MarkdownBlocks.Parse(body));
+        if (_blocks.Count == 0 || _blocks[^1].Ending.Length > 0)
+        {
+            _blocks.Add(new Block(BlockKind.Paragraph, string.Empty, string.Empty, string.Empty, string.Empty));
+        }
+        _lastTyping = null;
+        return new CaretTarget(Math.Clamp(caret.Block, 0, _blocks.Count - 1), caret.Offset);
+    }
+
+    // ---- Ranges and paste ----
+
+    /// <summary>The exact Markdown of blocks <paramref name="from"/>..<paramref name="to"/>
+    /// (inclusive), without the final line ending.</summary>
+    public string CopySource(int from, int to)
+    {
+        var text = string.Concat(_blocks.Skip(from).Take(to - from + 1).Select(block => block.Source));
+        return text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2] : text.EndsWith('\n') ? text[..^1] : text;
+    }
+
+    /// <summary>Removes blocks <paramref name="from"/>..<paramref name="to"/> (inclusive).</summary>
+    public CaretTarget DeleteRange(int from, int to)
+    {
+        _blocks.RemoveRange(from, to - from + 1);
+        if (_blocks.Count == 0)
+        {
+            _blocks.Add(new Block(BlockKind.Paragraph, string.Empty, string.Empty, string.Empty, null));
+        }
+        EnsureTrailingParagraph();
+        var index = Math.Min(from, _blocks.Count - 1);
+        while (index < _blocks.Count - 1 && !_blocks[index].IsEditable) index++;
+        return new CaretTarget(index, 0);
+    }
+
+    /// <summary>Pastes (possibly multi-line) Markdown into a line block,
+    /// replacing the selected range: the result is parsed into blocks, so
+    /// pasted lists, headings and paragraphs keep their structure.</summary>
+    public CaretTarget Paste(int index, int start, int length, string text)
+    {
+        var block = _blocks[index];
+        text = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        if (block.Kind is BlockKind.Code or BlockKind.Table)
+        {
+            block.SetText(block.Text.Remove(start, length).Insert(start, text));
+            return new CaretTarget(index, start + text.Length);
+        }
+        start = Math.Clamp(start, 0, block.Text.Length);
+        length = Math.Clamp(length, 0, block.Text.Length - start);
+        var right = block.Text[(start + length)..];
+        var source = (block.Prefix + block.Text[..start] + text + right).Replace("\n", Newline, StringComparison.Ordinal) + block.Ending;
+        var pasted = MarkdownBlocks.Parse(source);
+        _blocks.RemoveAt(index);
+        _blocks.InsertRange(index, pasted);
+        var last = index + pasted.Count - 1;
+        EnsureTrailingParagraph();
+        return new CaretTarget(last, Math.Max(_blocks[last].Text.Length - right.Length, 0));
+    }
 
     /// <summary>Replaces a block's text. A paragraph whose text now starts with
     /// a Markdown block marker (<c># </c>, <c>- </c>, <c>1. </c>, <c>&gt; </c>,

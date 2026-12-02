@@ -1,5 +1,8 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
 using Zerus.Core.Editing;
 
 namespace Zerus.App.Editor;
@@ -10,12 +13,19 @@ namespace Zerus.App.Editor;
 /// which keeps keyboard focus under our control across structural edits and
 /// avoids data-binding interop under Native AOT.
 /// </summary>
+/// <remarks>
+/// Text is edited inside one row at a time. Selections that span blocks are
+/// whole-block selections (Shift+Up/Down past a block edge, Ctrl+A twice, or
+/// Shift+click), handled here with the editor itself holding keyboard focus.
+/// Every change is recorded in the document's undo history first.
+/// </remarks>
 public sealed partial class NoteEditor : UserControl
 {
     private readonly StackPanel _rows = new() { Padding = new Thickness(0, 0, 0, 200) };
     private readonly ScrollViewer _scroller;
     private readonly Dictionary<Block, BlockRow> _rowsByBlock = [];
     private NoteSession? _session;
+    private (int Anchor, int Focus)? _selection;
 
     public NoteEditor()
     {
@@ -23,6 +33,9 @@ public sealed partial class NoteEditor : UserControl
         column.Children.Add(_rows);
         _scroller = new ScrollViewer { Content = column, HorizontalScrollMode = ScrollMode.Disabled };
         Content = _scroller;
+        IsTabStop = true;
+        UseSystemFocusVisuals = false;
+        KeyDown += OnKeyDown;
     }
 
     /// <summary>A link in the note was clicked: target and whether it is a [[wiki link]].</summary>
@@ -33,6 +46,7 @@ public sealed partial class NoteEditor : UserControl
     public void Load(NoteSession? session)
     {
         _session = session;
+        _selection = null;
         _rows.Children.Clear();
         _rowsByBlock.Clear();
         if (session is not null)
@@ -45,19 +59,15 @@ public sealed partial class NoteEditor : UserControl
     /// <summary>Re-reads the session's document (after a reload).</summary>
     public void Reload() => Load(_session);
 
-    /// <summary>Starts editing the first editable block (empty notes, new notes).</summary>
-    public void FocusStart()
-    {
-        if (_session is null) return;
-        var index = Enumerable.Range(0, Blocks.Count).FirstOrDefault(i => Blocks[i].IsEditable);
-        RowAt(index)?.BeginEdit(0);
-    }
+    private BlockDocument Document => _session!.Document;
 
-    private IReadOnlyList<Block> Blocks => _session!.Document.Blocks;
+    private IReadOnlyList<Block> Blocks => Document.Blocks;
 
     internal int IndexOf(BlockRow row) => _rows.Children.IndexOf(row);
 
     private BlockRow? RowAt(int index) => index >= 0 && index < _rows.Children.Count ? (BlockRow)_rows.Children[index] : null;
+
+    private BlockRow? EditingRow => _rows.Children.OfType<BlockRow>().FirstOrDefault(row => row.IsEditing);
 
     /// <summary>Brings the rows in line with the document, reusing rows for
     /// blocks that still exist so unaffected rows keep their state.</summary>
@@ -94,34 +104,43 @@ public sealed partial class NoteEditor : UserControl
         }
     }
 
+    private void Record(ChangeKind kind, CaretTarget caret) => Document.RecordChange(kind, caret, DateTimeOffset.UtcNow);
+
     // ---- Called by rows ----
 
     internal void NoteEditing(BlockRow row)
     {
+        ClearSelection();
         foreach (var other in _rows.Children.OfType<BlockRow>())
         {
             if (other != row && other.IsEditing) other.EndEdit();
         }
     }
 
-    internal bool TextEdited(BlockRow row, string text, out int caretShift)
+    internal bool TextEdited(BlockRow row, string text, int caretAfter, out int caretShift)
     {
-        var changed = _session!.Document.SetText(IndexOf(row), text, out caretShift);
-        _session.MarkChanged();
+        var index = IndexOf(row);
+        var before = Math.Max(caretAfter - (text.Length - Blocks[index].Text.Length), 0);
+        Record(ChangeKind.Typing, new CaretTarget(index, before));
+        var changed = Document.SetText(index, text, out caretShift);
+        _session!.MarkChanged();
         return changed;
     }
 
     internal void Split(BlockRow row, int caret)
     {
-        var target = _session!.Document.Split(IndexOf(row), caret);
-        AfterStructuralEdit(target, row);
+        var index = IndexOf(row);
+        Record(ChangeKind.Structure, new CaretTarget(index, caret));
+        AfterStructuralEdit(Document.Split(index, caret));
     }
 
     internal void MergeBackward(BlockRow row)
     {
-        if (_session!.Document.MergeBackward(IndexOf(row)) is { } target)
+        var index = IndexOf(row);
+        Record(ChangeKind.Structure, new CaretTarget(index, 0));
+        if (Document.MergeBackward(index) is { } target)
         {
-            AfterStructuralEdit(target, row);
+            AfterStructuralEdit(target);
         }
         else
         {
@@ -129,23 +148,33 @@ public sealed partial class NoteEditor : UserControl
         }
     }
 
-    internal void Indent(BlockRow row, bool outdent)
+    internal void Indent(BlockRow row, bool outdent, int caret)
     {
         var index = IndexOf(row);
-        var changed = outdent ? _session!.Document.Outdent(index) : _session!.Document.Indent(index);
+        Record(ChangeKind.Structure, new CaretTarget(index, caret));
+        var changed = outdent ? Document.Outdent(index) : Document.Indent(index);
         if (changed)
         {
             // Only the marker's indentation changed; the text box and caret stay.
-            _session.MarkChanged();
+            _session!.MarkChanged();
             row.Refresh();
         }
     }
 
     internal void ToggleTask(BlockRow row)
     {
-        _session!.Document.ToggleTask(IndexOf(row));
-        _session.MarkChanged();
+        var index = IndexOf(row);
+        Record(ChangeKind.Structure, new CaretTarget(index, 0));
+        Document.ToggleTask(index);
+        _session!.MarkChanged();
         row.Refresh();
+    }
+
+    internal void Paste(BlockRow row, int start, int length, string text)
+    {
+        var index = IndexOf(row);
+        Record(ChangeKind.Structure, new CaretTarget(index, start));
+        AfterStructuralEdit(Document.Paste(index, start, length, text));
     }
 
     internal void FocusPrevious(BlockRow row)
@@ -174,18 +203,157 @@ public sealed partial class NoteEditor : UserControl
 
     internal void FollowLink(string target, bool isWiki) => LinkInvoked?.Invoke(this, (target, isWiki));
 
-    private void AfterStructuralEdit(CaretTarget target, BlockRow origin)
+    internal void Undo(BlockRow? row) => ApplyHistory(redo: false, row);
+
+    internal void Redo(BlockRow? row) => ApplyHistory(redo: true, row);
+
+    private void ApplyHistory(bool redo, BlockRow? row)
     {
+        if (_session is null) return;
+        var current = row is null ? new CaretTarget(_selection?.Anchor ?? 0, 0) : new CaretTarget(IndexOf(row), row.Caret);
+        var target = redo ? Document.Redo(current) : Document.Undo(current);
+        if (target is null) return;
+        ClearSelection();
+        // Restored blocks are new objects, so every row is rebuilt.
+        AfterStructuralEdit(target.Value);
+    }
+
+    private void AfterStructuralEdit(CaretTarget target)
+    {
+        // Only the row that was being edited and the target can have changed in
+        // place; rows for new blocks render when created.
+        var origin = EditingRow;
         _session!.MarkChanged();
         Sync();
-        foreach (var row in _rows.Children.OfType<BlockRow>())
+        var index = Math.Clamp(target.Block, 0, Blocks.Count - 1);
+        while (index < Blocks.Count - 1 && !Blocks[index].IsEditable) index++;
+        var focus = RowAt(index);
+        if (origin is not null && origin != focus)
         {
-            if (row.IsEditing && row != RowAt(target.Block)) row.EndEdit();
+            origin.EndEdit();
+            origin.Refresh();
         }
-        origin.Refresh();
-        var focus = RowAt(target.Block);
-        if (focus is null) return;
-        focus.Refresh();
-        focus.BeginEdit(target.Offset);
+        focus?.Refresh();
+        focus?.BeginEdit(target.Offset);
+    }
+
+    // ---- Block selection ----
+
+    /// <summary>Selects from <paramref name="row"/> to the next block in
+    /// <paramref name="direction"/> (Shift+Up/Down past a block edge).</summary>
+    internal void SelectFrom(BlockRow row, int direction)
+    {
+        var index = IndexOf(row);
+        SetSelection(index, Step(index, direction));
+    }
+
+    internal void SelectAll() => SetSelection(0, Blocks.Count - 1);
+
+    /// <summary>Shift+click: from the block being edited (or the current
+    /// selection's anchor) to <paramref name="row"/>.</summary>
+    internal bool ExtendSelectionTo(BlockRow row)
+    {
+        var anchor = _selection?.Anchor ?? (EditingRow is { } editing ? IndexOf(editing) : -1);
+        if (anchor < 0) return false;
+        SetSelection(anchor, IndexOf(row));
+        return true;
+    }
+
+    private int Step(int index, int direction)
+    {
+        var next = index + direction;
+        while (next > 0 && next < Blocks.Count - 1 && Blocks[next].Kind == BlockKind.Blank) next += direction;
+        return Math.Clamp(next, 0, Blocks.Count - 1);
+    }
+
+    private void SetSelection(int anchor, int focus)
+    {
+        foreach (var row in _rows.Children.OfType<BlockRow>()) row.EndEdit();
+        _selection = (anchor, focus);
+        Paint();
+        Focus(FocusState.Programmatic);
+        RowAt(focus)?.StartBringIntoView();
+    }
+
+    private void ClearSelection()
+    {
+        if (_selection is null) return;
+        _selection = null;
+        Paint();
+    }
+
+    private (int From, int To) Range => (Math.Min(_selection!.Value.Anchor, _selection.Value.Focus), Math.Max(_selection.Value.Anchor, _selection.Value.Focus));
+
+    private void Paint()
+    {
+        var (from, to) = _selection is null ? (-1, -2) : Range;
+        for (var i = 0; i < _rows.Children.Count; i++)
+        {
+            ((BlockRow)_rows.Children[i]).SetSelected(i >= from && i <= to);
+        }
+    }
+
+    private void OnKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_session is null) return;
+        var ctrl = BlockRow.IsDown(VirtualKey.Control);
+        var shift = BlockRow.IsDown(VirtualKey.Shift);
+        if (ctrl && (e.Key == VirtualKey.Y || (e.Key == VirtualKey.Z && shift)))
+        {
+            e.Handled = true;
+            Redo(null);
+            return;
+        }
+        if (ctrl && e.Key == VirtualKey.Z)
+        {
+            e.Handled = true;
+            Undo(null);
+            return;
+        }
+        if (_selection is not { } selection) return;
+        var (from, to) = Range;
+        switch (e.Key)
+        {
+            case VirtualKey.Up when shift:
+            case VirtualKey.Down when shift:
+                e.Handled = true;
+                SetSelection(selection.Anchor, Step(selection.Focus, e.Key == VirtualKey.Up ? -1 : 1));
+                break;
+            case VirtualKey.A when ctrl:
+                e.Handled = true;
+                SelectAll();
+                break;
+            case VirtualKey.C when ctrl:
+            case VirtualKey.X when ctrl:
+                e.Handled = true;
+                var package = new DataPackage();
+                package.SetText(Document.CopySource(from, to));
+                Clipboard.SetContent(package);
+                if (e.Key == VirtualKey.X) DeleteSelection();
+                break;
+            case VirtualKey.Delete:
+            case VirtualKey.Back:
+                e.Handled = true;
+                DeleteSelection();
+                break;
+            case VirtualKey.Up:
+            case VirtualKey.Down:
+            case VirtualKey.Escape:
+            case VirtualKey.Enter:
+                e.Handled = true;
+                ClearSelection();
+                var edit = e.Key == VirtualKey.Down ? to : from;
+                while (edit < Blocks.Count - 1 && !Blocks[edit].IsEditable) edit++;
+                RowAt(edit)?.BeginEdit(e.Key == VirtualKey.Down ? int.MaxValue : 0);
+                break;
+        }
+    }
+
+    private void DeleteSelection()
+    {
+        var (from, to) = Range;
+        Record(ChangeKind.Structure, new CaretTarget(from, 0));
+        _selection = null;
+        AfterStructuralEdit(Document.DeleteRange(from, to));
     }
 }

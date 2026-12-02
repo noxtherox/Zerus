@@ -243,6 +243,107 @@ public sealed class BlockEditingTests
     }
 }
 
+public sealed class UndoAndRangeTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void typing_in_one_block_undoes_as_one_step_and_redo_restores_it()
+    {
+        const string original = "﻿---\r\nzerus-id: x\r\n---\r\nHello  \r\n";
+        var document = BlockDocument.Parse(original);
+        var text = "Hello  ";
+        foreach (var (key, second) in new[] { ('!', 0.0), ('!', 0.5), ('?', 1.0) })
+        {
+            document.RecordChange(ChangeKind.Typing, new CaretTarget(0, text.Length), T0.AddSeconds(second));
+            text += key;
+            document.SetText(0, text, out _);
+        }
+        var edited = document.Serialize();
+
+        Assert.Equal(new CaretTarget(0, 7), document.Undo(new CaretTarget(0, text.Length)));
+        Assert.Equal(original, document.Serialize());
+        Assert.False(document.CanUndo);
+        Assert.Equal(new CaretTarget(0, 10), document.Redo(new CaretTarget(0, 7)));
+        Assert.Equal(edited, document.Serialize());
+    }
+
+    [Fact]
+    public void a_pause_or_another_block_starts_a_new_undo_step()
+    {
+        var document = BlockDocument.Parse("a\n\nb\n");
+        document.RecordChange(ChangeKind.Typing, new CaretTarget(0, 1), T0);
+        document.SetText(0, "a1", out _);
+        document.RecordChange(ChangeKind.Typing, new CaretTarget(0, 2), T0.AddSeconds(5));
+        document.SetText(0, "a12", out _);
+        document.RecordChange(ChangeKind.Typing, new CaretTarget(2, 1), T0.AddSeconds(5.1));
+        document.SetText(2, "b1", out _);
+
+        document.Undo(default);
+        Assert.Equal("a12\n\nb\n", document.Serialize());
+        document.Undo(default);
+        Assert.Equal("a1\n\nb\n", document.Serialize());
+        document.Undo(default);
+        Assert.Equal("a\n\nb\n", document.Serialize());
+    }
+
+    [Fact]
+    public void structural_edits_undo_one_at_a_time_and_new_edits_clear_redo()
+    {
+        var document = BlockDocument.Parse("- one\n");
+        document.RecordChange(ChangeKind.Structure, new CaretTarget(0, 5), T0);
+        var target = document.Split(0, 5);
+        document.RecordChange(ChangeKind.Typing, target, T0);
+        document.SetText(target.Block, "two", out _);
+        Assert.Equal("- one\n- two\n", document.Serialize());
+
+        document.Undo(default);
+        Assert.Equal("- one\n- \n", document.Serialize());
+        document.Undo(default);
+        Assert.Equal("- one\n", document.Serialize());
+        Assert.True(document.CanRedo);
+        document.RecordChange(ChangeKind.Structure, new CaretTarget(0, 0), T0);
+        document.ToggleTask(0);
+        Assert.False(document.CanRedo);
+    }
+
+    [Fact]
+    public void copy_returns_exact_markdown_and_delete_removes_the_blocks()
+    {
+        var document = BlockDocument.Parse("# T\r\n\r\n- **a**\r\n- b\r\nend\r\n");
+        Assert.Equal("- **a**\r\n- b", document.CopySource(2, 3));
+        Assert.Equal(new CaretTarget(2, 0), document.DeleteRange(2, 3));
+        Assert.Equal("# T\r\n\r\nend\r\n", document.Serialize());
+
+        var all = BlockDocument.Parse("a\nb\n");
+        all.DeleteRange(0, all.Blocks.Count - 1);
+        Assert.Equal(string.Empty, all.Serialize());
+        Assert.Single(all.Blocks);
+    }
+
+    [Fact]
+    public void pasting_lines_into_a_block_splits_them_into_blocks()
+    {
+        var document = BlockDocument.Parse("Start END\r\n");
+        var caret = document.Paste(0, 6, 0, "one\n\n- two\r\n- [ ] three ");
+        Assert.Equal("Start one\r\n\r\n- two\r\n- [ ] three END\r\n", document.Serialize());
+        Assert.Equal(BlockKind.Task, document.Blocks[caret.Block].Kind);
+        Assert.Equal("three ", document.Blocks[caret.Block].Text[..caret.Offset]);
+
+        var replaced = BlockDocument.Parse("keep XX keep");
+        replaced.Paste(0, 5, 2, "a\nb");
+        Assert.Equal("keep a\nb keep", replaced.Serialize());
+    }
+
+    [Fact]
+    public void pasting_into_code_keeps_it_one_block()
+    {
+        var document = BlockDocument.Parse("```\nx\n```\n");
+        Assert.Equal(new CaretTarget(0, 5), document.Paste(0, 1, 0, "\ny\nz"));
+        Assert.Equal("```\nx\ny\nz\n```\n", document.Serialize());
+    }
+}
+
 public sealed class InlineMarkdownTests
 {
     private static string Display(string source) => string.Concat(InlineMarkdown.Parse(source).Select(run => run.Text));
