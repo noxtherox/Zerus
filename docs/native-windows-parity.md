@@ -15,23 +15,23 @@ ships there. There is no telemetry.
 
 ## Vault & startup
 - ✅ Open vault (Ctrl+O equivalent: Open another vault…), remembered per device
-- 🟡 Recent vaults — CLI registry vaults on the welcome screen; no recents menu yet
-- ⬜ Manage vaults (search, remove from recents, show in Explorer)
-- ⬜ Vault icon (letters/emoji/image; device-local)
-- ⬜ Warm startup cache (snapshot + background reconcile)
+- ✅ Recent vaults (vault menu at the top of the sidebar; device-local `RecentVaults`)
+- ✅ Manage vaults (search, remove from recents, show in Explorer)
+- ✅ Vault icon (letters/emoji/image; device-local)
+- ✅ Warm startup cache (snapshot + background reconcile; `StartupCache`)
 - ✅ Live vault watching (FileSystemWatcher + poll + activation; `Vault.Reconcile`)
 - ✅ Interrupted-operation recovery on vault open (`.zerus/native-transactions/`, folder rename receipts, folder Trash records)
 - ➖ Identity migration (macOS bundle rename)
 - 🟡 Import desktop (Tauri) settings (Settings › General; `zerus-desktop-settings` v1: date format, interface zoom, width/alignment, link shortcuts, appearance, palettes, saved themes merged by name, vault default folder) — ⬜ folder order/kept-open
 
 ## Sidebar & navigation
-- 🟡 Shortcut rows: All notes, Pinned, Tasks — ⬜ Search, Links, Files, External Notes, hiding
+- ✅ Shortcut rows: All notes, Pinned, Tasks, Links, Files, External Notes; hiding (Settings › Appearance › sidebar items)
 - ✅ Folder tree with counts (empty folders included), collapse/expand, "+" new folder
-- ⬜ Folder ordering (device-local, per vault)
-- ⬜ Keep folder open
-- 🟡 Folder icons: shown from `.zerus/type-icons.json` (bundled Tabler catalogue, emoji) — ⬜ Change icon…
-- ✅ Archive and Trash rows — 🟡 no "Deleted folders and revisions…"
-- ⬜ Hideable sidebar / compact layout
+- ✅ Folder ordering (device-local, per vault; Move up/down, drag)
+- ✅ Keep folder open
+- ✅ Folder icons: `.zerus/type-icons.json` (bundled Tabler catalogue, emoji), Change icon… edits it in place like MacFolderIconStorage
+- ✅ Archive and Trash rows, Deleted Folders and Deleted Revisions from the Trash row menu
+- ✅ Hideable sidebar / compact layout (drawer below 900 px)
 - ✅ Back/forward history (Alt+Left/Right, mouse buttons)
 - ✅ Middle-click or Ctrl+click opens in a new tab
 
@@ -41,7 +41,7 @@ ships there. There is no telemetry.
 - ✅ Sort & filter panel (sort, Modified, include archived, property filters with every condition, match all/any, folder filter) through `CollectionFilters`/`CollectionMembership`: folders share it in `.zerus/views.json`; smart collections and the folder filter stay on this PC (`collections.json`) — 🟡 views.json is re-read only when the collection is reopened
 - ✅ Default sort setting (six macOS orders; pinned first; "Newest" uses file creation time)
 - ✅ View modes per folder (`.zerus/views.json`): Table (typed columns from Properties, Name/Modified sort headers), Gallery (covers, excerpts, Group by with collapsible groups), Kanban (Group by columns, drag or ⋯ › Move to column with history and Undo, column reorder), Calendar (date property, month grid, Today/prev/next, Undated); opening a note shows the list and editor, the layout menu returns — ⬜ cell editing, multi-card moves/review sheet, `native-bulk-history.json`, views for smart collections, calendar day sheet
-- ⬜ Hide subtype notes
+- ✅ Hide subtype notes
 - ✅ Saved views menu per folder (`.zerus/saved-views.json`): apply, save current view (replaces same name), rename, delete
 - ✅ Selection mode and bulk actions (`Bulk/MainWindow.Bulk.cs` over `Zerus.Core/Bulk`): Select, Ctrl/Shift-click, Select all, Done/Esc; Pin, Unpin, Archive, Unarchive, Move to folder…, Edit properties… with a review step; Apple-format `.zerus/native-bulk-history.json` (last 10 within 90 days) — ⬜ bulk relation properties (refused, as Mac/iPhone handle them)
 
@@ -121,7 +121,7 @@ ships there. There is no telemetry.
 - ✅ Move to Trash / Restore
 
 ## Folder operations
-- ✅ Create folder (sidebar "+" or folder menu), New note here, Folder properties — ⬜ Change icon, Move up/down
+- ✅ Create folder (sidebar "+" or folder menu), New note here, Folder properties, Change icon, Move up/down
 - ✅ Rename or move folder (rewrites links, relations and `.zerus/*` settings) with a review sheet before applying (`Bulk/FolderRenameDialog`: destination, files and folders, updated notes and settings)
 - ✅ Move folder to Trash; Deleted Folders: restore, delete permanently (`.zerus/native-folder-trash/`)
 - ✅ Show folder in File Explorer
@@ -130,7 +130,7 @@ ships there. There is no telemetry.
 - ✅ Tabs (MacTabBar/MacNavigation): note, folder and collection tabs (choosing a sidebar row or note replaces the unpinned active tab; Ctrl/middle-click or "Open in New Tab" on notes and sidebar rows adds one; notes picked inside a folder/collection tab stay in it), pin/unpin, close (Ctrl+W, middle-click), drag or Move Tab Left/Right, Close Other Tabs, MacTabBarMetrics widths with the "+N" overflow menu (filter, open, close), restored per vault
 - ✅ Tab switching (Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1–8, Ctrl+9 last)
 - ✅ Multiple windows (Ctrl+Shift+N new window on the vault, Ctrl+Shift+W close)
-- ⬜ Inspector toggle / compact drawers
+- ✅ Inspector toggle (Ctrl+Alt+I) / compact sidebar drawer
 - ✅ Open .md from Explorer (MacDesktopFileOpen): `Zerus.exe <file|folder>`; a note in an open vault opens there, in another vault (`.zerus/` folder or CLI-known) a window opens on it, else an external note; one running instance (Windows App SDK `AppInstance` redirection, unpackaged) receives later launches; Settings › General registers "Open .md files with Zerus" under HKCU (Open with list; Windows confirms the default) — ⬜ other file types into the Files hub
 - ✅ Print (Ctrl+P or note menu; WebView2 print and Save as PDF, with the Mac warnings)
 
