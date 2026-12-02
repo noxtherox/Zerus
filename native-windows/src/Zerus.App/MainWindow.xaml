@@ -67,7 +67,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <FontIcon Glyph="{x:Bind Glyph}" FontSize="14" VerticalAlignment="Center" />
+                                <ContentControl Content="{x:Bind IconElement}" Width="16" Height="16" VerticalAlignment="Center" IsTabStop="False" />
                                 <TextBlock Grid.Column="1" Text="{x:Bind Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                 <TextBlock Grid.Column="2" Text="{x:Bind Count}" VerticalAlignment="Center" Margin="0,0,8,0"
                                            Style="{StaticResource CaptionTextBlockStyle}"

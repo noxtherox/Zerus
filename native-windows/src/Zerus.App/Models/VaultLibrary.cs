@@ -108,6 +108,9 @@ public sealed partial class FolderItem(string label, string? path, int depth, in
     public int Depth { get; } = depth;
     public string Count { get; } = count.ToString(CultureInfo.CurrentCulture);
     public string Glyph { get; } = glyph;
+
+    /// <summary>The row's icon (folder icon from type-icons.json, emoji, or glyph).</summary>
+    public Microsoft.UI.Xaml.FrameworkElement IconElement { get; set; } = new Microsoft.UI.Xaml.Controls.FontIcon { Glyph = glyph, FontSize = 14 };
     public Microsoft.UI.Xaml.Thickness Indent => new(12 + Depth * 16, 0, 0, 0);
 
     /// <summary>Identifies the row across rebuilds, to keep the selection.</summary>
@@ -317,7 +320,20 @@ public sealed class VaultLibrary
     }
 
     /// <summary>The sidebar: smart collections, then the folder tree.</summary>
-    public List<FolderItem> BuildFolders()
+    public List<FolderItem> BuildFolders(Dictionary<string, string>? icons = null, Windows.UI.Color? foreground = null)
+    {
+        var items = BuildFolderItems();
+        if (icons is not null && foreground is { } colour)
+        {
+            foreach (var item in items.Where(item => item.Kind == CollectionKind.Folder && item.Path is not null))
+            {
+                item.IconElement = FolderIcons.Element(icons.GetValueOrDefault(item.Path!), FolderItem.FolderGlyph, colour);
+            }
+        }
+        return items;
+    }
+
+    private List<FolderItem> BuildFolderItems()
     {
         var notes = Notes.ToList();
         var counts = new SortedDictionary<string, int>(StringComparer.CurrentCultureIgnoreCase);

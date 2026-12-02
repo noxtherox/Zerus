@@ -40,6 +40,8 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\Zerus.ico" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Tabler folder icons (MIT), the same catalogue the macOS app bundles. -->
+    <Content Include="Assets\FolderIcons\catalog.json;Assets\FolderIcons\LICENSE" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!--
     Unpackaged `dotnet publish` omits the compiled XAML (*.xbf) and the app's

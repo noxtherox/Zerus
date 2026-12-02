@@ -29,7 +29,7 @@ ships there. There is no telemetry.
 - 🟡 Folder tree with counts — no collapse/expand or "+" folder
 - ⬜ Folder ordering (device-local, per vault)
 - ⬜ Keep folder open
-- ⬜ Folder icons (`.zerus/type-icons.json`)
+- 🟡 Folder icons: shown from `.zerus/type-icons.json` (bundled Tabler catalogue, emoji) — ⬜ Change icon…
 - ✅ Archive and Trash rows — 🟡 no "Deleted folders and revisions…"
 - ⬜ Hideable sidebar / compact layout
 - ✅ Back/forward history (Alt+Left/Right, mouse buttons)

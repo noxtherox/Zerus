@@ -18,6 +18,7 @@ public sealed partial class MainWindow : Window
     private int _noteVersion;
     private bool _closingAfterSave;
     private bool _rebuildingSidebar;
+    private Dictionary<string, string>? _folderIcons;
 
     public MainWindow(string? vaultPath = null)
     {
@@ -114,6 +115,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
             _library = library;
+            _folderIcons = null;
             StartWatching(library);
             _settings.LastVaultPath = root;
             _settings.Save();
@@ -180,7 +182,11 @@ public sealed partial class MainWindow : Window
             return;
         }
         selectKey ??= (FolderList.SelectedItem as FolderItem)?.Key;
-        var folders = _library.BuildFolders();
+        var dark = AppSettings.Current.Appearance switch { "dark" => true, "light" => false, _ => SystemIsDark() };
+        var palette = dark ? AppSettings.Current.DarkPalette : AppSettings.Current.LightPalette;
+        var foreground = ThemePresets.Color(palette, "sidebarFg") ?? (dark ? Windows.UI.Color.FromArgb(255, 0xE4, 0xE4, 0xE7) : Windows.UI.Color.FromArgb(255, 0x26, 0x26, 0x26));
+        _folderIcons ??= FolderIcons.Load(_library.Root);
+        var folders = _library.BuildFolders(_folderIcons, foreground);
         var index = Math.Max(folders.FindIndex(folder => folder.Key == selectKey), 0);
         _rebuildingSidebar = true;
         // A fresh collection per change resets the list once instead of per item.

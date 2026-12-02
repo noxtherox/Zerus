@@ -49,6 +49,7 @@ public sealed partial class MainWindow
     {
         ApplyAppearance();
         Editor.ApplyPreferences();
+        RefreshSidebar(selectKey: null);
         RefreshNotes(selectPath: (NoteList.SelectedItem as NoteItem)?.Note.Path);
     }
 
