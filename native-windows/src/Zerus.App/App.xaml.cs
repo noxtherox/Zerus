@@ -23,6 +23,7 @@ public partial class App : Application
     {
         InitializeComponent();
         UnhandledException += (_, args) => Log(args.Exception);
+        Models.AppSettings.Changed += (_, _) => InterfaceScale.ApplyText();
     }
 
     /// <summary>Appends to %TEMP%\Zerus-WinUI.log; diagnostics only.</summary>
@@ -44,20 +45,18 @@ public partial class App : Application
     /// settings are not written.</summary>
     internal static bool Automation { get; } = Environment.GetEnvironmentVariable("ZERUS_AUTOMATION") == "1";
 
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
-        // `Zerus.exe <folder>` opens that vault instead of the remembered one.
-        var arguments = Environment.GetCommandLineArgs();
-        _window = new MainWindow(arguments.Length > 1 ? arguments[1] : null);
-        OpenWindows.Add(_window);
-        _window.Closed += (_, _) => OpenWindows.Remove(_window);
-        if (Automation)
+        // A second launch hands its files to the running app (App.Launch.cs).
+        if (await RedirectToRunningInstanceAsync())
         {
-            _window.AppWindow.Show(activateWindow: false);
+            Exit();
+            return;
         }
-        else
-        {
-            _window.Activate();
-        }
+        // `Zerus.exe <folder>` opens that vault instead of the remembered one;
+        // `Zerus.exe <file.md>` opens the note (Explorer's "Open with").
+        // Interface text size overrides application resources before any window loads.
+        InterfaceScale.ApplyText();
+        LaunchFirstWindow();
     }
 }

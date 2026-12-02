@@ -282,7 +282,7 @@ internal sealed partial class FilterPanel : UserControl
 
     private static CalendarDatePicker DateField(string header, string value, Action<string> changed)
     {
-        var picker = new CalendarDatePicker { Header = header, HorizontalAlignment = HorizontalAlignment.Stretch, FirstDayOfWeek = Windows.Globalization.DayOfWeek.Monday };
+        var picker = new CalendarDatePicker { Header = header, HorizontalAlignment = HorizontalAlignment.Stretch, FirstDayOfWeek = Windows.Globalization.DayOfWeek.Monday, DateFormat = Models.DateDisplay.PickerFormat };
         if (DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
         {
             picker.Date = new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue));

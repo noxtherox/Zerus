@@ -63,6 +63,7 @@ public sealed partial class MainWindow : Window
         InitializeSidebar();
         InitializeLayout();
         InitializeVaults();
+        InitializeBulk();
 
         if ((vaultPath is not null && Directory.Exists(vaultPath) ? Path.GetFullPath(vaultPath) : _settings.StartupVault()) is { } startup)
         {
@@ -132,6 +133,8 @@ public sealed partial class MainWindow : Window
             VaultOpened(library);
             SelectTestCollection();
             RunTestSidebarAction();
+            RunBulkTestHook();
+            DrainDesktopFiles();
             if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_SEARCH") is { Length: > 0 } query)
             {
                 // UI tests: open Search Everything before the first layout pass.
@@ -273,6 +276,10 @@ public sealed partial class MainWindow : Window
         ShowSpecialView(special);
         ApplyCollectionVisibility();
         CloseCompactSidebar();
+        if (!_rebuildingSidebar)
+        {
+            TrackSidebarSelection();
+        }
         if (!_rebuildingSidebar && !tasks && special is null)
         {
             RefreshNotes();
@@ -319,6 +326,10 @@ public sealed partial class MainWindow : Window
 
     private void NoteList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (BulkSelectionChanged())
+        {
+            return;
+        }
         var note = (NoteList.SelectedItem as NoteItem)?.Note;
         // Re-selecting the open note after a list refresh keeps the editor as is.
         if (note is not null && _session is { } session && session.RelativePath == note.Path && !_reopenSelected)
@@ -378,6 +389,7 @@ public sealed partial class MainWindow : Window
         TrackOpenedNote(note.Path);
         RefreshInspector();
         UpdateSaveStatus();
+        if (session.RecoveryNotice is { } recovered) ShowStatus(session.RecoveryNeedsReview ? InfoBarSeverity.Warning : InfoBarSeverity.Informational, session.RecoveryNeedsReview ? "Retained drafts" : "Unsaved text restored", recovered);
     }
 
     private async Task CloseSessionAsync()

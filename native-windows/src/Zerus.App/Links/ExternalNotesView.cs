@@ -394,7 +394,7 @@ internal sealed partial class ExternalNotesView : UserControl
         if (_recovery.IsOpen && _draft is { } draft)
         {
             var when = (ExternalNotesReference + TimeSpan.FromSeconds(draft.Updated)).ToLocalTime();
-            _recovery.Message = $"Unsaved changes from {when:g} are kept on this PC." + (_snapshot is { } current && !current.Bytes.AsSpan().SequenceEqual(draft.Baseline) ? " The original changed since then." : string.Empty);
+            _recovery.Message = $"Unsaved changes from {Models.DateDisplay.DayTime(when)} are kept on this PC." + (_snapshot is { } current && !current.Bytes.AsSpan().SequenceEqual(draft.Baseline) ? " The original changed since then." : string.Empty);
             var restore = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 12) };
             restore.Children.Add(LinkUi.Button("Restore draft", () => RestoreDraft(draft)));
             restore.Children.Add(LinkUi.Button("Export draft…", () => LinkUi.Fire(ExportDraftAsync(entry))));

@@ -47,6 +47,7 @@ public sealed partial class MainWindow
             menu.Items.Add(entry);
         }
         var folder = item.Kind == CollectionKind.Folder ? item.Path : null;
+        AddOpenInTabItem(menu, item);
         switch (item.Kind)
         {
             case CollectionKind.Folder:
@@ -66,6 +67,7 @@ public sealed partial class MainWindow
             case CollectionKind.Trash:
                 Add("Empty Trash…", "", () => PurgeNotesAsync(null));
                 Add("Deleted Folders…", "", ShowDeletedFoldersAsync);
+                Add("Deleted Revisions…", "", ShowDeletedRevisionsAsync);
                 break;
             default:
                 Add("New Folder…", "", () => NewFolderAsync(null));
@@ -173,23 +175,14 @@ public sealed partial class MainWindow
     private async Task RenameFolderAsync(string folder)
     {
         if (_library is not { } library) return;
-        var destination = await AskForPathAsync("Rename or move folder", "Folder path", folder, "Rename",
-            "Change the name or the path (e.g. Archive/" + folder[(folder.LastIndexOf('/') + 1)..] + "). Links into the folder keep working, and its properties, icon, views and tasks follow it.");
-        if (destination is null || destination.Trim() == folder) return;
-        if (_session is { } session) await session.SaveAsync();
+        // Reviewed first (MacFolderReview): Bulk/FolderRenameDialog applies the reviewed plan.
+        var plan = await Bulk.FolderRenameDialog.ShowAsync(Content.XamlRoot, library.Root, folder, () => SaveForBulkAsync("Couldn't rename the folder"));
+        if (plan is null) return;
         try
         {
-            var target = FolderOperations.CleanForWindows(destination);
-            await Task.Run(() =>
-            {
-                var plan = FolderOperations.PrepareRename(library.Root, folder, target);
-                FolderOperations.ApplyRename(library.Root, plan);
-            });
+            var target = plan.Destination;
             // Tabs and collapsed state follow the folder.
-            foreach (var tab in _tabs.Tabs.ToList().Where(tab => tab.Value.StartsWith(folder + "/", StringComparison.Ordinal)))
-            {
-                _tabs.Retarget(tab, NavTab.Note(target + tab.Value[folder.Length..]));
-            }
+            RetargetFolderTabs(folder, target);
             if (_tabs.CollapsedFolders.Remove(folder)) _tabs.CollapsedFolders.Add(target);
             SaveTabs();
             SidebarFolderRenamed(folder, target);
@@ -315,7 +308,7 @@ public sealed partial class MainWindow
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(new TextBlock
             {
-                Text = $"{entry.Folder}\n{entry.Notes.Count} notes · deleted {entry.DeletedAt.ToLocalTime():g}",
+                Text = $"{entry.Folder}\n{entry.Notes.Count} notes · deleted {DateDisplay.DayTime(entry.DeletedAt)}",
                 TextWrapping = TextWrapping.Wrap,
             });
             var restore = new Button { Content = "Restore" };

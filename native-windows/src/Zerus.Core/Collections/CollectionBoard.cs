@@ -158,7 +158,7 @@ public static class CollectionBoard
 
     /// <summary><c>NativePropertyDefinition.validateValue</c> after the bulk
     /// planner's hidden/unsupported check.</summary>
-    private static void Validate(PropertyDefinition definition, AppleValue? value)
+    internal static void Validate(PropertyDefinition definition, AppleValue? value)
     {
         if (definition.Hidden || definition.Type == PropertyType.Unsupported)
         {

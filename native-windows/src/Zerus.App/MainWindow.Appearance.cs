@@ -1,5 +1,6 @@
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Zerus.App.Editor;
 using Zerus.App.Models;
@@ -26,6 +27,14 @@ public sealed partial class MainWindow
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
         SettingsWindow.Vault = () => _library is { } library ? (library.Root, library.FolderPaths()) : null;
+        // CLI metadata preparation rewrote notes: every window on that vault re-reads them.
+        SettingsWindow.MetadataApplied = root =>
+        {
+            foreach (var window in App.OpenWindows.OfType<MainWindow>().Where(window => window._library is { } open && string.Equals(open.Root, root, StringComparison.OrdinalIgnoreCase)))
+            {
+                window._watcher?.Signal();
+            }
+        };
         SettingsWindow.ShowSingle();
     }
 
@@ -38,6 +47,11 @@ public sealed partial class MainWindow
         });
         AppSettings.Changed += OnPreferencesChanged;
         Closed += (_, _) => AppSettings.Changed -= OnPreferencesChanged;
+        // Interface zoom scales everything below the drawn title bar (row 0).
+        if (Content is Grid layout)
+        {
+            InterfaceScale.AttachZoom(layout, firstRow: 1);
+        }
         if (Content is FrameworkElement root)
         {
             // ApplyPalette re-toggles RequestedTheme, which raises ActualThemeChanged

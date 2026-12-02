@@ -27,13 +27,14 @@ internal static class DesktopSettingsImport
         var width = Int(s, "noteWidth");
         var alignment = String(s, "noteAlignment");
         var appearance = String(s, "appearance");
-        if (!AppSettings.DateFormats.Contains(dateFormat) || !AppSettings.TextSizes.Contains(zoom) || !AppSettings.NoteWidths.Contains(width)
+        if (!AppSettings.DateFormats.Contains(dateFormat) || !AppSettings.ZoomOptions.Contains(zoom) || !AppSettings.NoteWidths.Contains(width)
             || alignment is not ("left" or "center") || appearance is not ("light" or "dark" or "system"))
         {
             throw new InvalidDataException("The export contains unsupported desktop settings. Nothing was changed.");
         }
         var light = Palette(s.GetProperty("lightTheme"));
         var dark = Palette(s.GetProperty("darkTheme"));
+        var saved = SavedThemes(s);
         var linkShortcuts = s.GetProperty("noteLinkShortcuts").GetBoolean();
         var codeBlocks = s.GetProperty("codeBlocks").GetBoolean();
         string? defaultFolder = null;
@@ -54,10 +55,12 @@ internal static class DesktopSettingsImport
         settings.DarkPalette = dark;
         settings.NoteLinkShortcuts = linkShortcuts;
         settings.CodeBlocks = codeBlocks;
+        settings.InterfaceZoom = zoom;
+        ThemeLibrary.Merge(saved);
         settings.Apply();
-        var skipped = new List<string> { "Interface zoom", "Saved themes" };
+        var skipped = new List<string>();
         if (vault.ValueKind == JsonValueKind.Object) skipped.Add("Folder order and kept-open folders");
-        return new Result((string[])["Date format", "Writing width and alignment", "Note link shortcuts", "Appearance", "Light and dark palettes"], skipped, string.IsNullOrEmpty(defaultFolder) ? null : defaultFolder);
+        return new Result((string[])["Date format", "Interface zoom", "Writing width and alignment", "Note link shortcuts", "Appearance", "Light and dark palettes", "Saved themes"], skipped, string.IsNullOrEmpty(defaultFolder) ? null : defaultFolder);
     }
 
     private static string String(JsonElement element, string name) =>
@@ -65,6 +68,31 @@ internal static class DesktopSettingsImport
 
     private static int Int(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : throw new InvalidDataException($"The export is missing {name}.");
+
+    /// <summary>Named palettes (MacDesktopSettingsSnapshot.savedThemes): at most
+    /// 100, valid unique names, complete palettes.</summary>
+    private static List<SavedTheme> SavedThemes(JsonElement settings)
+    {
+        var result = new List<SavedTheme>();
+        if (!settings.TryGetProperty("savedThemes", out var list) || list.ValueKind != JsonValueKind.Array) throw new InvalidDataException("The export is missing savedThemes.");
+        if (list.GetArrayLength() > 100) throw new InvalidDataException("The export contains unsupported desktop settings. Nothing was changed.");
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var theme in list.EnumerateArray())
+        {
+            string name;
+            try
+            {
+                name = ThemeLibrary.CheckedName(String(theme, "name"));
+            }
+            catch (ThemeLibrary.ThemeException error)
+            {
+                throw new InvalidDataException(error.Message);
+            }
+            if (!names.Add(name)) throw new InvalidDataException("The export contains duplicate saved theme names.");
+            result.Add(new SavedTheme { Name = name, Palette = Palette(theme.GetProperty("theme")) });
+        }
+        return result;
+    }
 
     /// <summary>A complete seven-role palette (MacDesktopSettingsSnapshot.palette).</summary>
     private static Dictionary<string, string> Palette(JsonElement element)

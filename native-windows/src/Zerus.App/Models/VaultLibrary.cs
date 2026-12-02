@@ -84,7 +84,7 @@ public sealed partial class NoteItem(ScannedNote note) : System.ComponentModel.I
         if (day == today) return time.ToString("t", CultureInfo.CurrentCulture);
         if (day == today.AddDays(-1)) return "Yesterday";
         if (day > today.AddDays(-7)) return time.ToString("dddd", CultureInfo.CurrentCulture);
-        return time.ToString("d", CultureInfo.CurrentCulture);
+        return DateDisplay.Day(time);
     }
 }
 

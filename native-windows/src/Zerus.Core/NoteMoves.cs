@@ -146,7 +146,7 @@ public static partial class NoteMoves
     /// <summary>The notes the Apple apps would scan: <c>.md</c> files outside
     /// hidden folders (Trash included), plus saved links and file notes in
     /// <c>.zerus/links</c> and <c>.zerus/files</c>, read from disk.</summary>
-    private static List<AppleNote> Snapshot(string root, IReadOnlyList<ScannedNote> scanned)
+    internal static List<AppleNote> Snapshot(string root, IReadOnlyList<ScannedNote> scanned)
     {
         var notes = new List<AppleNote>();
         var seen = new HashSet<string>(StringComparer.Ordinal);

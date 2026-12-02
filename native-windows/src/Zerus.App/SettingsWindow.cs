@@ -21,7 +21,9 @@ internal sealed partial class SettingsWindow : Window
     {
         Title = "Zerus Settings";
         SystemBackdrop = new MicaBackdrop();
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(820, 680));
+        // AppWindow sizes are physical pixels: scale the logical size by the display scale.
+        var scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
+        AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(860 * scale), (int)(720 * scale)));
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Zerus.ico"));
         var navigation = new NavigationView
         {
@@ -32,14 +34,17 @@ internal sealed partial class SettingsWindow : Window
             IsPaneToggleButtonVisible = false,
             Content = _scroller,
         };
-        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", ""), ("New notes", ""), ("CLI & agents", "") })
+        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", ""), ("New notes", ""), ("Properties pane", ""), ("Maintenance", ""), ("Version history", ""), ("CLI & agents", "") })
         {
             navigation.MenuItems.Add(new NavigationViewItem { Content = name, Tag = name, Icon = new FontIcon { Glyph = glyph } });
         }
         navigation.SelectionChanged += (_, args) => Show((args.SelectedItem as NavigationViewItem)?.Tag as string ?? "General");
         navigation.SelectedItem = navigation.MenuItems[0];
-        Content = navigation;
+        // Interface zoom scales the whole settings window (no drawn title bar here).
+        Content = InterfaceScale.Host(navigation);
         ApplyTheme();
+        _themedDark = WindowDark;
+        _scroller.LayoutUpdated += RethemePage;
         AppSettings.Changed += OnSettingsChanged;
         Closed += (_, _) =>
         {
@@ -63,7 +68,11 @@ internal sealed partial class SettingsWindow : Window
 
     private static AppSettings Settings => AppSettings.Current;
 
-    private void OnSettingsChanged(object? sender, EventArgs e) => ApplyTheme();
+    private void OnSettingsChanged(object? sender, EventArgs e)
+    {
+        ApplyTheme();
+        RefreshThemedPage();
+    }
 
     private void ApplyTheme()
     {
@@ -75,6 +84,7 @@ internal sealed partial class SettingsWindow : Window
 
     private void Show(string page)
     {
+        _currentPage = page;
         var panel = new StackPanel { Spacing = 6, MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Left };
         try
         {
@@ -83,6 +93,9 @@ internal sealed partial class SettingsWindow : Window
                 case "Appearance": BuildAppearance(panel); break;
                 case "Editor": BuildEditor(panel); break;
                 case "New notes": BuildNewNotes(panel); break;
+                case "Properties pane": BuildPropertiesPane(panel); break;
+                case "Maintenance": BuildMaintenance(panel); break;
+                case "Version history": BuildVersionHistory(panel); break;
             case "CLI & agents": BuildCli(panel); break;
                 default: BuildGeneral(panel); break;
             }
@@ -105,6 +118,7 @@ internal sealed partial class SettingsWindow : Window
         Header(panel, "Notes");
         Row(panel, "Default sort", "Used by note lists that have no sort of their own.",
             Choice(AppSettings.NoteSorts.Select(sort => (sort, sort)), Settings.DefaultSort, value => Settings.DefaultSort = value));
+        BuildFileAssociation(panel);
         Header(panel, "Import");
         var importResult = Caption(string.Empty);
         var import = new Button { Content = "Import Desktop Settings…" };
@@ -118,7 +132,7 @@ internal sealed partial class SettingsWindow : Window
             try
             {
                 var result = Models.DesktopSettingsImport.Apply(await File.ReadAllBytesAsync(file.Path), Settings);
-                var text = "Applied: " + string.Join(", ", result.Applied) + ". Not available here yet: " + string.Join(", ", result.Skipped) + ".";
+                var text = "Applied: " + string.Join(", ", result.Applied) + "." + (result.Skipped.Count > 0 ? " Not available here yet: " + string.Join(", ", result.Skipped) + "." : string.Empty);
                 if (result.DefaultFolder is { } folder && Vault?.Invoke() is { } vault)
                 {
                     Zerus.Core.NoteOperations.SetDefaultNoteFolder(vault.Root, folder);
@@ -147,10 +161,12 @@ internal sealed partial class SettingsWindow : Window
     {
         Header(panel, "Display");
         Row(panel, "Appearance", null, Segmented([("system", "System"), ("light", "Light"), ("dark", "Dark")], Settings.Appearance, value => Settings.Appearance = value));
+        BuildInterfaceScale(panel);
         Header(panel, "Colours");
         panel.Children.Add(Caption("Separate light and dark palettes. Pick a preset, or keep the Windows colours."));
         Row(panel, "Light palette", null, PaletteChoice(dark: false));
         Row(panel, "Dark palette", null, PaletteChoice(dark: true));
+        BuildColourEditor(panel);
         BuildSidebarItems(panel);
     }
 
@@ -199,12 +215,14 @@ internal sealed partial class SettingsWindow : Window
     private static void BuildEditor(StackPanel panel)
     {
         Header(panel, "Typography");
+        BuildSpacingPreset(panel);
         Row(panel, "Font", null, Segmented([("system", "System"), ("serif", "Serif"), ("rounded", "Rounded")], Settings.NoteFont, value => Settings.NoteFont = value));
         Row(panel, "Line height", null, Choice(AppSettings.LineHeights.Select(value => (Key(value), value.ToString("0.0", CultureInfo.CurrentCulture) + "×")), Key(Nearest(Settings.LineHeight, AppSettings.LineHeights)),
             value => Settings.LineHeight = double.Parse(value, CultureInfo.InvariantCulture)));
         Row(panel, "Paragraph spacing", "Space after each paragraph, relative to the text size.",
             Choice(AppSettings.ParagraphSpacings.Select(value => (Key(value), value == 0 ? "None" : value.ToString("0.##", CultureInfo.CurrentCulture) + " em")), Key(Nearest(Settings.ParagraphSpacing, AppSettings.ParagraphSpacings)),
                 value => Settings.ParagraphSpacing = double.Parse(value, CultureInfo.InvariantCulture)));
+        BuildAdvancedTypography(panel);
         Header(panel, "Layout");
         Row(panel, "Note size", "Resize note text and images independently of the interface. Saved formatting stays unchanged.",
             Choice(AppSettings.TextSizes.Select(size => (size.ToString(CultureInfo.InvariantCulture), size + "%")), Settings.NoteTextSize.ToString(CultureInfo.InvariantCulture),
@@ -289,7 +307,7 @@ internal sealed partial class SettingsWindow : Window
                 status.Text = error.Message;
             }
         };
-        Row(panel, "Command-line tool", @"Installs zerus.exe to %LOCALAPPDATA%\Programs\Zerusin and adds it to your PATH.", install);
+        Row(panel, "Command-line tool", @"Installs zerus.exe to %LOCALAPPDATA%\Programs\Zerus\bin and adds it to your PATH.", install);
         panel.Children.Add(status);
 
         Header(panel, "Agent skills");
@@ -345,8 +363,9 @@ internal sealed partial class SettingsWindow : Window
         controls2.Children.Add(name);
         controls2.Children.Add(makeDefault);
         controls2.Children.Add(register);
-        Row(panel, "Set up for CLI use", @"Adds this vault to %APPDATA%\zerusaults.json (shared with the CLI) and gives it a .zerus/vault.json identity.", controls2);
+        Row(panel, "Set up for CLI use", @"Adds this vault to %APPDATA%\zerus\vaults.json (shared with the CLI) and gives it a .zerus/vault.json identity.", controls2);
         panel.Children.Add(result);
+        BuildCliMetadata(panel, vault.Root);
     }
 
     private static string Key(double value) => value.ToString(CultureInfo.InvariantCulture);
@@ -367,7 +386,7 @@ internal sealed partial class SettingsWindow : Window
         Text = text,
         TextWrapping = TextWrapping.Wrap,
         Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-        Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+        Foreground = ThemeBrush("TextFillColorSecondaryBrush"),
         VerticalAlignment = VerticalAlignment.Center,
     };
 
@@ -378,12 +397,12 @@ internal sealed partial class SettingsWindow : Window
             Padding = new Thickness(16, 12, 16, 12),
             ColumnSpacing = 16,
             CornerRadius = new CornerRadius(6),
-            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            Background = ThemeBrush("CardBackgroundFillColorDefaultBrush"),
         };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 180 });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap });
+        text.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, Style = (Style)Application.Current.Resources["BodyTextBlockStyle"] });
         if (help is not null)
         {
             text.Children.Add(Caption(help));
@@ -423,10 +442,15 @@ internal sealed partial class SettingsWindow : Window
             group.Items.Add(new RadioButton { Content = label, Tag = value, MinWidth = 0 });
         }
         group.SelectedIndex = Math.Max(0, Array.FindIndex(options, option => option.Value == current));
+        // RadioButtons shows its selection only once loaded; check the button too.
+        if (group.Items[group.SelectedIndex] is RadioButton selected) selected.IsChecked = true;
+        // Loading re-raises the initial selection; only a new choice applies.
+        var chosen = options[group.SelectedIndex].Value;
         group.SelectionChanged += (_, _) =>
         {
-            if (group.SelectedItem is RadioButton { Tag: string value })
+            if (group.SelectedItem is RadioButton { Tag: string value } && value != chosen)
             {
+                chosen = value;
                 set(value);
                 Settings.Apply();
             }

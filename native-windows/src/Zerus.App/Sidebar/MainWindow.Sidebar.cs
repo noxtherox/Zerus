@@ -71,6 +71,9 @@ public sealed partial class MainWindow
         var icon = new MenuFlyoutItem { Text = "Change Icon…", Icon = new FontIcon { Glyph = "" } };
         icon.Click += async (_, _) => await ChangeFolderIconAsync(folder);
         menu.Items.Add(icon);
+        var properties = new MenuFlyoutItem { Text = "Folder Properties…", Icon = new FontIcon { Glyph = "" } };
+        properties.Click += (_, _) => ShowFolderProperties(folder);
+        menu.Items.Add(properties);
         var up = new MenuFlyoutItem { Text = "Move Up", Icon = new FontIcon { Glyph = "" }, IsEnabled = neighbors.Previous is not null };
         up.Click += (_, _) => MoveFolderInSidebar(folder, neighbors.Previous, before: true);
         menu.Items.Add(up);

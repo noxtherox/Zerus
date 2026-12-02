@@ -83,6 +83,7 @@ internal sealed partial class HistoryWindow : Window
         layout.Children.Add(right);
         layout.RequestedTheme = AppSettings.Current.Appearance switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         Content = layout;
+        InterfaceScale.Track(this);
         _ = LoadAsync();
     }
 
@@ -122,7 +123,7 @@ internal sealed partial class HistoryWindow : Window
     /// <summary>The label, else the local date and time (the Mac shows the raw timestamp).</summary>
     private static string DisplayTitle(HistoryEntry entry) =>
         entry.Kind == HistoryEntryKind.Revision ? entry.Title
-        : entry.Label ?? entry.Date?.ToLocalTime().ToString("f", System.Globalization.CultureInfo.CurrentCulture) ?? entry.Title;
+        : entry.Label ?? (entry.Date is { } date ? Models.DateDisplay.DayTime(date) : null) ?? entry.Title;
 
     private HistoryEntry? Selected => (_list.SelectedItem as ListViewItem)?.Tag as HistoryEntry;
 

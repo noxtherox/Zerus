@@ -4,18 +4,23 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.System;
 using Zerus.App.Models;
+using Zerus.App.Properties;
 using Zerus.Core;
+using Zerus.Core.Properties;
 
 namespace Zerus.App;
 
 /// <summary>
-/// The inspector (macOS ⌥⌘I, MacPropertiesPane): Properties, Outline and
-/// Backlinks for the open note. Property editing and the Revisions and
-/// Attachments sections are not ported yet.
+/// The inspector (macOS ⌥⌘I, MacWorkspaceView <c>inspectorView</c>):
+/// Properties, Revisions, Relations (with Backlinks), Outline and
+/// Attachments in the order and collapsed state shared by every device in
+/// <c>.zerus/properties-pane.json</c> (MacPropertiesPane), then the note's path.
 /// </summary>
 public sealed partial class MainWindow
 {
     private readonly Backlinks _backlinks = new();
+    private string? _paneIssue;
+    private bool _paneSaving;
 
     private void InitializeInspector()
     {
@@ -31,6 +36,7 @@ public sealed partial class MainWindow
             };
             root.KeyboardAccelerators.Add(accelerator);
         }
+        RegisterPropertiesPeer();
         ShowInspector(AppSettings.Current.InspectorOpen);
     }
 
@@ -53,7 +59,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Rebuilds the inspector for the open note (cheap; called after
-    /// opening, saving and outside changes).</summary>
+    /// opening, saving and outside changes). The pane layout is read again
+    /// each time, so changes from other devices and windows show up.</summary>
     private void RefreshInspector()
     {
         if (InspectorPane.Visibility != Visibility.Visible)
@@ -67,8 +74,125 @@ public sealed partial class MainWindow
             return;
         }
         var content = session.Document.Serialize();
+        var layout = PaneLayout.Default;
+        var ready = true;
+        try
+        {
+            layout = PropertiesPane.Read(library.Root);
+            if (!_paneSaving) _paneIssue = null;
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _paneIssue = error.Message;
+            ready = false;
+        }
+        if (_paneIssue is { } issue)
+        {
+            var problem = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 10) };
+            problem.Children.Add(new TextBlock { Text = issue, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.IndianRed) });
+            var refresh = new Button { Content = "Refresh pane layout" };
+            refresh.Click += (_, _) => { _paneIssue = null; RefreshInspector(); };
+            problem.Children.Add(refresh);
+            InspectorContent.Children.Add(problem);
+        }
+        foreach (var section in layout.Order)
+        {
+            if (section != layout.Order[0])
+            {
+                InspectorContent.Children.Add(new Border { Height = 1, Margin = new Thickness(0, 8, 0, 8), Background = Theme("DividerStrokeColorDefaultBrush") });
+            }
+            var collapsed = layout.Collapsed.Contains(section);
+            InspectorContent.Children.Add(SectionHeader(library.Root, layout, section, collapsed, ready));
+            if (collapsed) continue;
+            switch (section)
+            {
+                case PaneSection.Properties: PropertiesContent(library, session, content); break;
+                case PaneSection.Revisions: RevisionsContent(library, session, content); break;
+                case PaneSection.Relations: RelationsContent(library, session, content); break;
+                case PaneSection.Outline: OutlineContent(); break;
+                case PaneSection.Attachments: AttachmentsContent(library, session, content); break;
+            }
+        }
+        InspectorContent.Children.Add(new Border { Height = 1, Margin = new Thickness(0, 8, 0, 8), Background = Theme("DividerStrokeColorDefaultBrush") });
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        footer.Children.Add(new FontIcon { Glyph = "", FontSize = 11, Foreground = Theme("TextFillColorTertiaryBrush") });
+        footer.Children.Add(new TextBlock { Text = session.RelativePath, FontSize = 11, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Foreground = Theme("TextFillColorTertiaryBrush") });
+        InspectorContent.Children.Add(footer);
+    }
 
-        Section("Properties");
+    /// <summary>MacPaneHeader: click to collapse or expand; the ⋯ menu moves the section.</summary>
+    private Grid SectionHeader(string root, PaneLayout layout, PaneSection section, bool collapsed, bool ready)
+    {
+        var title = PaneLayout.Title(section);
+        var header = new Grid { Height = 26 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        label.Children.Add(new FontIcon { Glyph = collapsed ? "" : "", FontSize = 9 });
+        label.Children.Add(new TextBlock { Text = title.ToUpperInvariant(), FontSize = 10.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, CharacterSpacing = 80 });
+        var toggle = new Button
+        {
+            Content = label,
+            Padding = new Thickness(4, 2, 4, 2),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Foreground = Theme("TextFillColorSecondaryBrush"),
+            IsEnabled = ready && !_paneSaving,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, (collapsed ? "Expand " : "Collapse ") + title);
+        toggle.Click += async (_, _) => await ChangePaneAsync(root, new PaneChange.Collapse(section, !collapsed));
+        header.Children.Add(toggle);
+        var menu = new MenuFlyout();
+        var up = new MenuFlyoutItem { Text = "Move Up", IsEnabled = layout.Order[0] != section };
+        up.Click += async (_, _) => await ChangePaneAsync(root, new PaneChange.MoveBy(section, -1));
+        var down = new MenuFlyoutItem { Text = "Move Down", IsEnabled = layout.Order[^1] != section };
+        down.Click += async (_, _) => await ChangePaneAsync(root, new PaneChange.MoveBy(section, 1));
+        menu.Items.Add(up);
+        menu.Items.Add(down);
+        var options = new Button
+        {
+            Content = new FontIcon { Glyph = "", FontSize = 11 },
+            Padding = new Thickness(6, 2, 6, 2),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Opacity = 0.55,
+            Flyout = menu,
+            IsEnabled = ready && !_paneSaving,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(options, title + " section options");
+        ToolTipService.SetToolTip(options, "Move " + title);
+        Grid.SetColumn(options, 1);
+        header.Children.Add(options);
+        return header;
+    }
+
+    /// <summary>MacWorkspace.changePane: writes the shared layout, then every
+    /// window on the vault redraws its inspector.</summary>
+    private async Task ChangePaneAsync(string root, PaneChange change)
+    {
+        if (_paneSaving) return;
+        _paneSaving = true;
+        _paneIssue = null;
+        try
+        {
+            await Task.Run(() => PropertiesPane.Change(root, change));
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _paneIssue = error.Message;
+        }
+        finally
+        {
+            _paneSaving = false;
+        }
+        PropertiesUi.LayoutChanged(root);
+        RefreshInspector();
+    }
+
+    private void PropertiesContent(VaultLibrary library, global::Zerus.App.Editor.NoteSession session, string content)
+    {
         List<PropertyDefinition> definitions;
         try
         {
@@ -79,7 +203,8 @@ public sealed partial class MainWindow
             definitions = [];
             InspectorContent.Children.Add(Muted(error.Message));
         }
-        var fields = PropertyEditing.Fields(definitions, content);
+        // Relation properties live in the Relations section.
+        var fields = PropertyEditing.Fields(definitions, content).Where(field => field.Definition?.Type != PropertyType.Relation).ToList();
         if (fields.Count == 0)
         {
             InspectorContent.Children.Add(Muted("No properties"));
@@ -99,7 +224,7 @@ public sealed partial class MainWindow
             Grid.SetColumn(shown, 1);
             row.Children.Add(shown);
             var editable = !field.Complex && field.Type is not (PropertyType.Relation or PropertyType.Unsupported);
-            ToolTipService.SetToolTip(row, editable ? "Edit " + field.Name : field.Type == PropertyType.Relation ? "Relations are edited with the paired editor on Mac or iPhone for now." : "Edit this value in a text editor.");
+            ToolTipService.SetToolTip(row, editable ? "Edit " + field.Name : "Edit this value in a text editor.");
             if (editable)
             {
                 row.PointerEntered += (_, _) => row.Background = Theme("SubtleFillColorSecondaryBrush");
@@ -111,8 +236,188 @@ public sealed partial class MainWindow
         var add = LinkButton("+ Add property", new Thickness(0, 4, 0, 0));
         add.Click += async (_, _) => await EditPropertyAsync(null);
         InspectorContent.Children.Add(add);
+    }
 
-        Section("Outline");
+    /// <summary>MacInspectorRevisionCard: the current revision and Version History.</summary>
+    private void RevisionsContent(VaultLibrary library, global::Zerus.App.Editor.NoteSession session, string content)
+    {
+        InspectorRevisions revisions;
+        try
+        {
+            revisions = InspectorData.Revisions(library.Root, session.RelativePath, content);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            revisions = new InspectorRevisions(null, null, 0, error.Message);
+        }
+        if (revisions.Issue is not null)
+        {
+            InspectorContent.Children.Add(Muted("Revisions unavailable — browse for details"));
+        }
+        var card = new Grid { ColumnSpacing = 8 };
+        card.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        card.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        card.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        card.Children.Add(new FontIcon { Glyph = "", FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Foreground = Theme("TextFillColorSecondaryBrush") });
+        var text = new StackPanel { Spacing = 1 };
+        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        line.Children.Add(new TextBlock { Text = revisions.CurrentNumber is { } number ? $"Revision {number}" : "No revisions yet", FontWeight = Microsoft.UI.Text.FontWeights.Medium });
+        if (revisions.CurrentNumber is not null)
+        {
+            line.Children.Add(new Border
+            {
+                Padding = new Thickness(5, 0, 5, 1),
+                CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x2E, 0x2E, 0xA0, 0x43)),
+                Child = new TextBlock { Text = "Current", FontSize = 10.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(Microsoft.UI.Colors.SeaGreen) },
+            });
+        }
+        text.Children.Add(line);
+        if (revisions.Date is { } date) text.Children.Add(new TextBlock { Text = DateDisplay.DayTime(date), FontSize = 11, Foreground = Theme("TextFillColorTertiaryBrush") });
+        Grid.SetColumn(text, 1);
+        card.Children.Add(text);
+        if (revisions.Count > 1)
+        {
+            var count = new TextBlock { Text = revisions.Count.ToString(System.Globalization.CultureInfo.CurrentCulture), FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Foreground = Theme("TextFillColorTertiaryBrush") };
+            Grid.SetColumn(count, 2);
+            card.Children.Add(count);
+        }
+        var browse = new Button
+        {
+            Content = card,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(9, 7, 9, 7),
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(browse, "Browse revisions");
+        browse.Click += (_, _) => ShowHistory(session);
+        InspectorContent.Children.Add(browse);
+        var history = LinkButton("Automatic history", new Thickness(0, 4, 0, 0));
+        history.Click += (_, _) => ShowHistory(session);
+        InspectorContent.Children.Add(history);
+    }
+
+    /// <summary>Relations (MacWorkspaceView <c>relationsContent</c>): each
+    /// visible relation with its linked notes, then Backlinks.</summary>
+    private void RelationsContent(VaultLibrary library, global::Zerus.App.Editor.NoteSession session, string content)
+    {
+        if (_relationUndo is { } undo && undo.Root == library.Root && undo.SourcePath == session.RelativePath)
+        {
+            var banner = new Grid { ColumnSpacing = 6, Padding = new Thickness(8, 6, 8, 6), CornerRadius = new CornerRadius(7), Background = Theme("SubtleFillColorSecondaryBrush"), Margin = new Thickness(0, 0, 0, 4) };
+            banner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            banner.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            banner.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            banner.Children.Add(new TextBlock { Text = $"Removed “{undo.Title}” from {undo.Relation}", TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Theme("TextFillColorSecondaryBrush") });
+            var again = new HyperlinkButton { Content = "Undo", Padding = new Thickness(4, 0, 4, 0) };
+            ToolTipService.SetToolTip(again, "Link this note again on both sides");
+            again.Click += async (_, _) => await UndoRelationRemovalAsync();
+            Grid.SetColumn(again, 1);
+            banner.Children.Add(again);
+            var dismiss = new Button { Content = new FontIcon { Glyph = "", FontSize = 9 }, Padding = new Thickness(4), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0) };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dismiss, "Dismiss");
+            dismiss.Click += (_, _) => { _relationUndo = null; RefreshInspector(); };
+            Grid.SetColumn(dismiss, 2);
+            banner.Children.Add(dismiss);
+            InspectorContent.Children.Add(banner);
+        }
+        List<(FolderProperty Definition, List<RelationTarget> Targets)> relations;
+        try
+        {
+            relations = InspectorData.Relations(library.Root, session.RelativePath, content, library.All);
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            relations = [];
+            InspectorContent.Children.Add(Muted(error.Message));
+        }
+        foreach (var (definition, targets) in relations)
+        {
+            var name = definition.Name;
+            InspectorContent.Children.Add(GroupHeader(name, targets.Count, "", () => _ = EditRelationAsync(name)));
+            if (targets.Count == 0)
+            {
+                InspectorContent.Children.Add(Muted("None linked"));
+            }
+            foreach (var target in targets)
+            {
+                InspectorContent.Children.Add(NoteLink(target.Title, target.Folder is { } folder ? (folder.Length == 0 ? "Vault root" : folder) : "Unavailable", target.Path,
+                    remove: () => _ = RemoveRelationTargetAsync(name, target), removeHelp: "Remove from " + name));
+            }
+        }
+        var sources = _backlinks.Find(library.All, session.RelativePath);
+        InspectorContent.Children.Add(GroupHeader("Backlinks", sources.Count, "", null));
+        if (sources.Count == 0)
+        {
+            InspectorContent.Children.Add(Muted("No notes link here yet"));
+        }
+        foreach (var source in sources.OrderBy(note => note.Title, StringComparer.CurrentCultureIgnoreCase))
+        {
+            InspectorContent.Children.Add(NoteLink(source.Title, source.Folder.Length == 0 ? "Vault root" : source.Folder, source.Path, null, null));
+        }
+    }
+
+    /// <summary>MacInspectorGroupHeader: icon, name, count and an optional edit (+) button.</summary>
+    private static Grid GroupHeader(string title, int count, string glyph, Action? edit)
+    {
+        var header = new Grid { ColumnSpacing = 5, Margin = new Thickness(4, 6, 0, 2) };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(new FontIcon { Glyph = glyph, FontSize = 11, Foreground = Theme("TextFillColorSecondaryBrush") });
+        var text = new TextBlock { Text = count > 0 ? $"{title}  {count}" : title, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Theme("TextFillColorSecondaryBrush"), TextTrimming = TextTrimming.CharacterEllipsis };
+        Grid.SetColumn(text, 1);
+        header.Children.Add(text);
+        if (edit is not null)
+        {
+            var button = new Button { Content = new FontIcon { Glyph = "", FontSize = 11 }, Padding = new Thickness(4), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0) };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "Edit " + title);
+            ToolTipService.SetToolTip(button, "Edit " + title);
+            button.Click += (_, _) => edit();
+            Grid.SetColumn(button, 2);
+            header.Children.Add(button);
+        }
+        return header;
+    }
+
+    /// <summary>MacInspectorNoteLink: a linked note (title and folder) that
+    /// opens it, with a remove button for relation values.</summary>
+    private Grid NoteLink(string title, string detail, string? path, Action? remove, string? removeHelp)
+    {
+        var row = new Grid { ColumnSpacing = 4, Margin = new Thickness(0, 1, 0, 1) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var text = new StackPanel { Spacing = 1 };
+        var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        top.Children.Add(new FontIcon { Glyph = path is null ? "" : "", FontSize = 11, Foreground = path is null ? new SolidColorBrush(Microsoft.UI.Colors.Orange) : Theme("AccentTextFillColorPrimaryBrush") });
+        top.Children.Add(new TextBlock { Text = title, FontWeight = Microsoft.UI.Text.FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
+        text.Children.Add(top);
+        text.Children.Add(new TextBlock { Text = detail, FontSize = 11, Foreground = Theme("TextFillColorTertiaryBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(17, 0, 0, 0) });
+        var open = new Button
+        {
+            Content = text,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(8, 5, 8, 5),
+            IsEnabled = path is not null,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open, title);
+        ToolTipService.SetToolTip(open, path ?? "This link could not be found in the vault.");
+        if (path is not null) open.Click += (_, _) => ActivateNotePath(path);
+        row.Children.Add(open);
+        if (remove is not null)
+        {
+            var button = new Button { Content = new FontIcon { Glyph = "", FontSize = 11 }, Padding = new Thickness(6), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, removeHelp ?? "Remove relation");
+            ToolTipService.SetToolTip(button, removeHelp);
+            button.Click += (_, _) => remove();
+            Grid.SetColumn(button, 1);
+            row.Children.Add(button);
+        }
+        return row;
+    }
+
+    private void OutlineContent()
+    {
         var headings = Editor.Headings();
         if (headings.Count == 0)
         {
@@ -124,20 +429,95 @@ public sealed partial class MainWindow
             button.Click += (_, _) => Editor.RevealBlock(index);
             InspectorContent.Children.Add(button);
         }
+    }
 
-        Section("Backlinks");
-        var sources = _backlinks.Find(library.All, session.RelativePath);
-        if (sources.Count == 0)
+    /// <summary>Attachments (MacInspectorFileRow): local files the note links
+    /// to and file-note backups; Add file and Images.</summary>
+    private void AttachmentsContent(VaultLibrary library, global::Zerus.App.Editor.NoteSession session, string content)
+    {
+        var attachments = InspectorData.Attachments(content);
+        if (attachments.Count == 0)
         {
-            InspectorContent.Children.Add(Muted("No notes link here yet"));
+            InspectorContent.Children.Add(Muted("No attachments"));
         }
-        foreach (var source in sources.OrderBy(note => note.Title, StringComparer.CurrentCultureIgnoreCase))
+        foreach (var attachment in attachments)
         {
-            var button = LinkButton(source.Title, new Thickness(0));
-            ToolTipService.SetToolTip(button, source.Path);
-            var path = source.Path;
-            button.Click += (_, _) => ActivateNotePath(path);
+            var extension = Path.GetExtension(attachment.Name).ToLowerInvariant();
+            var glyph = extension switch
+            {
+                ".png" or ".jpg" or ".jpeg" or ".gif" or ".heic" or ".webp" or ".svg" => "",
+                ".pdf" => "",
+                ".mov" or ".mp4" or ".m4v" => "",
+                ".mp3" or ".m4a" or ".wav" => "",
+                ".zip" => "",
+                _ => "",
+            };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 11, Foreground = Theme("TextFillColorSecondaryBrush") });
+            row.Children.Add(new TextBlock { Text = attachment.Name + (attachment.Backup ? " (backup)" : string.Empty), TextTrimming = TextTrimming.CharacterEllipsis });
+            var button = new Button
+            {
+                Content = row,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(6, 3, 6, 3),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new Thickness(0),
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, attachment.Name);
+            ToolTipService.SetToolTip(button, attachment.Reference);
+            var item = attachment;
+            var notePath = session.RelativePath;
+            button.Click += (_, _) => OpenAttachment(library.Root, notePath, item);
             InspectorContent.Children.Add(button);
+        }
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(0, 4, 0, 0) };
+        var attach = LinkButton("Add file", new Thickness(0));
+        attach.HorizontalAlignment = HorizontalAlignment.Left;
+        attach.Click += async (_, _) => await AttachFileAsync(session);
+        actions.Children.Add(attach);
+        var images = LinkButton("Images", new Thickness(0));
+        images.HorizontalAlignment = HorizontalAlignment.Left;
+        images.Click += async (_, _) =>
+        {
+            await session.SaveAsync();
+            var window = new ImagesWindow(library.Root, session.RelativePath, async () =>
+            {
+                if (!ReferenceEquals(session, _session)) return;
+                await session.ReloadAsync();
+                Editor.Reload();
+                UpdateSaveStatus();
+                NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
+            });
+            if (App.Automation) window.AppWindow.Show(activateWindow: false);
+            else window.Activate();
+        };
+        actions.Children.Add(images);
+        InspectorContent.Children.Add(actions);
+    }
+
+    private void OpenAttachment(string root, string notePath, InspectorAttachment attachment)
+    {
+        var full = attachment.Backup
+            ? Path.Combine(root, attachment.Reference.Replace('/', Path.DirectorySeparatorChar))
+            : VaultFiles.ResourceCandidates(attachment.Reference, notePath, root).FirstOrDefault(File.Exists);
+        if (full is null || !File.Exists(full))
+        {
+            ShowStatus(InfoBarSeverity.Warning, "File unavailable", $"{attachment.Reference} could not be found in the vault.");
+            return;
+        }
+        if (Links.DocumentPreview.CanPreview(full))
+        {
+            Links.PreviewWindow.Show(full, attachment.Reference);
+            return;
+        }
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(full) { UseShellExecute = true })?.Dispose();
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't open the file", error.Message);
         }
     }
 
@@ -215,7 +595,7 @@ public sealed partial class MainWindow
             }
             else if (kind == PropertyType.Date)
             {
-                date = new CalendarDatePicker { Header = "Date", PlaceholderText = AppSettings.Current.DateFormat };
+                date = new CalendarDatePicker { Header = "Date", PlaceholderText = AppSettings.Current.DateFormat, DateFormat = DateDisplay.PickerFormat };
                 if (field?.Display is { } day && PropertyEditing.ParseDay(day, AppSettings.Current.DateFormat) is { } iso)
                 {
                     date.Date = new DateTimeOffset(DateTime.ParseExact(iso, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));

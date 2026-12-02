@@ -45,6 +45,7 @@ internal sealed partial class PrintWindow : Window
         layout.Children.Add(_view);
         layout.RequestedTheme = AppSettings.Current.Appearance switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         Content = layout;
+        InterfaceScale.Track(this);
         _ = LoadAsync();
     }
 

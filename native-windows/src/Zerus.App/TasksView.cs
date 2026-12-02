@@ -51,7 +51,7 @@ internal sealed partial class TasksView : UserControl
 
         var add = new Button { Content = "New Task", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         add.Click += async (_, _) => await EditAsync(null);
-        var lists = new Button { Content = "Lists…" };
+        var lists = new Button { Content = "Lists & categories…" };
         lists.Click += async (_, _) => await ManageListsAsync();
 
         var header = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
@@ -63,6 +63,7 @@ internal sealed partial class TasksView : UserControl
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         buttons.Children.Add(lists);
         buttons.Children.Add(add);
+        InitializeExtras(buttons);
         Grid.SetColumn(buttons, 1);
         header.Children.Add(buttons);
         var filters = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
@@ -159,7 +160,9 @@ internal sealed partial class TasksView : UserControl
             Opacity = task.Completed ? 0.6 : 1,
         });
         var meta = new List<string>();
-        if (task.DueDate.Length > 0) meta.Add("Due " + PropertyEditing.FormatDay(task.DueDate, AppSettings.Current.DateFormat));
+        if (task.Date.Length > 0) meta.Add("Scheduled " + DateDisplay.Display(task.Date));
+        if (task.DueDate.Length > 0) meta.Add("Due " + DateDisplay.Display(task.DueDate));
+        if (task.Completed && task.CompletedAt is { } completed) meta.Add("Completed " + DateDisplay.Day(completed));
         if (task.Priority is { Length: > 0 } priority && priority != "none") meta.Add(CultureInfo.CurrentCulture.TextInfo.ToTitleCase(priority) + " priority");
         meta.Add(TaskViews.ListName(data, task.ListId));
         if (task.Category.Length > 0) meta.Add(task.Category);
@@ -173,31 +176,36 @@ internal sealed partial class TasksView : UserControl
         return row;
     }
 
-    private async Task ApplyAsync(TaskChange change)
+    private async Task<bool> ApplyAsync(TaskChange change)
     {
         try
         {
             var root = _root;
             _data = await Task.Run(() => TaskStore.Change(root, change));
             Reload();
+            return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or EditException)
         {
             _status.Text = error.Message;
             Reload();
+            return false;
         }
     }
 
     /// <summary>The task editor sheet (MacTasksView): title, due date,
     /// priority, list, category, supporting notes, delete.</summary>
-    private async Task EditAsync(VaultTask? existing)
+    private async Task EditAsync(VaultTask? existing, TaskDraft? recovered = null)
     {
         if (_data is not { } data) return;
         var task = existing?.Clone() ?? VaultTask.Create(listId: (_list.SelectedItem as ComboBoxItem)?.Tag is string id && id != "*" ? id : string.Empty);
+        // Unsaved edits are kept as a private draft on this PC (TasksView.Extras.cs).
+        var session = DraftSession(task, existing, recovered);
+        task = session.Task;
         var panel = new StackPanel { Spacing = 10, MinWidth = 420 };
         var title = new TextBox { Header = "Title", Text = task.Title };
         panel.Children.Add(title);
-        var due = new CalendarDatePicker { Header = "Due date", PlaceholderText = "None" };
+        var due = new CalendarDatePicker { Header = "Due date", PlaceholderText = "None", DateFormat = DateDisplay.PickerFormat };
         if (VaultTask.IsValidDay(task.DueDate))
         {
             due.Date = new DateTimeOffset(DateTime.ParseExact(task.DueDate, "yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -218,19 +226,7 @@ internal sealed partial class TasksView : UserControl
         var category = new ComboBox { Header = "Category", MinWidth = 200, IsEditable = true, Text = task.Category };
         foreach (var name in data.Categories) category.Items.Add(name);
         panel.Children.Add(category);
-        var notes = _notes();
-        var linked = task.LinkedNoteIds.Select(token => TaskNotes.Resolve(token, notes)).OfType<ScannedNote>().ToList();
-        if (linked.Count > 0)
-        {
-            panel.Children.Add(new TextBlock { Text = "Supporting notes", Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"] });
-            foreach (var note in linked)
-            {
-                var link = new HyperlinkButton { Content = note.Title, Padding = new Thickness(0) };
-                var path = note.Path;
-                link.Click += (_, _) => _openNote(path);
-                panel.Children.Add(link);
-            }
-        }
+        var supporting = SupportingNotes(panel, task, _notes());
         var issue = new TextBlock { Foreground = new SolidColorBrush(Microsoft.UI.Colors.IndianRed), TextWrapping = TextWrapping.Wrap };
         panel.Children.Add(issue);
         var dialog = new ContentDialog
@@ -252,19 +248,32 @@ internal sealed partial class TasksView : UserControl
                 args.Cancel = true;
             }
         };
+        if (session.Recovered) issue.Text = "Recovered from a draft on this PC. Save to update your vault.";
         var result = await dialog.ShowAsync();
         if (result == ContentDialogResult.Secondary && existing is not null)
         {
-            await ApplyAsync(new TaskChange.Save(task, Delete: true));
+            if (await ApplyAsync(new TaskChange.Save(task, Delete: true))) session.Discard();
+            UpdateDraftsButton();
             return;
         }
-        if (result != ContentDialogResult.Primary) return;
-        task.Title = title.Text.Trim();
-        task.DueDate = due.Date is { } date ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : string.Empty;
-        task.Priority = (priority.SelectedItem as ComboBoxItem)?.Tag as string ?? "none";
-        task.ListId = (list.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
-        task.Category = (category.Text ?? string.Empty).Trim();
-        await ApplyAsync(new TaskChange.Save(task));
+        void Fill(VaultTask edited)
+        {
+            edited.Title = title.Text.Trim();
+            edited.DueDate = due.Date is { } date ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : string.Empty;
+            edited.Priority = (priority.SelectedItem as ComboBoxItem)?.Tag as string ?? "none";
+            edited.ListId = (list.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+            edited.Category = (category.Text ?? string.Empty).Trim();
+            if (!edited.LinkedNoteIds.SequenceEqual(supporting(), StringComparer.Ordinal)) edited.LinkedNoteIds = supporting();
+        }
+        if (result != ContentDialogResult.Primary)
+        {
+            KeepDraft(session, Fill);
+            return;
+        }
+        Fill(task);
+        if (await ApplyAsync(new TaskChange.Save(task))) session.Committed(task);
+        else KeepDraft(session, Fill);
+        UpdateDraftsButton();
     }
 
     /// <summary>Lists (MacTaskCollectionsView): create, rename, delete; rename the default list.</summary>
@@ -275,7 +284,7 @@ internal sealed partial class TasksView : UserControl
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Task lists",
+            Title = "Lists & categories",
             Content = panel,
             CloseButtonText = "Done",
             RequestedTheme = ActualTheme,
@@ -328,6 +337,7 @@ internal sealed partial class TasksView : UserControl
         };
         create.Children.Add(add);
         panel.Children.Add(create);
+        AddCategoryRows(panel, dialog, data);
         await dialog.ShowAsync();
     }
 }

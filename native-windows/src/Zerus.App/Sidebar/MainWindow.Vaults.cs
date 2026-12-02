@@ -57,6 +57,7 @@ public sealed partial class MainWindow
         }
         var current = _library?.Root;
         Add("Open Vault…", "", () => OpenVault_Click(this, new RoutedEventArgs()));
+        Add("Note Recovery Drafts…", "", ShowNoteRecovery, current is not null);
         Add("Change Vault Icon…", "", () => { if (current is not null) _ = ChangeVaultIconAsync(current); }, current is not null);
         Add("Manage Vaults…", "", () => _ = ManageVaultsAsync());
         var recents = RecentVaults.Stored();

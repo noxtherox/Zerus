@@ -1,3 +1,4 @@
+using Zerus.App.Recovery;
 using Microsoft.UI.Dispatching;
 using Zerus.Core;
 using Zerus.Core.Editing;
@@ -57,6 +58,7 @@ public sealed partial class NoteSession : IDisposable
         _timer.Stop();
         LastError = message;
         SetState(SaveState.Conflict);
+        TrackDraft();
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -73,7 +75,9 @@ public sealed partial class NoteSession : IDisposable
     {
         var absolute = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
         var content = await VaultFiles.ReadTextAsync(absolute).ConfigureAwait(true);
-        return new NoteSession(root, relativePath, absolute, content, dispatcher);
+        var session = new NoteSession(root, relativePath, absolute, content, dispatcher);
+        await session.ResumeDraftAsync().ConfigureAwait(true);
+        return session;
     }
 
     /// <summary>Call after every edit to the document.</summary>
@@ -89,6 +93,7 @@ public sealed partial class NoteSession : IDisposable
         {
             _timer.Start();
         }
+        TrackDraft();
     }
 
     /// <summary>Writes pending changes now (note switch, window close).</summary>
@@ -138,6 +143,7 @@ public sealed partial class NoteSession : IDisposable
                 _savedContent = content;
                 LastError = null;
                 SetState(HasUnsavedChanges ? SaveState.Pending : SaveState.Saved);
+                TrackDraft();
                 if (State == SaveState.Pending)
                 {
                     _timer.Start();
@@ -166,12 +172,16 @@ public sealed partial class NoteSession : IDisposable
     public async Task ReloadAsync()
     {
         _timer.Stop();
+        // Discarding unsaved text keeps its recovery draft for review.
+        var keepDraft = HasUnsavedChanges;
         var content = await VaultFiles.ReadTextAsync(AbsolutePath).ConfigureAwait(true);
         _savedContent = content;
         _revision = Metadata.ContentRevision(content);
         Document = BlockDocument.Parse(content);
         LastError = null;
         SetState(SaveState.Saved);
+        if (keepDraft && KeepsDrafts) NoteDraftQueue.Retire(Root, RelativePath);
+        else TrackDraft();
     }
 
     private void SetState(SaveState state)

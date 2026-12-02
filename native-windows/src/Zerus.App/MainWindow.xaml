@@ -329,12 +329,16 @@
                 </Grid.ColumnDefinitions>
                 <TextBox x:Name="SearchQuery" Grid.ColumnSpan="2" PlaceholderText="Search notes, files and saved links" FontSize="18"
                          TextChanging="SearchQuery_TextChanging" PreviewKeyDown="SearchQuery_PreviewKeyDown" />
-                <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="10">
+                <local:SearchFilterPanel Grid.Row="1" Grid.ColumnSpan="2" xmlns:local="using:Zerus.App">
                     <ComboBox x:Name="SearchKind" MinWidth="130" SelectionChanged="SearchFilter_Changed" />
                     <ComboBox x:Name="SearchFolder" MinWidth="160" SelectionChanged="SearchFilter_Changed" />
                     <ComboBox x:Name="SearchDays" MinWidth="130" SelectionChanged="SearchFilter_Changed" />
+                    <ComboBox x:Name="SearchProperty" MinWidth="140" SelectionChanged="SearchFilter_Changed" AutomationProperties.Name="Property" />
+                    <TextBox x:Name="SearchValue" Width="130" PlaceholderText="Exact value" Visibility="Collapsed" TextChanged="SearchValue_TextChanged" AutomationProperties.Name="Exact value" />
+                    <ComboBox x:Name="SearchStatus" MinWidth="120" Visibility="Collapsed" SelectionChanged="SearchFilter_Changed" AutomationProperties.Name="Task status" />
+                    <ComboBox x:Name="SearchPriority" MinWidth="120" Visibility="Collapsed" SelectionChanged="SearchFilter_Changed" AutomationProperties.Name="Task priority" />
                     <CheckBox x:Name="SearchArchived" Content="Include archived" Click="SearchFilter_Changed" />
-                </StackPanel>
+                </local:SearchFilterPanel>
                 <TextBlock x:Name="SearchSummary" Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" />
                 <ListView x:Name="SearchResults" Grid.Row="3" SelectionMode="Single" SelectionChanged="SearchResults_SelectionChanged"
                           IsItemClickEnabled="True" ItemClick="SearchResults_ItemClick" />

@@ -33,6 +33,20 @@ internal static class EditorStyle
 
     public static bool Centered => Settings.NoteAlignment != "left";
 
+    // ---- MacTypography extras (Settings › Editor › Advanced typography) ----
+
+    /// <summary>Justified body text (headings stay left-aligned).</summary>
+    public static bool Justified => Settings.NoteJustified;
+
+    /// <summary>First-line indent of root body paragraphs, in pixels.</summary>
+    public static double FirstLineIndent => BodySize * Settings.NoteFirstLineIndent;
+
+    /// <summary>Extra space above headings, in pixels.</summary>
+    public static double HeadingSpacing => BodySize * Settings.NoteHeadingSpacing;
+
+    /// <summary>Space after a list item: 2 px when lists are tight, else the paragraph spacing.</summary>
+    public static double ListItemSpacing => Settings.NoteTightLists ? 2 * Scale : Math.Max(2 * Scale, ParagraphSpacing / 2);
+
     /// <summary>The active light/dark palette (colour roles), or null for system colours.</summary>
     public static Dictionary<string, string>? Palette { get; set; }
 

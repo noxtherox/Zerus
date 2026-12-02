@@ -34,6 +34,7 @@ internal sealed partial class ImagesWindow : Window
         var scroller = new ScrollViewer { Content = _panel };
         scroller.RequestedTheme = AppSettings.Current.Appearance switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         Content = scroller;
+        InterfaceScale.Track(this);
         _ = RefreshAsync();
     }
 

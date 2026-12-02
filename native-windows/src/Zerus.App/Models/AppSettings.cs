@@ -6,7 +6,7 @@ namespace Zerus.App.Models;
 
 /// <summary>Per-device preferences for the WinUI app, stored privately under
 /// <c>%LOCALAPPDATA%\Zerus\WinUI</c>. Never written into a vault.</summary>
-public sealed class AppSettings
+public sealed partial class AppSettings
 {
     public string? LastVaultPath { get; set; }
 

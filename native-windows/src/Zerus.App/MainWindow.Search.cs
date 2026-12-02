@@ -78,6 +78,7 @@ public sealed partial class MainWindow
                 SearchDays.Items.Add(new ComboBoxItem { Content = label, Tag = days });
             }
             SearchDays.SelectedIndex = 0;
+            FillSearchTaskFilters();
         }
         _buildingSearchFilters = false;
         SearchOverlay.Visibility = Visibility.Visible;
@@ -143,6 +144,10 @@ public sealed partial class MainWindow
             Days = (SearchDays.SelectedItem as ComboBoxItem)?.Tag is int days ? days : 0,
             IncludeArchived = SearchArchived.IsChecked == true,
             Folder = (SearchFolder.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty,
+            Property = SearchPropertyFilter,
+            Value = SearchPropertyFilter.Length == 0 ? string.Empty : SearchValue.Text.Trim(),
+            Status = SearchTaskFilter(SearchStatus),
+            Priority = SearchTaskFilter(SearchPriority),
         };
         SearchResult result;
         try
@@ -156,11 +161,9 @@ public sealed partial class MainWindow
         }
         // Folder filter choices come from the results' folders.
         _buildingSearchFilters = true;
-        var folder = filters.Folder;
-        SearchFolder.Items.Clear();
-        SearchFolder.Items.Add(new ComboBoxItem { Content = "All folders", Tag = string.Empty });
-        foreach (var name in result.Folders) SearchFolder.Items.Add(new ComboBoxItem { Content = name, Tag = name });
-        SearchFolder.SelectedItem = SearchFolder.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == folder) ?? SearchFolder.Items[0];
+        RefillSearchChoices(SearchFolder, "All folders", result.Folders.ToList());
+        FillSearchProperties(result);
+        ShowSearchTaskFilters();
         _buildingSearchFilters = false;
 
         SearchSummary.Text = result.BrowsingRecent

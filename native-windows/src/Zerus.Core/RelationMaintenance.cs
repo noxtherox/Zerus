@@ -478,7 +478,7 @@ public static partial class NoteMoves
 
     /// <summary>Port of <c>NativeRelationSnapshot</c>: one relation field of
     /// one note against a fixed set of notes and definitions.</summary>
-    private sealed class RelationView(List<AppleNote> notes, Dictionary<string, object?>? schema, string sourcePath, string name)
+    internal sealed class RelationView(List<AppleNote> notes, Dictionary<string, object?>? schema, string sourcePath, string name)
     {
         public List<AppleNote> Notes { get; } = notes;
         public Dictionary<string, object?>? Schema { get; } = schema;
@@ -519,7 +519,7 @@ public static partial class NoteMoves
     /// <summary>Port of <c>NativeRelationPlanner</c>: rewrites one relation
     /// field and every reciprocal field it implies, creating or pairing
     /// inverse definitions as needed.</summary>
-    private sealed class RelationPlanner
+    internal sealed class RelationPlanner
     {
         private readonly RelationView _view;
         private readonly Func<string> _newId;

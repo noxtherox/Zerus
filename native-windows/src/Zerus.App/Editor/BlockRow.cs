@@ -91,13 +91,14 @@ internal sealed partial class BlockRow : Grid
         _content.CornerRadius = new CornerRadius(0);
         Margin = new Thickness(block.IsListItem ? block.Indent * 8 : 0, 0, 0, 0);
         var scale = EditorStyle.Scale;
-        var after = block.IsListItem ? 2 * scale : Math.Max(2 * scale, EditorStyle.ParagraphSpacing / 2);
+        var after = block.IsListItem ? EditorStyle.ListItemSpacing : Math.Max(2 * scale, EditorStyle.ParagraphSpacing / 2);
         Padding = block.Kind switch
         {
-            BlockKind.Heading => new Thickness(0, (block.HeadingLevel <= 2 ? 14 : 8) * scale, 0, 4 * scale),
+            BlockKind.Heading => new Thickness(0, (block.HeadingLevel <= 2 ? 14 : 8) * scale + EditorStyle.HeadingSpacing, 0, 4 * scale),
             BlockKind.Code or BlockKind.Table => new Thickness(0, 6 * scale, 0, 6 * scale),
             BlockKind.Rule => new Thickness(0, 12 * scale, 0, 12 * scale),
             BlockKind.Paragraph or BlockKind.Quote => new Thickness(0, 2 * scale, 0, after),
+            _ when block.IsListItem => new Thickness(0, 2 * scale, 0, after),
             _ => new Thickness(0, 2 * scale, 0, 2 * scale),
         };
         MinHeight = block.Kind == BlockKind.Blank ? 10 : 0;
@@ -363,6 +364,11 @@ internal sealed partial class BlockRow : Grid
                 rich.Foreground = foreground;
                 rich.TextDecorations = TextDecorations.None;
                 rich.LineHeight = size * (block.Kind is BlockKind.Code or BlockKind.Table ? 1.5 : EditorStyle.LineHeight);
+                // Presentation only (MacTypography.style): justify body text, indent root paragraphs.
+                rich.TextAlignment = EditorStyle.Justified && block.Kind is BlockKind.Paragraph or BlockKind.Quote || EditorStyle.Justified && block.IsListItem
+                    ? TextAlignment.Justify
+                    : TextAlignment.Left;
+                rich.TextIndent = block.Kind == BlockKind.Paragraph && !block.IsListItem ? EditorStyle.FirstLineIndent : 0;
                 break;
             case TextBox box:
                 box.FontSize = size;

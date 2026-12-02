@@ -184,7 +184,7 @@ internal sealed partial class CollectionTableView : UserControl
             Place(grid, Cell(Value(CollectionValues.Cell(note, field, CollectionCards.DateFormat, _data.Vault))), column++);
         }
         var modified = DateTimeOffset.FromUnixTimeMilliseconds(note.UpdatedAtMs).ToLocalTime();
-        var date = CollectionCards.Text(modified.ToString("d MMM", CultureInfo.CurrentCulture), "CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
+        var date = CollectionCards.Text(DateDisplay.Day(modified), "CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
         date.HorizontalAlignment = HorizontalAlignment.Right;
         Place(grid, Cell(date), column);
         var row = new Button

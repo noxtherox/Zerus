@@ -128,6 +128,7 @@ internal sealed partial class PreviewWindow : Window
         layout.Children.Add(preview);
         layout.RequestedTheme = Models.AppSettings.Current.Appearance switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         Content = layout;
+        InterfaceScale.Track(this);
     }
 
     /// <summary>Opens a preview window (shown without activation under UI automation).</summary>

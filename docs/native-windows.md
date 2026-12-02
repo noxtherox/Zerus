@@ -65,6 +65,27 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
 
 - Opens a vault folder with the Windows App SDK folder picker, or the folder
   passed as the first command-line argument.
+- **Files from Explorer** (MacDesktopFileOpen, `App.Launch.cs`): `Zerus.exe
+  <file.md>` opens a note in the vault a window shows, else in the vault that
+  contains it (nearest folder with `.zerus/`, or one the CLI or this app
+  knows) in a new window, else as an external note. Only one instance runs:
+  a later launch hands its arguments to it through Windows App SDK
+  `AppInstance` redirection (works unpackaged) and exits. Settings › General
+  › "Open .md files with Zerus" adds the `Zerus.WinUI.Markdown` ProgID and
+  `OpenWithProgids` entries for `.md`/`.markdown` under
+  `HKCU\Software\Classes` (removable there too); Windows only lets the user
+  choose the default app, so it then opens Default apps.
+- **Interface zoom and text size** (Settings › Appearance, MacInterfaceZoom /
+  MacInterfaceText, `InterfaceScale.cs`): zoom lays the window content out at
+  the unscaled size and draws it with a render transform; the main window's
+  drawn title bar stays at 100 % so its drag region matches Windows'.
+  Flyouts, menus and dialogs are not zoomed. Text size overrides the
+  application's font-size resources and text styles and applies live: open
+  windows swap text that took an older style for the new one and re-read
+  their theme resources (`InterfaceScale.Track` registers auxiliary windows).
+- **On-device AI** is not available: Windows AI APIs (Phi Silica) need
+  package identity with the `systemAIModels` capability and an NPU or
+  supported GPU, and this app is unpackaged (see the parity tracker).
 - At launch, reopens the last vault chosen in this app. Otherwise the welcome
   screen lists the vaults known to the CLI (`%APPDATA%\zerus\vaults.json`,
   read only) to choose from. The registry's "default" can be stale, so it is
@@ -149,9 +170,13 @@ The app should call `FolderOperations.Recover` when a vault opens.
 
 Not yet: folder operations in the app,
 permanent delete (the Apple apps also clean history and attachments),
-duplicate, and undo for these operations. Moves skip the Apple apps' history
-and move journal. The Apple apps' `.zerus/` journals and bulk-history records
-are not written.
+duplicate, and undo for single-note operations. Bulk moves and bulk
+pin/archive/property changes (`Zerus.Core/Bulk`) write the Apple apps'
+`.zerus/mac-move-history/` receipts and `.zerus/native-bulk-history.json`, and
+Organization history undoes or redoes them after a review.
+Unsaved note text is kept as a Mac-format recovery draft in the device
+folder's `Drafts` (`Zerus.Core/Recovery/NoteDrafts`) until it is saved; moves
+and folder renames refuse notes that still have one.
 
 **Saved links, Files hub and external notes:** the Links, Files and
 External Notes sidebar rows show `Zerus.App/Links/LinksView`, `FilesView` and
@@ -323,13 +348,18 @@ with UI Automation patterns (Invoke, Selection, Toggle, Value), and capture
 with `PrintWindow`. Layout of content made visible after startup may not run
 in a window that was never activated; check state through UI Automation and
 the files on disk, or open views at startup for screenshots
-(`ZERUS_TEST_SEARCH=<query>` opens Search Everything).
+(`ZERUS_TEST_SEARCH=<query>` opens Search Everything). Under automation the
+app is multi-instance unless `ZERUS_SINGLE_INSTANCE_KEY` names a test-only
+instance key, and the file association writes only below
+`HKCU\<ZERUS_TEST_REGISTRY_ROOT>`, which must start with
+`Software\ZerusTest\` (never `Software\Classes`; otherwise nothing is
+written).
 
 ## Roadmap
 
 1. Finish parity items in `docs/native-windows-parity.md` (collection views,
    export/print, saved links, files hub, external notes, images manager,
-   permanent delete, rich table editing, interface zoom).
+   permanent delete, rich table editing).
 2. Packaging: MSIX with the Store identity in `docs/WINDOWS.md`, signing and
    updates; bundle the Windows `zerus.exe` CLI. Then decide replacement of the
    Tauri Windows release (only when the user promotes it).

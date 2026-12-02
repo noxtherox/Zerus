@@ -134,7 +134,14 @@ public sealed partial class MainWindow
         }
         try
         {
-            await Task.Run(() => Zerus.Core.NoteEdit.AtomicWrite(full, content, expectedRevision: null));
+            var vault = library.Root;
+            var drafts = Recovery.NoteDraftQueue.Store;
+            await Task.Run(() =>
+            {
+                // Refuses the private drafts folder too, and verifies the written bytes.
+                if (drafts is not null) drafts.ExportText(vault, content, full);
+                else Zerus.Core.NoteEdit.AtomicWrite(full, content, expectedRevision: null);
+            });
             ShowStatus(InfoBarSeverity.Success, "Your current text was exported", full);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Zerus.Core.EditException)
