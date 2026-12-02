@@ -13,6 +13,7 @@ public enum InlineStyle
     Link = 16,
     WikiLink = 32,
     Image = 64,
+    Underline = 128,
 }
 
 /// <summary>A run of displayed text. <see cref="SourceOffsets"/> holds, for
@@ -133,6 +134,18 @@ public static class InlineMarkdown
                 }
                 i = link.End;
                 continue;
+            }
+
+            if (c == '<' && string.CompareOrdinal(s, i, "<u>", 0, 3) == 0)
+            {
+                var close = s.IndexOf("</u>", i + 3, end - i - 3, StringComparison.Ordinal);
+                if (close > i + 3)
+                {
+                    Flush();
+                    Scan(s, i + 3, close, style | InlineStyle.Underline, runs);
+                    i = close + 4;
+                    continue;
+                }
             }
 
             if (c == '<' && TryAutolink(s, i, end) is { } autolinkEnd)

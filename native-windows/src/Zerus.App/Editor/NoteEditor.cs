@@ -174,6 +174,21 @@ public sealed partial class NoteEditor : UserControl
         }
     }
 
+    /// <summary>Paragraph style (Ctrl+Alt+0, Ctrl+Alt+1–6): plain paragraph or heading level.</summary>
+    internal void SetParagraphStyle(BlockRow row, int headingLevel, int caret)
+    {
+        var index = IndexOf(row);
+        var block = Blocks[index];
+        if (block.Kind is BlockKind.Code or BlockKind.Table) return;
+        if (headingLevel == 0 && block.Kind == BlockKind.Paragraph) return;
+        if (headingLevel > 0 && block.Kind == BlockKind.Heading && block.HeadingLevel == headingLevel) return;
+        Record(ChangeKind.Structure, new CaretTarget(index, caret));
+        Document.Convert(index, headingLevel == 0 ? BlockKind.Paragraph : BlockKind.Heading, headingLevel);
+        _session!.MarkChanged();
+        row.Refresh();
+        row.BeginEdit(caret);
+    }
+
     internal void ToggleTask(BlockRow row)
     {
         var index = IndexOf(row);

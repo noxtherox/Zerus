@@ -23,6 +23,15 @@ public sealed class BlockParsingTests
         Assert.Equal(content, BlockDocument.Parse(content).Serialize());
 
     [Fact]
+    public void underline_tags_render_as_underlined_text()
+    {
+        var runs = InlineMarkdown.Parse("a <u>b **c**</u> <u>open");
+        Assert.Equal("a b c <u>open", string.Concat(runs.Select(run => run.Text)));
+        Assert.Contains(runs, run => run.Text == "c" && run.Style == (InlineStyle.Underline | InlineStyle.Bold));
+        Assert.Equal(5, InlineMarkdown.SourceOffset(runs, 2));
+    }
+
+    [Fact]
     public void random_documents_round_trip_byte_for_byte()
     {
         string[] pieces =

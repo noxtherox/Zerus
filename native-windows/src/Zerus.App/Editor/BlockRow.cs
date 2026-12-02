@@ -161,6 +161,7 @@ internal sealed partial class BlockRow : Grid
                 if (inline.Style.HasFlag(InlineStyle.Bold)) run.FontWeight = FontWeights.SemiBold;
                 if (inline.Style.HasFlag(InlineStyle.Italic)) run.FontStyle = Windows.UI.Text.FontStyle.Italic;
                 if (inline.Style.HasFlag(InlineStyle.Strike)) run.TextDecorations = TextDecorations.Strikethrough;
+                if (inline.Style.HasFlag(InlineStyle.Underline)) run.TextDecorations |= TextDecorations.Underline;
                 if (inline.Style.HasFlag(InlineStyle.Code))
                 {
                     run.FontFamily = Mono;
@@ -594,6 +595,20 @@ internal sealed partial class BlockRow : Grid
                 e.Handled = true;
                 Wrap("*");
                 break;
+            case VirtualKey.U when ctrl && !multiline:
+                // Underline has no Markdown syntax; the Apple apps write HTML <u>.
+                e.Handled = true;
+                Wrap("<u>", "</u>");
+                break;
+            case VirtualKey.K when ctrl && !multiline:
+                e.Handled = true;
+                InsertLink();
+                break;
+            // Left Alt only: AltGr (reported as Ctrl+Alt) types characters such as @ on many layouts.
+            case >= VirtualKey.Number0 and <= VirtualKey.Number6 when ctrl && IsDown(VirtualKey.LeftMenu) && !IsDown(VirtualKey.RightMenu) && !multiline:
+                e.Handled = true;
+                _editor.SetParagraphStyle(this, e.Key - VirtualKey.Number0, caret);
+                break;
             case VirtualKey.Escape:
                 e.Handled = true;
                 EndEdit();
@@ -638,13 +653,67 @@ internal sealed partial class BlockRow : Grid
         box.Select(start + text.Length, 0);
     }
 
-    private void Wrap(string marker)
+    private void Wrap(string marker, string? closing = null)
+    {
+        closing ??= marker;
+        var box = _textBox!;
+        var start = box.SelectionStart;
+        var selected = box.SelectedText;
+        // Wrapping an already wrapped selection removes the markers again.
+        var text = box.Text;
+        if (start >= marker.Length && start + selected.Length + closing.Length <= text.Length
+            && text.AsSpan(start - marker.Length, marker.Length).SequenceEqual(marker)
+            && text.AsSpan(start + selected.Length, closing.Length).SequenceEqual(closing))
+        {
+            box.Text = text.Remove(start + selected.Length, closing.Length).Remove(start - marker.Length, marker.Length);
+            box.Select(start - marker.Length, selected.Length);
+            return;
+        }
+        box.Text = text.Remove(start, box.SelectionLength).Insert(start, marker + selected + closing);
+        box.Select(start + marker.Length, selected.Length);
+    }
+
+    /// <summary>Ctrl+K: wraps the selection as <c>[text](url)</c>, using a
+    /// URL on the clipboard when there is one, and selects the part to type.</summary>
+    private async void InsertLink()
     {
         var box = _textBox!;
         var start = box.SelectionStart;
         var selected = box.SelectedText;
-        box.Text = box.Text.Remove(start, box.SelectionLength).Insert(start, marker + selected + marker);
-        box.Select(start + marker.Length, selected.Length);
+        var url = string.Empty;
+        try
+        {
+            var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+            if (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
+            {
+                var text = (await content.GetTextAsync()).Trim();
+                if (Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto" && !text.Contains(' ', StringComparison.Ordinal))
+                {
+                    url = text;
+                }
+            }
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+        }
+        if (_textBox != box)
+        {
+            return;
+        }
+        var link = $"[{selected}]({url})";
+        box.Text = box.Text.Remove(start, box.SelectionLength).Insert(start, link);
+        if (selected.Length == 0)
+        {
+            box.Select(start + 1, 0);
+        }
+        else if (url.Length == 0)
+        {
+            box.Select(start + selected.Length + 3, 0);
+        }
+        else
+        {
+            box.Select(start + link.Length, 0);
+        }
     }
 
     internal static Brush Brush(string key) =>
