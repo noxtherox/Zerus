@@ -249,6 +249,49 @@ struct MacRelationUndoBanner: View {
     }
 }
 
+/// Ordering and collapsing for relation groups in the inspector.
+enum MacRelationRows {
+    static let collapsedLimit = 5
+    struct Row {
+        let offset: Int
+        let text: String
+        let reference: NoteReference?
+        let target: NoteDocument?
+    }
+    static func newestFirst(_ rows: [Row]) -> [Row] {
+        rows.sorted { a, b in
+            switch (a.target, b.target) {
+            case let (l?, r?):
+                let ld = l.created ?? l.modified, rd = r.created ?? r.modified
+                return ld != rd ? ld > rd : a.offset < b.offset
+            case (.some, nil): return true
+            case (nil, .some): return false
+            case (nil, nil): return a.offset < b.offset
+            }
+        }
+    }
+}
+
+/// "+N more" / "Show less" toggle under a collapsed relation group.
+struct MacInspectorShowMoreButton: View {
+    let hidden: Int
+    let toggle: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 4) {
+                Image(systemName: hidden > 0 ? "chevron.down" : "chevron.up").macFont(.system(size: 9.5, weight: .semibold))
+                Text(hidden > 0 ? "+\(hidden) more" : "Show less").macFont(.system(size: 12, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(hovering ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).onHover { hovering = $0 }
+            .help(hidden > 0 ? "Show all linked notes" : "Show only the newest linked notes")
+    }
+}
+
 /// Group heading inside Relations: name, count and an edit/add control.
 struct MacInspectorGroupHeader: View {
     let title: String
