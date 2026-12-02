@@ -1,0 +1,362 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Zerus.App.Models;
+using Zerus.App.Sidebar;
+
+namespace Zerus.App;
+
+/// <summary>
+/// Recent vaults (macOS <c>MacRecentVaults</c>): the vault name at the top
+/// of the sidebar opens a menu with Open Vault…, Change Vault Icon…, Manage
+/// Vaults… and the recent vaults. Recents and icons stay on this PC
+/// (<see cref="RecentVaults"/>), never in a vault.
+/// </summary>
+public sealed partial class MainWindow
+{
+    private void InitializeVaults()
+    {
+        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        menu.Opening += (_, _) => FillVaultMenu(menu);
+        VaultMenuButton.Flyout = menu;
+        RecentVaults.Changed += OnRecentVaultsChanged;
+        Closed += (_, _) =>
+        {
+            RecentVaults.Changed -= OnRecentVaultsChanged;
+            StoreStartupCacheOnClose();
+        };
+    }
+
+    private void OnRecentVaultsChanged(object? sender, EventArgs e) => ShowVaultIcon();
+
+    /// <summary>Called once a vault is shown: remembers it and shows its icon.</summary>
+    private void VaultOpened(VaultLibrary library)
+    {
+        RecentVaults.Touch(library.Root);
+        ShowVaultIcon();
+        StartupLoaded(library);
+    }
+
+    private void ShowVaultIcon()
+    {
+        if (_library is { } library)
+        {
+            VaultIconHost.Content = VaultIcon.Create(library.Root, RecentVaults.Icon(library.Root), 22);
+        }
+    }
+
+    private void FillVaultMenu(MenuFlyout menu)
+    {
+        menu.Items.Clear();
+        void Add(string text, string? glyph, Action action, bool enabled = true)
+        {
+            var item = new MenuFlyoutItem { Text = text, IsEnabled = enabled };
+            if (glyph is not null) item.Icon = new FontIcon { Glyph = glyph };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+        var current = _library?.Root;
+        Add("Open Vault…", "", () => OpenVault_Click(this, new RoutedEventArgs()));
+        Add("Change Vault Icon…", "", () => { if (current is not null) _ = ChangeVaultIconAsync(current); }, current is not null);
+        Add("Manage Vaults…", "", () => _ = ManageVaultsAsync());
+        var recents = RecentVaults.Stored();
+        var others = recents.Where(path => !string.Equals(path, current, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (others.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
+        foreach (var path in others)
+        {
+            Add(RecentVaults.MenuTitle(path, recents), null, () => _ = OpenRecentVaultAsync(path));
+        }
+    }
+
+    private async Task OpenRecentVaultAsync(string path)
+    {
+        if (!Directory.Exists(path))
+        {
+            ShowStatus(InfoBarSeverity.Warning, "Vault not found", $"{path} no longer exists. Remove it from the recent vaults in Manage Vaults.");
+            return;
+        }
+        if (_session is { } session) await session.SaveAsync();
+        await OpenVaultAsync(path);
+    }
+
+    /// <summary>Manage Vaults: search the recent vaults, open one, change its
+    /// icon, show it in File Explorer or remove it from the list.</summary>
+    private async Task ManageVaultsAsync()
+    {
+        var query = string.Empty;
+        while (true)
+        {
+            string? iconFor = null;
+            string? open = null;
+            var openOther = false;
+            var panel = new StackPanel { Spacing = 10, Width = 480 };
+            var search = new TextBox { PlaceholderText = "Search vaults", Text = query };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "Search vaults");
+            var rows = new StackPanel { Spacing = 2 };
+            panel.Children.Add(search);
+            panel.Children.Add(new ScrollViewer { Content = rows, MaxHeight = 380 });
+            var dialog = new ContentDialog
+            {
+                XamlRoot = Content.XamlRoot,
+                Title = "Vaults",
+                Content = panel,
+                PrimaryButtonText = "Open Vault…",
+                CloseButtonText = "Done",
+                DefaultButton = ContentDialogButton.Close,
+                RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+            };
+            dialog.PrimaryButtonClick += (_, _) => openOther = true;
+            void Fill()
+            {
+                rows.Children.Clear();
+                var recents = RecentVaults.Stored();
+                var current = _library?.Root;
+                if (current is not null && !recents.Contains(current, StringComparer.OrdinalIgnoreCase)) recents.Insert(0, current);
+                var words = search.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var shown = recents.Where(path => words.All(word => path.Contains(word, StringComparison.CurrentCultureIgnoreCase))).ToList();
+                if (shown.Count == 0)
+                {
+                    rows.Children.Add(new TextBlock { Text = recents.Count == 0 ? "No recent vaults." : "No matching vaults.", Opacity = 0.7, Margin = new Thickness(8) });
+                }
+                foreach (var path in shown)
+                {
+                    var isCurrent = string.Equals(path, current, StringComparison.OrdinalIgnoreCase);
+                    rows.Children.Add(VaultRow(path, isCurrent,
+                        () => { open = path; dialog.Hide(); },
+                        () => { iconFor = path; dialog.Hide(); },
+                        () => { RecentVaults.Forget(path); Fill(); }));
+                }
+            }
+            search.TextChanged += (_, _) =>
+            {
+                query = search.Text;
+                Fill();
+            };
+            Fill();
+            await dialog.ShowAsync();
+            if (openOther)
+            {
+                OpenVault_Click(this, new RoutedEventArgs());
+                return;
+            }
+            if (open is not null)
+            {
+                if (!string.Equals(open, _library?.Root, StringComparison.OrdinalIgnoreCase)) await OpenRecentVaultAsync(open);
+                return;
+            }
+            if (iconFor is null) return;
+            await ChangeVaultIconAsync(iconFor);
+        }
+    }
+
+    private static Grid VaultRow(string path, bool current, Action open, Action changeIcon, Action remove)
+    {
+        var row = new Grid { ColumnSpacing = 4 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var label = new Grid { ColumnSpacing = 12 };
+        label.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        label.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        label.Children.Add(VaultIcon.Create(path, RecentVaults.Icon(path), 30));
+        var text = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+        var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        title.Children.Add(new TextBlock { Text = RecentVaults.Name(path), Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis });
+        if (current)
+        {
+            title.Children.Add(new Border
+            {
+                Padding = new Thickness(5, 0, 5, 1),
+                CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x30, 0x28, 0xCD, 0x41)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "Open", FontSize = 11, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x1F, 0x9D, 0x3A)) },
+            });
+        }
+        text.Children.Add(title);
+        text.Children.Add(new TextBlock { Text = RecentVaults.Location(path), Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis });
+        Grid.SetColumn(text, 1);
+        label.Children.Add(text);
+        var openButton = new Button
+        {
+            Content = label,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(8, 6, 8, 6),
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(openButton, "Open " + RecentVaults.Name(path));
+        ToolTipService.SetToolTip(openButton, path);
+        openButton.Click += (_, _) => open();
+        row.Children.Add(openButton);
+
+        var more = new MenuFlyout();
+        var icon = new MenuFlyoutItem { Text = "Change Icon…" };
+        icon.Click += (_, _) => changeIcon();
+        more.Items.Add(icon);
+        var explorer = new MenuFlyoutItem { Text = "Show in File Explorer" };
+        explorer.Click += (_, _) => System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{Path.TrimEndingDirectorySeparator(path)}\"")?.Dispose();
+        more.Items.Add(explorer);
+        more.Items.Add(new MenuFlyoutSeparator());
+        var forget = new MenuFlyoutItem { Text = "Remove from Recents", IsEnabled = !current };
+        forget.Click += (_, _) => remove();
+        more.Items.Add(forget);
+        var moreButton = new Button { Content = new FontIcon { Glyph = "", FontSize = 12 }, Flyout = more, Padding = new Thickness(8), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(moreButton, "More for " + RecentVaults.Name(path));
+        ToolTipService.SetToolTip(moreButton, "More");
+        Grid.SetColumn(moreButton, 1);
+        row.Children.Add(moreButton);
+        var removeButton = new Button { Content = new FontIcon { Glyph = "", FontSize = 11 }, Padding = new Thickness(8), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), VerticalAlignment = VerticalAlignment.Center, IsEnabled = !current, Opacity = current ? 0 : 1 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(removeButton, "Remove " + RecentVaults.Name(path) + " from Recents");
+        ToolTipService.SetToolTip(removeButton, "Remove from Recents");
+        removeButton.Click += (_, _) => remove();
+        Grid.SetColumn(removeButton, 2);
+        row.Children.Add(removeButton);
+        return row;
+    }
+
+    /// <summary>The vault icon picker (macOS <c>MacVaultIconPicker</c>):
+    /// letters, one emoji, a catalogue icon or an image, on this PC only.</summary>
+    private async Task ChangeVaultIconAsync(string path)
+    {
+        var panel = new StackPanel { Spacing = 12, Width = 520 };
+        var header = new Grid { ColumnSpacing = 14 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var preview = new ContentControl { IsTabStop = false };
+        header.Children.Add(preview);
+        var titles = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        titles.Children.Add(new TextBlock { Text = $"Icon for “{RecentVaults.Name(path)}”", Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"] });
+        titles.Children.Add(new TextBlock { Text = RecentVaults.Location(path), Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis });
+        Grid.SetColumn(titles, 1);
+        header.Children.Add(titles);
+        panel.Children.Add(header);
+        var kinds = new RadioButtons { MaxColumns = 4 };
+        foreach (var kind in new[] { "Letter", "Emoji", "Icon", "Image" }) kinds.Items.Add(kind);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(kinds, "Style");
+        panel.Children.Add(kinds);
+        var body = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
+        panel.Children.Add(body);
+        var issue = new TextBlock { Foreground = Theme("SystemFillColorCriticalBrush"), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, IsTextSelectionEnabled = true };
+        panel.Children.Add(issue);
+        ContentDialog? dialog = null;
+        void Refresh()
+        {
+            var value = RecentVaults.Icon(path);
+            preview.Content = VaultIcon.Create(path, value, 52);
+            if (dialog is not null) dialog.IsSecondaryButtonEnabled = value is not null;
+        }
+        void Set(string? value)
+        {
+            RecentVaults.SetIcon(path, value);
+            issue.Visibility = Visibility.Collapsed;
+            Refresh();
+        }
+
+        // Letter
+        var letters = new TextBox { PlaceholderText = RecentVaults.Letter(path), MaxLength = 2, Width = 90 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(letters, "Letters");
+        var useLetters = new Button { Content = "Use Letters" };
+        useLetters.Click += (_, _) => Set(letters.Text.Trim() is { Length: > 0 } text ? "letter:" + text.ToUpperInvariant() : null);
+        var letterPanel = Row(letters, useLetters);
+        var letterHelp = new StackPanel { Spacing = 6 };
+        letterHelp.Children.Add(letterPanel);
+        letterHelp.Children.Add(Caption("Up to two characters on a coloured tile. Leave empty to use the vault's first letter."));
+        // Emoji
+        var emoji = new TextBox { PlaceholderText = "One emoji", Width = 90 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(emoji, "Emoji");
+        var useEmoji = new Button { Content = "Use Emoji", IsEnabled = false };
+        emoji.TextChanged += (_, _) => useEmoji.IsEnabled = new System.Globalization.StringInfo(emoji.Text).LengthInTextElements == 1 && emoji.Text.Any(c => c > 127);
+        useEmoji.Click += (_, _) => Set("emoji:" + emoji.Text);
+        var emojiPanel = new StackPanel { Spacing = 6 };
+        emojiPanel.Children.Add(Row(emoji, useEmoji));
+        emojiPanel.Children.Add(Caption("Press Windows+. to open the emoji panel."));
+        // Icon
+        var iconSearch = new TextBox { PlaceholderText = "Search icons…" };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(iconSearch, "Search icons");
+        var grid = new IconGrid(() => RecentVaults.Icon(path), value => { Set(value); }, SidebarForeground());
+        iconSearch.TextChanged += (_, _) => grid.Search(iconSearch.Text);
+        var iconPanel = new StackPanel { Spacing = 8 };
+        iconPanel.Children.Add(iconSearch);
+        iconPanel.Children.Add(grid.View);
+        // Image
+        var choose = new Button { Content = "Choose Image…" };
+        choose.Click += async (_, _) =>
+        {
+            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
+            foreach (var extension in new[] { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".webp" }) picker.FileTypeFilter.Add(extension);
+            var file = await picker.PickSingleFileAsync();
+            if (file is null) return;
+            try
+            {
+                await RecentVaults.SetImageAsync(path, file.Path);
+                issue.Visibility = Visibility.Collapsed;
+                Refresh();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+            {
+                issue.Text = error.Message;
+                issue.Visibility = Visibility.Visible;
+            }
+        };
+        var imagePanel = Row(choose, Caption("PNG, JPEG, HEIC… cropped to a square."));
+
+        var loadedIcons = false;
+        kinds.SelectionChanged += (_, _) =>
+        {
+            body.Content = kinds.SelectedIndex switch { 1 => emojiPanel, 2 => iconPanel, 3 => imagePanel, _ => letterHelp };
+            if (kinds.SelectedIndex == 2 && !loadedIcons)
+            {
+                loadedIcons = true;
+                grid.Search(string.Empty);
+            }
+        };
+        var current = RecentVaults.Icon(path);
+        if (current?.StartsWith("letter:", StringComparison.Ordinal) == true) letters.Text = current[7..];
+        if (current?.StartsWith("emoji:", StringComparison.Ordinal) == true) emoji.Text = current[6..];
+        kinds.SelectedIndex = current switch
+        {
+            { } value when value.StartsWith("emoji:", StringComparison.Ordinal) => 1,
+            { } value when value.StartsWith("tabler:", StringComparison.Ordinal) => 2,
+            { } value when value.StartsWith("image:", StringComparison.Ordinal) => 3,
+            _ => 0,
+        };
+        dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Content = panel,
+            SecondaryButtonText = "Reset to Letter",
+            CloseButtonText = "Done",
+            DefaultButton = ContentDialogButton.Close,
+            RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+        };
+        dialog.SecondaryButtonClick += (_, args) =>
+        {
+            args.Cancel = true;
+            letters.Text = string.Empty;
+            Set(null);
+        };
+        Refresh();
+        await dialog.ShowAsync();
+    }
+
+    private static StackPanel Row(params FrameworkElement[] children)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var child in children)
+        {
+            child.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(child);
+        }
+        return row;
+    }
+
+    private static TextBlock Caption(string text) => new()
+    {
+        Text = text,
+        TextWrapping = TextWrapping.Wrap,
+        Opacity = 0.7,
+        Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+    };
+}

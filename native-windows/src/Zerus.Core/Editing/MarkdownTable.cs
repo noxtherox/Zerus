@@ -22,8 +22,11 @@ public sealed partial class MarkdownTable
     private readonly string? _original;
     private readonly List<List<string>> _originalRows;
     private readonly List<TableAlignment> _originalAlignments;
+    private readonly List<int>? _originalWidths;
+    private readonly string _originalMarker;
 
-    public MarkdownTable(IEnumerable<IEnumerable<string>> rows, IEnumerable<TableAlignment>? alignments = null, string newline = "\n", string? original = null)
+    public MarkdownTable(IEnumerable<IEnumerable<string>> rows, IEnumerable<TableAlignment>? alignments = null, string newline = "\n", string? original = null,
+        IEnumerable<int>? widths = null, string widthMarker = "")
     {
         var list = rows.Select(row => row.ToList()).ToList();
         if (list.Count == 0) list.Add([string.Empty]);
@@ -35,7 +38,20 @@ public sealed partial class MarkdownTable
         _original = original;
         _originalRows = Rows.Select(row => row.ToList()).ToList();
         _originalAlignments = [.. Alignments];
+        var givenWidths = widths?.ToList();
+        Widths = givenWidths is not null && givenWidths.Count == columns ? givenWidths : null;
+        WidthMarker = widthMarker;
+        _originalWidths = Widths is null ? null : [.. Widths];
+        _originalMarker = widthMarker;
     }
+
+    /// <summary>Column widths in points from the web editor's
+    /// <c>&lt;!-- zerus-table-widths: … --&gt;</c> comment, or null.</summary>
+    public List<int>? Widths { get; private set; }
+
+    /// <summary>The width comment as written (with any blank lines up to the
+    /// table), kept verbatim while the widths are unchanged.</summary>
+    public string WidthMarker { get; private set; }
 
     public List<List<string>> Rows { get; }
     public List<TableAlignment> Alignments { get; }
@@ -47,13 +63,17 @@ public sealed partial class MarkdownTable
     {
         get
         {
-            if (_original is not null && Alignments.SequenceEqual(_originalAlignments)
+            var sameWidths = Widths is null ? _originalWidths is null : _originalWidths is not null && Widths.SequenceEqual(_originalWidths);
+            if (_original is not null && Alignments.SequenceEqual(_originalAlignments) && sameWidths && WidthMarker == _originalMarker
                 && Rows.Count == _originalRows.Count && Rows.Zip(_originalRows).All(pair => pair.First.SequenceEqual(pair.Second, StringComparer.Ordinal)))
             {
                 return _original;
             }
+            var marker = sameWidths && WidthMarker.Length > 0
+                ? WidthMarker
+                : Widths is null ? string.Empty : "<!-- zerus-table-widths: " + string.Join(",", Widths.Select(width => width.ToString(System.Globalization.CultureInfo.InvariantCulture))) + " -->" + Newline;
             static string Row(IEnumerable<string> cells) => "| " + string.Join(" | ", cells.Select(EscapePipes)) + " |";
-            return string.Join(Newline, new[] { Row(Rows[0]), Row(Alignments.Select(Delimiter)) }.Concat(Rows.Skip(1).Select(Row)));
+            return marker + string.Join(Newline, new[] { Row(Rows[0]), Row(Alignments.Select(Delimiter)) }.Concat(Rows.Skip(1).Select(Row)));
         }
     }
 
@@ -78,6 +98,7 @@ public sealed partial class MarkdownTable
         {
             var extra = Columns - Alignments.Count;
             Alignments.AddRange(Enumerable.Repeat(TableAlignment.Automatic, extra));
+            Widths?.AddRange(Enumerable.Repeat(160, extra));
             foreach (var row in Rows) row.AddRange(Enumerable.Repeat(string.Empty, Math.Max(0, Columns - row.Count)));
         }
     }
@@ -87,6 +108,7 @@ public sealed partial class MarkdownTable
         index = Math.Clamp(index, 0, Columns);
         foreach (var row in Rows) row.Insert(index, string.Empty);
         Alignments.Insert(index, TableAlignment.Automatic);
+        Widths?.Insert(index, 160);
     }
 
     public void RemoveColumn(int index)
@@ -94,6 +116,86 @@ public sealed partial class MarkdownTable
         if (Columns <= 1 || index < 0 || index >= Columns) return;
         foreach (var row in Rows) row.RemoveAt(index);
         Alignments.RemoveAt(index);
+        Widths?.RemoveAt(index);
+    }
+
+    /// <summary>MarkdownTable.setWidth: 80–720 points; other columns get 160 when none were set.</summary>
+    public void SetWidth(int column, int width)
+    {
+        if (column < 0 || column >= Columns) return;
+        Widths ??= Enumerable.Repeat(160, Columns).ToList();
+        Widths[column] = Math.Clamp(width, 80, 720);
+    }
+
+    /// <summary>Removes the width comment.</summary>
+    public void ResetWidths()
+    {
+        Widths = null;
+        WidthMarker = string.Empty;
+    }
+
+    /// <summary>MacTableBlock.moveRow (a body row promoted to header keeps its extra cells).</summary>
+    public bool MoveRow(int from, int to)
+    {
+        if (from < 0 || from >= Rows.Count || to < 0 || to >= Rows.Count || from == to) return false;
+        var row = Rows[from];
+        Rows.RemoveAt(from);
+        Rows.Insert(to, row);
+        if (Columns > Alignments.Count)
+        {
+            var extra = Columns - Alignments.Count;
+            Alignments.AddRange(Enumerable.Repeat(TableAlignment.Automatic, extra));
+            Widths?.AddRange(Enumerable.Repeat(160, extra));
+        }
+        foreach (var each in Rows) each.AddRange(Enumerable.Repeat(string.Empty, Math.Max(0, Columns - each.Count)));
+        return true;
+    }
+
+    public bool MoveColumn(int from, int to)
+    {
+        if (from < 0 || from >= Columns || to < 0 || to >= Columns || from == to) return false;
+        foreach (var row in Rows)
+        {
+            var cell = row[from];
+            row.RemoveAt(from);
+            row.Insert(to, cell);
+        }
+        var alignment = Alignments[from];
+        Alignments.RemoveAt(from);
+        Alignments.Insert(to, alignment);
+        if (Widths is not null)
+        {
+            var width = Widths[from];
+            Widths.RemoveAt(from);
+            Widths.Insert(to, width);
+        }
+        return true;
+    }
+
+    /// <summary>Most cells a spreadsheet paste may produce (MacTableClipboard).</summary>
+    public const int PasteCellLimit = 10_000;
+
+    /// <summary>MacTableClipboard.pasting: writes <paramref name="pasted"/>'s
+    /// cells starting at (<paramref name="row"/>, <paramref name="column"/>),
+    /// adding rows and columns as needed. Returns false (unchanged) when the
+    /// table would exceed <see cref="PasteCellLimit"/> cells.</summary>
+    public bool PasteGrid(MarkdownTable pasted, int row, int column)
+    {
+        row = Math.Clamp(row, 0, Rows.Count);
+        column = Math.Clamp(column, 0, Columns);
+        var totalRows = Math.Max(Rows.Count, row + pasted.Rows.Count);
+        var totalColumns = Math.Max(Columns, column + pasted.Columns);
+        if ((long)totalRows * totalColumns > PasteCellLimit) return false;
+        while (Columns < totalColumns) InsertColumn(Columns);
+        while (Rows.Count < totalRows) InsertRow(Rows.Count);
+        for (var r = 0; r < pasted.Rows.Count; r++)
+        {
+            for (var c = 0; c < pasted.Columns; c++)
+            {
+                Rows[row + r][column + c] = pasted.Rows[r][c];
+            }
+        }
+        return true;
     }
 
     /// <summary>Parses a table block's source (header, delimiter, rows).
@@ -103,6 +205,17 @@ public sealed partial class MarkdownTable
         var newline = source.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var lines = source.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
         while (lines.Count > 0 && lines[^1].Trim().Length == 0) lines.RemoveAt(lines.Count - 1);
+        // An optional width comment, then blank lines, before the header.
+        List<int>? widths = null;
+        var marker = string.Empty;
+        if (lines.Count > 0 && WidthComment(lines[0]) is { } parsed)
+        {
+            var skip = 1;
+            while (skip < lines.Count && lines[skip].Trim(' ', '\t').Length == 0) skip++;
+            marker = ExactPrefix(source, skip);
+            lines.RemoveRange(0, skip);
+            widths = parsed;
+        }
         if (lines.Count < 2) return null;
         var header = SplitRow(lines[0]);
         var delimiter = SplitRow(lines[1]);
@@ -110,7 +223,39 @@ public sealed partial class MarkdownTable
         var alignments = delimiter.Select(cell => cell.StartsWith(':') ? (cell.EndsWith(':') ? TableAlignment.Center : TableAlignment.Left) : cell.EndsWith(':') ? TableAlignment.Right : TableAlignment.Automatic);
         var rows = new List<List<string>> { header };
         rows.AddRange(lines.Skip(2).Select(SplitRow));
-        return new MarkdownTable(rows, alignments, newline, source.TrimEnd('\r', '\n'));
+        if (widths is not null && widths.Count != header.Count) widths = null;
+        return new MarkdownTable(rows, alignments, newline, source.TrimEnd('\r', '\n'), widths, marker);
+    }
+
+    /// <summary>The first <paramref name="count"/> lines of <paramref name="source"/> with their endings.</summary>
+    private static string ExactPrefix(string source, int count)
+    {
+        var end = 0;
+        for (var line = 0; line < count && end < source.Length; line++)
+        {
+            var newline = source.IndexOf('\n', end);
+            end = newline < 0 ? source.Length : newline + 1;
+        }
+        return source[..end];
+    }
+
+    [GeneratedRegex(@"^<!--\s*zerus-table-widths:\s*[0-9]+(?:\s*,\s*[0-9]+)*\s*-->$")]
+    private static partial Regex WidthCommentPattern();
+
+    /// <summary>MarkdownTable.parseWidths: every width must be 80–720.</summary>
+    public static List<int>? WidthComment(string line)
+    {
+        line = line.Trim(' ', '\t');
+        if (!WidthCommentPattern().IsMatch(line)) return null;
+        var start = line.IndexOf("zerus-table-widths:", StringComparison.Ordinal) + "zerus-table-widths:".Length;
+        var end = line.IndexOf("-->", StringComparison.Ordinal);
+        var widths = new List<int>();
+        foreach (var token in line[start..end].Split(','))
+        {
+            if (!int.TryParse(token.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var width) || width < 80 || width > 720) return null;
+            widths.Add(width);
+        }
+        return widths.Count > 0 ? widths : null;
     }
 
     [GeneratedRegex(@"^:?-+:?$")]

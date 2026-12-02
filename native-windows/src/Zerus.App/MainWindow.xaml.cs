@@ -53,12 +53,16 @@ public sealed partial class MainWindow : Window
         Editor.LinkInvoked += Editor_LinkInvoked;
         Editor.Completion.Notes = () => _library?.All ?? [];
         Editor.Completion.Create = CreateLinkedNoteAsync;
+        InitializeEditorChrome();
         InitializePreferences();
         AddFileShortcuts();
         AddTabShortcuts();
         AddFindShortcuts();
         InitializeInspector();
         AddSearchShortcuts();
+        InitializeSidebar();
+        InitializeLayout();
+        InitializeVaults();
 
         if ((vaultPath is not null && Directory.Exists(vaultPath) ? Path.GetFullPath(vaultPath) : _settings.StartupVault()) is { } startup)
         {
@@ -113,7 +117,8 @@ public sealed partial class MainWindow : Window
         try
         {
             var recovered = await RecoverAsync(root);
-            var library = await VaultLibrary.LoadAsync(root, loading.Token);
+            // Warm start: the cached scan now, reconciled with the disk right after (MainWindow.Startup.cs).
+            var library = await LoadCachedLibraryAsync(root) ?? await VaultLibrary.LoadAsync(root, loading.Token);
             if (!ReferenceEquals(loading, _loading))
             {
                 return;
@@ -124,7 +129,9 @@ public sealed partial class MainWindow : Window
             _settings.LastVaultPath = root;
             _settings.Save();
             ShowLibrary(library);
+            VaultOpened(library);
             SelectTestCollection();
+            RunTestSidebarAction();
             if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_SEARCH") is { Length: > 0 } query)
             {
                 // UI tests: open Search Everything before the first layout pass.
@@ -202,6 +209,7 @@ public sealed partial class MainWindow : Window
         var palette = dark ? AppSettings.Current.DarkPalette : AppSettings.Current.LightPalette;
         var foreground = ThemePresets.Color(palette, "sidebarFg") ?? (dark ? Windows.UI.Color.FromArgb(255, 0xE4, 0xE4, 0xE7) : Windows.UI.Color.FromArgb(255, 0x26, 0x26, 0x26));
         _folderIcons ??= FolderIcons.Load(_library.Root);
+        ApplySidebarPreferences(_library);
         try
         {
             _library.PendingTasks = Zerus.Core.Tasks.TaskStore.Load(_library.Root).Tasks.Count(task => !task.Completed);
@@ -260,9 +268,12 @@ public sealed partial class MainWindow : Window
     private void FolderList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         var tasks = FolderList.SelectedItem is FolderItem { Kind: CollectionKind.Tasks };
+        var special = FolderList.SelectedItem is FolderItem { IsStandalone: true } item && !tasks ? item.Kind : (CollectionKind?)null;
         ShowTasks(tasks);
+        ShowSpecialView(special);
         ApplyCollectionVisibility();
-        if (!_rebuildingSidebar && !tasks)
+        CloseCompactSidebar();
+        if (!_rebuildingSidebar && !tasks && special is null)
         {
             RefreshNotes();
         }
@@ -363,6 +374,7 @@ public sealed partial class MainWindow : Window
         CloseFind();
         NotePath.Text = note.Path;
         Editor.Load(session);
+        RevealPendingHeading();
         TrackOpenedNote(note.Path);
         RefreshInspector();
         UpdateSaveStatus();
@@ -404,7 +416,9 @@ public sealed partial class MainWindow : Window
         };
         var words = Zerus.Core.Editing.WordCount.Count(session.Document);
         SaveStatus.Text = string.Create(CultureInfo.CurrentCulture, $"{words:N0} {(words == 1 ? "word" : "words")}  ·  {state}");
-        ConflictBar.IsOpen = session.State == SaveState.Conflict;
+        // The editor keeps the unsaved text (MacRetainedNoteBanner); Export text… saves a copy.
+        ConflictBar.IsOpen = session.State is SaveState.Conflict or SaveState.Failed;
+        ConflictBar.Title = session.State == SaveState.Failed ? "Couldn't save – your text is kept here" : "Changed outside Zerus – your text is kept here";
         ConflictBar.Message = session.LastError ?? string.Empty;
     }
 
@@ -442,15 +456,22 @@ public sealed partial class MainWindow : Window
 
     private async void Editor_LinkInvoked(object? sender, (string Target, bool IsWiki) link)
     {
+        if (!link.IsWiki && TryPreviewLinkedDocument(link.Target)) return;
         if (!link.IsWiki && Uri.TryCreate(link.Target, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto")
         {
             await Windows.System.Launcher.LaunchUriAsync(uri);
             return;
         }
+        if (FollowHeading(link.Target, link.IsWiki)) return;
         var target = link.IsWiki ? link.Target : Uri.UnescapeDataString(link.Target);
         if (_library?.FindLinkTarget(target) is not { } note)
         {
             ShowStatus(InfoBarSeverity.Informational, "Note not found", $"No note matches “{target}”.");
+            return;
+        }
+        if (note.Path == _session?.RelativePath)
+        {
+            RevealPendingHeading();
             return;
         }
         SearchBox.Text = string.Empty;

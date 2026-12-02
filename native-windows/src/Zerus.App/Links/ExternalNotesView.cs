@@ -1,0 +1,720 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Zerus.App.Editor;
+using Zerus.Core;
+using Zerus.Core.Links.External;
+using Zerus.Core.Links.Files;
+
+namespace Zerus.App.Links;
+
+/// <summary>
+/// External notes (<c>MacExternalNotesView</c>/<c>MacExternalEditor</c>):
+/// Markdown files outside the vault edited in place with the note editor.
+/// The list of files, recovery drafts and pending moves stay on this PC
+/// (<see cref="LinkUi.ExternalDirectory"/>); every save compares the file
+/// with the bytes it was read as. Files can be copied or moved into the
+/// open vault after a review.
+/// </summary>
+internal sealed partial class ExternalNotesView : UserControl
+{
+    private readonly Microsoft.UI.WindowId _window;
+    private readonly Func<string?> _vaultRoot;
+    private readonly Func<IReadOnlyList<string>> _folders;
+    private readonly Action<string> _openVaultNote;
+    private readonly Action _vaultChanged;
+    private readonly ExternalNotes _store = new(LinkUi.ExternalDirectory);
+    private readonly ExternalMoveStore _moves = new(Path.Combine(LinkUi.ExternalDirectory, "Moves"));
+    private readonly ListView _list = new() { SelectionMode = ListViewSelectionMode.Single };
+    private readonly AutoSuggestBox _search = new() { PlaceholderText = "Search filenames or paths", QueryIcon = new SymbolIcon(Symbol.Find) };
+    private readonly TextBlock _issue = LinkUi.Caption(string.Empty, 1);
+    private readonly Grid _detail = new();
+    private readonly NoteEditor _editor = new();
+    private readonly TextBlock _status = new() { Style = LinkUi.Style("CaptionTextBlockStyle"), Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _editorIssue = LinkUi.Caption(string.Empty, 1);
+    private readonly InfoBar _recovery = new() { Severity = InfoBarSeverity.Informational, IsClosable = false, Title = "Recovery draft" };
+    private readonly InfoBar _conflict = new() { Severity = InfoBarSeverity.Warning, IsClosable = false, Title = "Not saved" };
+    private IReadOnlyList<ExternalEntry> _entries = [];
+    private IReadOnlyList<ExternalMoveRecord> _pending = [];
+    private ExternalSnapshot? _snapshot;
+    private ExternalDraft? _draft;
+    private NoteSession? _session;
+    private bool _filling;
+
+    public ExternalNotesView(Microsoft.UI.WindowId window, Func<string?> vaultRoot, Func<IReadOnlyList<string>> folders, Action<string> openVaultNote, Action vaultChanged)
+    {
+        _window = window;
+        _vaultRoot = vaultRoot;
+        _folders = folders;
+        _openVaultNote = openVaultNote;
+        _vaultChanged = vaultChanged;
+        _issue.Foreground = LinkUi.Brush("SystemFillColorCriticalBrush");
+        _editorIssue.Foreground = LinkUi.Brush("SystemFillColorCriticalBrush");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_list, "External notes");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_search, "Search external notes");
+        _search.TextChanged += (_, _) => Fill();
+        _list.SelectionChanged += async (_, _) =>
+        {
+            if (_filling) return;
+            switch ((_list.SelectedItem as ListViewItem)?.Tag)
+            {
+                case ExternalEntry entry:
+                    await OpenEntryAsync(entry);
+                    break;
+                case ExternalMoveRecord record:
+                    await ReviewPendingAsync(record);
+                    break;
+            }
+        };
+        _editor.LinkInvoked += async (_, link) =>
+        {
+            if (!link.IsWiki) await LinkUi.OpenInBrowserAsync(link.Target);
+        };
+
+        var header = new Grid { ColumnSpacing = 6, RowSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(LinkUi.Heading("External notes"));
+        var refresh = LinkUi.IconButton("", "Refresh", () => Reload());
+        Grid.SetColumn(refresh, 1);
+        header.Children.Add(refresh);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actions.Children.Add(LinkUi.Button("New Markdown file…", () => LinkUi.Fire(CreateFileAsync())));
+        actions.Children.Add(LinkUi.Button("Connect Markdown…", () => LinkUi.Fire(ConnectAsync(null)), accent: true));
+        var side = new Grid { Padding = new Thickness(12, 12, 8, 0), RowSpacing = 8, Background = LinkUi.Brush("LayerFillColorDefaultBrush") };
+        for (var row = 0; row < 6; row++) side.RowDefinitions.Add(new RowDefinition { Height = row == 4 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        side.Children.Add(header);
+        Grid.SetRow(actions, 1);
+        side.Children.Add(actions);
+        Grid.SetRow(_search, 2);
+        side.Children.Add(_search);
+        Grid.SetRow(_issue, 3);
+        side.Children.Add(_issue);
+        Grid.SetRow(_list, 4);
+        side.Children.Add(_list);
+        var footer = LinkUi.Caption("Original files stay outside the vault. Stop tracking keeps the file. Connections and recovery drafts stay on this PC.");
+        footer.Margin = new Thickness(4, 4, 4, 10);
+        Grid.SetRow(footer, 5);
+        side.Children.Add(footer);
+
+        var layout = new Grid();
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        layout.Children.Add(side);
+        _detail.BorderBrush = LinkUi.Brush("CardStrokeColorDefaultBrush");
+        _detail.BorderThickness = new Thickness(1, 1, 0, 0);
+        _detail.Background = LinkUi.Brush("LayerFillColorDefaultBrush");
+        Grid.SetColumn(_detail, 1);
+        layout.Children.Add(_detail);
+        Content = layout;
+        RenderDetail();
+        Loaded += (_, _) => Reload();
+    }
+
+    /// <summary>Re-reads the tracked files and pending moves.</summary>
+    public void Reload(Guid? select = null)
+    {
+        try
+        {
+            _entries = _store.Entries();
+            _pending = _moves.Pending();
+            _issue.Text = string.Empty;
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _issue.Text = error.Message;
+        }
+        Fill(select ?? _snapshot?.Entry.Id);
+    }
+
+    private void Fill(Guid? select = null)
+    {
+        var query = _search.Text.Trim();
+        _filling = true;
+        _list.Items.Clear();
+        foreach (var record in _pending)
+        {
+            _list.Items.Add(LinkUi.Row("Pending move: " + record.SourceName, record.DestinationPath + " · Review…", record, ""));
+        }
+        foreach (var entry in _entries.Where(entry => query.Length == 0 || entry.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase) || entry.Path.Contains(query, StringComparison.CurrentCultureIgnoreCase)))
+        {
+            var item = LinkUi.Row(entry.Name, entry.Path, entry, "");
+            item.ContextFlyout = EntryMenu(entry);
+            _list.Items.Add(item);
+        }
+        _list.SelectedItem = _list.Items.OfType<ListViewItem>().FirstOrDefault(item => item.Tag is ExternalEntry entry && entry.Id == select);
+        _filling = false;
+        if (_list.Items.Count == 0)
+        {
+            _issue.Text = _issue.Text.Length > 0 ? _issue.Text : string.Empty;
+        }
+    }
+
+    private MenuFlyout EntryMenu(ExternalEntry entry)
+    {
+        var menu = new MenuFlyout();
+        menu.Items.Add(LinkUi.MenuItem("Recovery draft…", "", () => LinkUi.Fire(ShowDraftAsync(entry))));
+        menu.Items.Add(LinkUi.MenuItem("Locate original…", "", () => LinkUi.Fire(ConnectAsync(entry))));
+        menu.Items.Add(LinkUi.MenuItem("Show in File Explorer", "", () => LinkUi.ShowInExplorer(entry.Path)));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(LinkUi.MenuItem("Stop tracking…", "", () => LinkUi.Fire(ForgetAsync(entry))));
+        return menu;
+    }
+
+    /// <summary>Saves pending edits before the view is hidden or the window closes.</summary>
+    public async Task<string?> CloseAsync()
+    {
+        if (_session is not { } session) return null;
+        _session = null;
+        _editor.Load(null);
+        await session.SaveAsync();
+        var failure = session.State is SaveState.Conflict or SaveState.Failed ? $"Changes to {session.RelativePath} were not saved; a recovery draft is kept on this PC. {session.LastError}" : null;
+        session.Dispose();
+        _snapshot = null;
+        _draft = null;
+        return failure;
+    }
+
+    // ---- Connecting files ----
+
+    private async Task ConnectAsync(ExternalEntry? replacing)
+    {
+        var file = await LinkUi.PickFileAsync(_window, ".md", ".markdown");
+        if (file is null) return;
+        await OpenSelectedAsync(file, replacing);
+    }
+
+    private async Task OpenSelectedAsync(string file, ExternalEntry? replacing)
+    {
+        // A file inside the open vault opens as a vault note.
+        if (replacing is null && _vaultRoot() is { } root)
+        {
+            var canonical = FileMappings.CanonicalPath(file);
+            var vault = FileMappings.CanonicalPath(root) + Path.DirectorySeparatorChar;
+            if (canonical.StartsWith(vault, StringComparison.OrdinalIgnoreCase))
+            {
+                _openVaultNote(canonical[vault.Length..].Replace(Path.DirectorySeparatorChar, '/'));
+                return;
+            }
+        }
+        if (await CloseAsync() is { } failure) _issue.Text = failure;
+        try
+        {
+            var snapshot = await Task.Run(() => replacing is null ? _store.Open(file) : _store.Locate(replacing.Id, file));
+            Reload(snapshot.Entry.Id);
+            await ShowSnapshotAsync(snapshot);
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _issue.Text = error.Message;
+        }
+    }
+
+    /// <summary>New Markdown file… : creates <c># Title</c> without replacing anything, then connects it.</summary>
+    private async Task CreateFileAsync()
+    {
+        var path = await LinkUi.PickSaveFileAsync(_window, "Untitled.md", "Markdown", ".md");
+        if (path is null) return;
+        try
+        {
+            if (File.Exists(path)) throw new NoteOperationException("Choose a new filename. Existing files can be connected without replacing them.");
+            var title = Path.GetFileNameWithoutExtension(path).Replace('\n', ' ');
+            await using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
+            {
+                await stream.WriteAsync(LinkUi.Utf8.GetBytes("# " + title + "\n\n"));
+            }
+            await OpenSelectedAsync(path, null);
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _issue.Text = error.Message;
+        }
+    }
+
+    private async Task OpenEntryAsync(ExternalEntry entry)
+    {
+        if (_snapshot?.Entry.Id == entry.Id && _session is not null) return;
+        if (await CloseAsync() is { } failure) _issue.Text = failure;
+        try
+        {
+            var snapshot = await Task.Run(() => _store.Reopen(entry.Id));
+            await ShowSnapshotAsync(snapshot);
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _snapshot = null;
+            _editorIssue.Text = error.Message;
+            RenderDetail(entry);
+        }
+    }
+
+    private async Task ForgetAsync(ExternalEntry entry)
+    {
+        if (!await LinkUi.ConfirmAsync(XamlRoot, "Stop tracking this file?", "The original stays in place. A file with an unsaved recovery draft cannot be removed from this list until that draft is saved or reviewed.", "Stop tracking")) return;
+        if (_snapshot?.Entry.Id == entry.Id && await CloseAsync() is { } failure)
+        {
+            _issue.Text = failure;
+            return;
+        }
+        try
+        {
+            await Task.Run(() => _store.Forget(entry.Id));
+            RenderDetail();
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _issue.Text = error.Message;
+        }
+        Reload();
+    }
+
+    // ---- Editing ----
+
+    private async Task ShowSnapshotAsync(ExternalSnapshot snapshot)
+    {
+        _snapshot = snapshot;
+        _editorIssue.Text = string.Empty;
+        try
+        {
+            _draft = await Task.Run(() => _store.Draft(snapshot.Entry.Id));
+        }
+        catch (NoteOperationException error)
+        {
+            _draft = null;
+            _editorIssue.Text = error.Message;
+        }
+        var folder = Path.GetDirectoryName(snapshot.Path)!;
+        var session = NoteSession.ForExternal(folder, Path.GetFileName(snapshot.Path), snapshot.Content, WriteAsync, DispatcherQueue);
+        _session = session;
+        session.StateChanged += (_, _) => UpdateStatus();
+        _editor.Load(session);
+        RenderDetail(snapshot.Entry);
+        UpdateStatus();
+    }
+
+    /// <summary>The session's writer: keeps a recovery draft, then saves only
+    /// when the file still has the bytes it was read as.</summary>
+    private async Task WriteAsync(string content)
+    {
+        if (_snapshot is not { } snapshot) throw new NoteOperationException("This file is no longer open.");
+        var pending = ExternalDraft.Create(snapshot.Entry.Id, snapshot.Entry.Name, snapshot.Bytes, content);
+        var previous = _draft;
+        await Task.Run(() => _store.KeepDraft(pending, previous));
+        _draft = pending;
+        var saved = await Task.Run(() => _store.Save(snapshot, content));
+        _snapshot = saved;
+        var clean = ExternalDraft.Create(saved.Entry.Id, saved.Entry.Name, saved.Bytes, content);
+        try
+        {
+            await Task.Run(() => _store.KeepDraft(clean, pending));
+            _draft = clean;
+        }
+        catch (NoteOperationException error)
+        {
+            App.Log(error);
+        }
+    }
+
+    private void UpdateStatus()
+    {
+        if (_session is not { } session) return;
+        _status.Text = session.State switch
+        {
+            SaveState.Saved => "Saved to the original",
+            SaveState.Pending => "Edited",
+            SaveState.Saving => "Saving…",
+            SaveState.Conflict => "Not saved",
+            _ => "Couldn't save – retrying",
+        };
+        _conflict.IsOpen = session.State == SaveState.Conflict;
+        _conflict.Message = session.LastError ?? string.Empty;
+    }
+
+    private void RenderDetail(ExternalEntry? entry = null)
+    {
+        _detail.Children.Clear();
+        _detail.RowDefinitions.Clear();
+        if (_editor.Parent is Panel parent) parent.Children.Remove(_editor);
+        if (entry is null)
+        {
+            var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Spacing = 8, MaxWidth = 420 };
+            empty.Children.Add(new FontIcon { Glyph = "", FontSize = 40, Opacity = 0.5 });
+            empty.Children.Add(new TextBlock { Text = "Your files, in place", HorizontalAlignment = HorizontalAlignment.Center, Style = LinkUi.Style("BodyStrongTextBlockStyle") });
+            empty.Children.Add(LinkUi.Caption("Connect a Markdown file to edit its original. Connections and recovery drafts stay on this PC; your file stays where it is."));
+            _detail.Children.Add(empty);
+            return;
+        }
+        for (var row = 0; row < 5; row++) _detail.RowDefinitions.Add(new RowDefinition { Height = row == 4 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        var header = new Grid { Padding = new Thickness(16, 12, 12, 8), ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var title = new StackPanel { Spacing = 2 };
+        title.Children.Add(new TextBlock { Text = entry.Name, Style = LinkUi.Style("BodyStrongTextBlockStyle"), TextTrimming = TextTrimming.CharacterEllipsis });
+        var path = new TextBlock { Text = entry.Path, Style = LinkUi.Style("CaptionTextBlockStyle"), Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis, IsTextSelectionEnabled = true };
+        ToolTipService.SetToolTip(path, entry.Path);
+        title.Children.Add(path);
+        header.Children.Add(title);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Top };
+        if (_session is not null)
+        {
+            var import = new DropDownButton { Content = "Import into vault" };
+            var menu = new MenuFlyout();
+            var vault = _vaultRoot() is not null;
+            var pending = _pending.FirstOrDefault(record => record.SourceId == entry.Id);
+            menu.Items.Add(LinkUi.MenuItem("Copy into vault…", "", () => LinkUi.Fire(TransferAsync(ExternalTransferMode.Copy)), vault));
+            menu.Items.Add(pending is null
+                ? LinkUi.MenuItem("Move into vault…", "", () => _ = TransferAsync(ExternalTransferMode.Move), vault)
+                : LinkUi.MenuItem("Finish pending move…", "", () => LinkUi.Fire(ReviewPendingAsync(pending)), vault));
+            menu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(LinkUi.MenuItem("Choose project folder…", "", () => LinkUi.Fire(ChooseProjectAsync())));
+            import.Flyout = menu;
+            buttons.Children.Add(import);
+            buttons.Children.Add(LinkUi.Button("Reload original…", () => LinkUi.Fire(ReloadOriginalAsync())));
+            buttons.Children.Add(LinkUi.Button("Save", () => LinkUi.Fire(_session?.SaveAsync())));
+        }
+        var more = LinkUi.IconButton("", "Actions for " + entry.Name, () => { });
+        more.Flyout = EntryMenu(entry);
+        var export = new MenuFlyoutItem { Text = "Export draft…", Icon = new FontIcon { Glyph = "" } };
+        export.Click += (_, _) => LinkUi.Fire(ExportDraftAsync(entry));
+        ((MenuFlyout)more.Flyout).Items.Insert(1, export);
+        buttons.Children.Add(more);
+        Grid.SetColumn(buttons, 1);
+        header.Children.Add(buttons);
+        _detail.Children.Add(header);
+
+        var statusRow = new Grid { Padding = new Thickness(16, 0, 16, 4) };
+        LinkUi.AddTo(statusRow, _editorIssue);
+        _status.HorizontalAlignment = HorizontalAlignment.Right;
+        LinkUi.AddTo(statusRow, _status);
+        Grid.SetRow(statusRow, 1);
+        _detail.Children.Add(statusRow);
+
+        // Recovery: a draft with unsaved changes from an earlier session.
+        _recovery.Margin = new Thickness(16, 0, 16, 8);
+        _recovery.IsOpen = _draft is { HasUnsavedChanges: true } && _session is not null;
+        if (_recovery.IsOpen && _draft is { } draft)
+        {
+            var when = (ExternalNotesReference + TimeSpan.FromSeconds(draft.Updated)).ToLocalTime();
+            _recovery.Message = $"Unsaved changes from {when:g} are kept on this PC." + (_snapshot is { } current && !current.Bytes.AsSpan().SequenceEqual(draft.Baseline) ? " The original changed since then." : string.Empty);
+            var restore = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 12) };
+            restore.Children.Add(LinkUi.Button("Restore draft", () => RestoreDraft(draft)));
+            restore.Children.Add(LinkUi.Button("Export draft…", () => LinkUi.Fire(ExportDraftAsync(entry))));
+            restore.Children.Add(LinkUi.Button("Discard draft", () => LinkUi.Fire(DiscardDraftAsync())));
+            _recovery.Content = restore;
+        }
+        Grid.SetRow(_recovery, 2);
+        LinkUi.AddTo(_detail, _recovery);
+
+        _conflict.Margin = new Thickness(16, 0, 16, 8);
+        var conflictActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 12) };
+        conflictActions.Children.Add(LinkUi.Button("Export draft…", () => LinkUi.Fire(ExportDraftAsync(entry))));
+        conflictActions.Children.Add(LinkUi.Button("Reload original…", () => LinkUi.Fire(ReloadOriginalAsync())));
+        _conflict.Content = conflictActions;
+        Grid.SetRow(_conflict, 3);
+        LinkUi.AddTo(_detail, _conflict);
+
+        if (_session is not null)
+        {
+            Grid.SetRow(_editor, 4);
+            LinkUi.AddTo(_detail, _editor);
+        }
+        else
+        {
+            var unavailable = new StackPanel { Spacing = 8, Margin = new Thickness(16) };
+            unavailable.Children.Add(LinkUi.Caption("This file couldn't be opened. Locate it again, or review its recovery draft."));
+            var locate = LinkUi.Button("Locate original…", () => LinkUi.Fire(ConnectAsync(entry)));
+            unavailable.Children.Add(locate);
+            Grid.SetRow(unavailable, 4);
+            _detail.Children.Add(unavailable);
+        }
+    }
+
+    private static readonly DateTimeOffset ExternalNotesReference = new(2001, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private void RestoreDraft(ExternalDraft draft)
+    {
+        if (_session is not { } session) return;
+        session.ReplaceText(draft.Content);
+        _editor.Reload();
+        _recovery.IsOpen = false;
+        UpdateStatus();
+    }
+
+    private async Task DiscardDraftAsync()
+    {
+        if (_snapshot is not { } snapshot || !await LinkUi.ConfirmAsync(XamlRoot, "Discard the recovery draft?", "Its unsaved text is deleted from this PC. The original file is unchanged.", "Discard draft")) return;
+        try
+        {
+            var clean = ExternalDraft.Create(snapshot.Entry.Id, snapshot.Entry.Name, snapshot.Bytes, snapshot.Content);
+            var previous = _draft;
+            await Task.Run(() => _store.KeepDraft(clean, previous));
+            _draft = clean;
+            _recovery.IsOpen = false;
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _editorIssue.Text = error.Message;
+        }
+    }
+
+    /// <summary>Saves the current text (or the recovery draft) as a new file elsewhere (<c>MacExternalDraftExport</c>).</summary>
+    private async Task ExportDraftAsync(ExternalEntry entry)
+    {
+        string? text = _snapshot?.Entry.Id == entry.Id ? _session?.Document.Serialize() : null;
+        if (text is null)
+        {
+            try
+            {
+                text = (await Task.Run(() => _store.Draft(entry.Id)))?.Content;
+            }
+            catch (NoteOperationException error)
+            {
+                _editorIssue.Text = error.Message;
+                return;
+            }
+        }
+        if (text is null)
+        {
+            _editorIssue.Text = "This file has no recovery draft.";
+            return;
+        }
+        var target = await LinkUi.PickSaveFileAsync(_window, Path.GetFileNameWithoutExtension(entry.Name) + " (draft).md", "Markdown", ".md");
+        if (target is null) return;
+        try
+        {
+            if (string.Equals(FileMappings.CanonicalPath(target), entry.Path, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new NoteOperationException("Choose another file than the original for the exported draft.");
+            }
+            await File.WriteAllBytesAsync(target, LinkUi.Utf8.GetBytes(text));
+            _editorIssue.Text = string.Empty;
+            _status.Text = "Draft exported to " + target;
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _editorIssue.Text = error.Message;
+        }
+    }
+
+    private async Task ShowDraftAsync(ExternalEntry entry)
+    {
+        ExternalDraft? draft;
+        try
+        {
+            draft = await Task.Run(() => _store.Draft(entry.Id));
+        }
+        catch (NoteOperationException error)
+        {
+            _issue.Text = error.Message;
+            return;
+        }
+        var text = draft is null ? "No recovery draft is kept for this file." : draft.HasUnsavedChanges ? draft.Content : "The recovery draft matches the file as last saved.";
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Recovery draft – " + entry.Name,
+            Content = new ScrollViewer { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }, MaxHeight = 420 },
+            PrimaryButtonText = draft is { HasUnsavedChanges: true } ? "Export draft…" : string.Empty,
+            CloseButtonText = "Close",
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary) await ExportDraftAsync(entry);
+    }
+
+    private async Task ReloadOriginalAsync()
+    {
+        if (_snapshot is not { } snapshot) return;
+        if (_session?.DiffersFrom(snapshot.Content) == true
+            && !await LinkUi.ConfirmAsync(XamlRoot, "Reload the original?", "Your unsaved text stays in the recovery draft on this PC until you edit again; the editor shows the file as it is now.", "Reload original"))
+        {
+            return;
+        }
+        if (_session is { } session)
+        {
+            // Keep the unsaved text as the draft before replacing the editor.
+            try
+            {
+                var keep = ExternalDraft.Create(snapshot.Entry.Id, snapshot.Entry.Name, snapshot.Bytes, session.Document.Serialize());
+                var previous = _draft;
+                await Task.Run(() => _store.KeepDraft(keep, previous));
+                _draft = keep;
+            }
+            catch (NoteOperationException error)
+            {
+                App.Log(error);
+            }
+            _session = null;
+            _editor.Load(null);
+            session.Dispose();
+        }
+        try
+        {
+            var fresh = await Task.Run(() => _store.Reopen(snapshot.Entry.Id));
+            await ShowSnapshotAsync(fresh);
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _editorIssue.Text = error.Message;
+            RenderDetail(snapshot.Entry);
+        }
+    }
+
+    private async Task ChooseProjectAsync()
+    {
+        if (_snapshot is not { } snapshot) return;
+        var folder = await LinkUi.PickFolderAsync(_window);
+        if (folder is null) return;
+        try
+        {
+            await Task.Run(() => _store.MapProject(snapshot, folder));
+            _status.Text = "Project folder: " + folder;
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _editorIssue.Text = error.Message;
+        }
+    }
+
+    // ---- Copy / move into the vault ----
+
+    private async Task TransferAsync(ExternalTransferMode mode)
+    {
+        if (_vaultRoot() is not { } root || _snapshot is null || _session is not { } session) return;
+        await session.SaveAsync();
+        if (session.State != SaveState.Saved || _snapshot is not { } snapshot)
+        {
+            _editorIssue.Text = "Save this file before importing it.";
+            return;
+        }
+        var folder = new ComboBox { Header = "Destination folder", MinWidth = 300 };
+        folder.Items.Add(new ComboBoxItem { Content = "Vault root", Tag = string.Empty });
+        foreach (var path in _folders().Order(StringComparer.CurrentCultureIgnoreCase))
+        {
+            folder.Items.Add(new ComboBoxItem { Content = path.Replace("/", " › ", StringComparison.Ordinal), Tag = path });
+        }
+        folder.SelectedIndex = 0;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(folder, "Destination folder");
+        var review = LinkUi.Caption(string.Empty, 0.9);
+        var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
+        panel.Children.Add(LinkUi.Caption(mode == ExternalTransferMode.Copy
+            ? "Creates an independent vault note with a new identity. The original stays in place."
+            : "The vault note keeps this file's identity, and the reviewed original is removed after the copy is verified."));
+        panel.Children.Add(folder);
+        panel.Children.Add(review);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = mode == ExternalTransferMode.Copy ? "Copy into vault" : "Move into vault",
+            Content = panel,
+            PrimaryButtonText = mode == ExternalTransferMode.Copy ? "Copy into vault" : "Move into vault",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        ExternalTransferReview? prepared = null;
+        async Task Prepare()
+        {
+            var target = (folder.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+            try
+            {
+                prepared = await Task.Run(() => ExternalTransfer.Prepare(root, snapshot, _store.Project(snapshot), target, mode));
+                var lines = new List<string> { "New note: " + prepared.Path, $"{prepared.Assets.Count} attachment(s), {LinkUi.Size(prepared.ByteCount)}" };
+                lines.AddRange(prepared.Warnings);
+                review.Text = string.Join("\n", lines);
+                dialog.IsPrimaryButtonEnabled = true;
+            }
+            catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+            {
+                prepared = null;
+                review.Text = error.Message;
+                dialog.IsPrimaryButtonEnabled = false;
+            }
+        }
+        folder.SelectionChanged += async (_, _) => await Prepare();
+        await Prepare();
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || prepared is not { } reviewed) return;
+        await CommitAsync(root, reviewed);
+    }
+
+    private async Task CommitAsync(string root, ExternalTransferReview review)
+    {
+        ExternalTransferOutcome outcome;
+        try
+        {
+            outcome = await Task.Run(() => ExternalTransfer.Commit(root, review, _store, _moves));
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _editorIssue.Text = error.Message;
+            return;
+        }
+        _vaultChanged();
+        if (outcome.SourceRemoved || review.Mode == ExternalTransferMode.Move && !outcome.RecoveryPending)
+        {
+            if (_session is { } session)
+            {
+                _session = null;
+                _editor.Load(null);
+                session.Dispose();
+            }
+            _snapshot = null;
+            _draft = null;
+            RenderDetail();
+        }
+        Reload();
+        if (outcome.Message is { } message)
+        {
+            _issue.Text = message;
+        }
+        else
+        {
+            _openVaultNote(outcome.Path);
+        }
+    }
+
+    /// <summary>Pending moves (<c>MacExternalMoveRecovery</c>): remove the
+    /// unchanged original, or keep both and close the move.</summary>
+    private async Task ReviewPendingAsync(ExternalMoveRecord record)
+    {
+        if (_vaultRoot() is not { } root)
+        {
+            _issue.Text = "Open this move’s destination vault before continuing.";
+            return;
+        }
+        var panel = new StackPanel { Spacing = 8, MaxWidth = 520 };
+        panel.Children.Add(new TextBlock { Text = record.SourceName, Style = LinkUi.Style("BodyStrongTextBlockStyle") });
+        panel.Children.Add(LinkUi.Caption("Vault copy: " + record.DestinationPath));
+        panel.Children.Add(LinkUi.Caption("The verified copy is in the vault. Remove the unchanged original to finish the move, or keep both and close the move. A recreated or changed original is never removed."));
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Pending move",
+            Content = panel,
+            PrimaryButtonText = record.Phase == ExternalMovePhase.Removed ? string.Empty : "Remove original",
+            SecondaryButtonText = "Keep both and finish",
+            CloseButtonText = "Later",
+        };
+        var choice = await dialog.ShowAsync();
+        try
+        {
+            if (choice == ContentDialogResult.Primary)
+            {
+                var source = await Task.Run(() => _store.Reopen(record.SourceId));
+                var review = await Task.Run(() => ExternalTransfer.PreparePendingMove(root, record, source));
+                if (_snapshot?.Entry.Id == record.SourceId) await CloseAsync();
+                await CommitAsync(root, review);
+            }
+            else if (choice == ContentDialogResult.Secondary)
+            {
+                await Task.Run(() => ExternalTransfer.FinishPendingMove(root, record, _store, _moves));
+                if (_snapshot?.Entry.Id == record.SourceId) await CloseAsync();
+                RenderDetail();
+                Reload();
+            }
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _issue.Text = error.Message;
+        }
+    }
+
+    /// <summary>UI tests: connect a file without a picker.</summary>
+    public Task ConnectPathAsync(string file) => OpenSelectedAsync(file, null);
+}

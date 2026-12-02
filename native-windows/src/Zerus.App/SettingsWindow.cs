@@ -151,6 +151,22 @@ internal sealed partial class SettingsWindow : Window
         panel.Children.Add(Caption("Separate light and dark palettes. Pick a preset, or keep the Windows colours."));
         Row(panel, "Light palette", null, PaletteChoice(dark: false));
         Row(panel, "Dark palette", null, PaletteChoice(dark: true));
+        BuildSidebarItems(panel);
+    }
+
+    /// <summary>MacSettingsView "Sidebar": which shortcuts appear above the folders (All notes always does).</summary>
+    private static void BuildSidebarItems(StackPanel panel)
+    {
+        Header(panel, "Sidebar");
+        panel.Children.Add(Caption("Hidden items stay available through their shortcuts, links and tabs."));
+        var hidden = Sidebar.SidebarItems.Hidden(Settings.HiddenSidebarItems);
+        foreach (var (name, _) in Sidebar.SidebarItems.Hideable)
+        {
+            var toggle = new ToggleSwitch { IsOn = !hidden.Contains(name), OnContent = string.Empty, OffContent = string.Empty, MinWidth = 0 };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, "Show " + name + " in the sidebar");
+            toggle.Toggled += (_, _) => Sidebar.SidebarItems.Set(name, toggle.IsOn);
+            Row(panel, name, null, toggle);
+        }
     }
 
     private static ComboBox PaletteChoice(bool dark)
@@ -205,6 +221,13 @@ internal sealed partial class SettingsWindow : Window
             Settings.Apply();
         };
         Row(panel, "Note link shortcuts", "Type @ or [[ to find and link a note while writing.", links);
+        var code = new ToggleSwitch { IsOn = Settings.CodeBlocks, OnContent = string.Empty, OffContent = string.Empty, MinWidth = 0 };
+        code.Toggled += (_, _) =>
+        {
+            Settings.CodeBlocks = code.IsOn;
+            Settings.Apply();
+        };
+        Row(panel, "Code blocks", "Add code blocks from the toolbar or by typing ``` and Enter. Existing code blocks stay editable when this is off.", code);
     }
 
     /// <summary>The open vault (root and folders), supplied by the main window.</summary>

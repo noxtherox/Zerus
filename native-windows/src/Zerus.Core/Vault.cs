@@ -294,9 +294,17 @@ public static class Vault
     {
         var absolute = System.IO.Path.Combine(root, relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
         var content = VaultFiles.ReadText(absolute);
+        var updated = File.GetLastWriteTimeUtc(absolute);
+        return FromContent(root, relativePath, content, new DateTimeOffset(updated).ToUnixTimeMilliseconds());
+    }
+
+    /// <summary>A note as <see cref="ReadNote"/> would return it for this
+    /// content and modification time (used by the app's startup cache).</summary>
+    public static ScannedNote FromContent(string root, string relativePath, string content, long updatedAtMs)
+    {
+        var absolute = System.IO.Path.Combine(root, relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
         var metadata = Metadata.ReadNoteMetadataOrDefault(content);
         var fileName = relativePath[(relativePath.LastIndexOf('/') + 1)..];
-        var updated = File.GetLastWriteTimeUtc(absolute);
         return new ScannedNote(
             Id: metadata.Id,
             Path: relativePath,
@@ -306,7 +314,7 @@ public static class Vault
             Pinned: metadata.Pinned,
             Archived: metadata.Archived,
             Revision: Metadata.ContentRevision(content),
-            UpdatedAtMs: new DateTimeOffset(updated).ToUnixTimeMilliseconds(),
+            UpdatedAtMs: updatedAtMs,
             Properties: Frontmatter.NoteProperties(content));
     }
 

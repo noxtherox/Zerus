@@ -17,15 +17,21 @@
         </Grid.RowDefinitions>
 
         <!-- Title bar: drawn by the app, dragged through SetTitleBar. -->
-        <Grid x:Name="AppTitleBar" Padding="16,0,0,0" ColumnSpacing="10">
+        <Grid x:Name="AppTitleBar" Padding="8,0,0,0" ColumnSpacing="10">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <Image Source="ms-appx:///Assets/Zerus.ico" Width="16" Height="16" VerticalAlignment="Center" />
-            <TextBlock Grid.Column="1" Text="Zerus" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
-            <TextBlock x:Name="TitleVaultName" Grid.Column="2" VerticalAlignment="Center"
+            <!-- Show or hide the sidebar (Ctrl+Alt+S); a pass-through region of the drawn title bar (MainWindow.Layout.cs). -->
+            <Button x:Name="SidebarToggleButton" Click="SidebarToggle_Click" Padding="8,5" Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
+                    ToolTipService.ToolTip="Show or hide the sidebar (Ctrl+Alt+S)" AutomationProperties.Name="Show or hide the sidebar">
+                <FontIcon Glyph="&#xE700;" FontSize="14" />
+            </Button>
+            <Image Grid.Column="1" Source="ms-appx:///Assets/Zerus.ico" Width="16" Height="16" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="Zerus" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
+            <TextBlock x:Name="TitleVaultName" Grid.Column="3" VerticalAlignment="Center"
                        Style="{StaticResource CaptionTextBlockStyle}"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         </Grid>
@@ -53,21 +59,50 @@
             <Grid x:Name="SidebarPane" Grid.RowSpan="2" Padding="8,4,8,12" RowSpacing="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <Grid Margin="12,0,0,0" ColumnSpacing="4">
+                <Grid Margin="4,0,0,0" ColumnSpacing="4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="VaultName" VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                    <!-- Recent vaults menu (MacRecentVaults; MainWindow.Vaults.cs). -->
+                    <Button x:Name="VaultMenuButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                            Padding="6,4" Background="Transparent" BorderThickness="0" AutomationProperties.Name="Vaults"
+                            ToolTipService.ToolTip="Recent vaults, open or manage vaults">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ContentControl x:Name="VaultIconHost" Width="22" Height="22" IsTabStop="False" />
+                            <TextBlock x:Name="VaultName" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                            <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="10" VerticalAlignment="Center" />
+                        </Grid>
+                    </Button>
                     <Button x:Name="NewFolderButton" Grid.Column="1" Click="NewFolder_Click" Padding="6,4" Background="Transparent" BorderThickness="0"
                             ToolTipService.ToolTip="New folder" AutomationProperties.Name="New folder">
                         <FontIcon Glyph="&#xE710;" FontSize="12" />
                     </Button>
                 </Grid>
-                <ListView x:Name="FolderList" Grid.Row="1" SelectionMode="Single" ContextRequested="FolderList_ContextRequested"
+                <!-- Search (MacSidebarItem.search), hideable in Settings › Appearance. -->
+                <Button x:Name="SidebarSearchButton" Grid.Row="1" Click="SearchEverything_Click" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                        Margin="4,0,4,0" Padding="10,6" AutomationProperties.Name="Search">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE721;" FontSize="13" Opacity="0.75" />
+                        <TextBlock Grid.Column="1" Text="Search" Opacity="0.75" />
+                        <TextBlock Grid.Column="2" Text="Ctrl+F" Opacity="0.55" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                    </Grid>
+                </Button>
+                <ListView x:Name="FolderList" Grid.Row="2" SelectionMode="Single" ContextRequested="FolderList_ContextRequested"
                           SelectionChanged="FolderList_SelectionChanged">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="models:FolderItem">
@@ -86,14 +121,16 @@
                                 </Button>
                                 <ContentControl Grid.Column="1" Content="{x:Bind IconElement}" Width="16" Height="16" VerticalAlignment="Center" IsTabStop="False" />
                                 <TextBlock Grid.Column="2" Text="{x:Bind Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Column="3" Text="{x:Bind Count}" VerticalAlignment="Center" Margin="0,0,8,0"
+                                <FontIcon Grid.Column="3" Glyph="&#xE718;" FontSize="9" Opacity="0.5" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                          Visibility="{x:Bind KeptVisibility}" ToolTipService.ToolTip="Kept open" />
+                                <TextBlock Grid.Column="3" Text="{x:Bind Count}" VerticalAlignment="Center" Margin="14,0,8,0"
                                            Style="{StaticResource CaptionTextBlockStyle}"
                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
-                <Grid Grid.Row="2" ColumnSpacing="6">
+                <Grid Grid.Row="3" ColumnSpacing="6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -196,6 +233,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,12">
                             <Button Content="Reload from disk" Click="ReloadNote_Click" />
                             <Button Content="Keep my version" Click="OverwriteNote_Click" />
+                            <Button Content="Export text…" Click="ExportRetained_Click" />
                         </StackPanel>
                     </InfoBar>
                     <!-- Find in note (Ctrl+Shift+F), MacNoteFind -->
@@ -243,6 +281,10 @@
 
             <!-- Tasks (MacTasksView), shown instead of the note list and editor. -->
             <ContentControl x:Name="TasksHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Visibility="Collapsed"
+                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" />
+
+            <!-- Links, Files and External Notes (MainWindow.Shortcuts.cs), shown instead of the note list and editor. -->
+            <ContentControl x:Name="SpecialHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Visibility="Collapsed"
                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" />
 
             <!-- A folder's Table/Gallery/Kanban/Calendar layout (Collections/CollectionView.cs), shown instead of the note list and editor. -->

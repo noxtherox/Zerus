@@ -48,29 +48,30 @@ ships there. There is no telemetry.
 ## Editor
 - ✅ Block editing that preserves untouched Markdown byte-for-byte
 - ✅ Paragraph / Heading 1–6 (Ctrl+Alt+0–6, left Alt)
-- ✅ Bold, italic, underline (`<u>`), link (Ctrl+K) — ⬜ inline code shortcut, rich (WYSIWYG) inline editing
+- ✅ Formatting toolbar above the note (MacWorkspaceView formatToolbar): undo/redo, Paragraph menu (indent/outdent, continue after code or table, turn code into text, toggle checklist item, paragraph, H1–6, quote, numbered list), bold/italic/underline/inline code, bullet list, checklist, horizontal rule, link menu (link, note link suggestions), insert image, attach, Tables and code menu, Find, Focus mode; buttons keep the caret
+- ✅ Bold, italic, underline (`<u>`), inline code (toolbar; Ctrl+E — the Mac has no shortcut), link (Ctrl+K) — ⬜ rich (WYSIWYG) inline editing
 - ✅ Markdown typing shortcuts
 - ✅ Lists (continue, indent/outdent, exit, structural Backspace)
-- ✅ Checklists — ⬜ "Toggle Checklist Item" command
-- 🟡 Quotes (single-level line blocks) — ⬜ nested blocks inside quotes
-- 🟡 Horizontal rule (renders) — ⬜ toolbar insert
-- 🟡 Fenced code: syntax colours (MacCodeHighlight languages), language label, edit as text (Ctrl+Enter exits) — ⬜ code sheet, "Turn code block into text"
-- ⬜ Indented code blocks as code
-- 🟡 Tables: grid editing (click a cell, Tab/Shift+Tab, Tab past the end adds a row), insert/delete rows and columns, column alignment, Edit as Markdown; unedited tables keep their bytes (MarkdownTable port) — ⬜ column widths, table sheet, spreadsheet paste UI
-- ⬜ Tables and code toolbar menu
-- ⬜ Table clipboard (spreadsheet paste)
-- 🟡 Paste: multi-line Markdown → blocks — ⬜ HTML/RTF paste, images, Paste and Match Style
-- ⬜ Resource-aware copy/cut
+- ✅ Checklists, "Toggle Checklist Item" (Paragraph menu; Ctrl+Shift+Enter)
+- 🟡 Quotes (line blocks, any `>` depth) — ⬜ lists/code/tables nested inside quotes: the block model is one source line per block, so container blocks would need a different model to keep untouched bytes; they stay editable as quoted lines
+- ✅ Horizontal rule (renders; toolbar inserts `***` separated by blank lines)
+- 🟡 Fenced code: syntax colours (MacCodeHighlight languages), language label, edit as text (Ctrl+Enter exits), "Turn code block into text" (lines become text, Markdown markers escaped) — ⬜ code sheet (edited in place instead)
+- ✅ Indented code blocks as code (MacIndentedCode: after a blank line/heading/rule, not inside lists; edits re-indent, a blank-edged body becomes fenced; unedited bytes kept)
+- 🟡 Tables: grid editing (click a cell, Tab/Shift+Tab, Tab past the end adds a row), insert/delete/move rows and columns, column alignment, column widths (`<!-- zerus-table-widths -->` comment read, shown and written like MarkdownTable.swift; Column Width menu), Edit as Markdown; unedited tables keep their bytes — ⬜ table sheet (edited in the grid instead)
+- ✅ Tables and code toolbar menu (insert table, edit table N, insert code block when enabled, edit code N · language)
+- ✅ Table clipboard: spreadsheet (tab-separated) paste fills cells from the edited cell, growing the table (10,000-cell limit); pasted into text it becomes a table
+- ✅ Paste: multi-line Markdown → blocks; HTML (browsers, Word) → Markdown with headings, lists, checklists, quotes, code, tables, links and inline styles (NativeHTMLClipboard port, parsed as data), its images saved to `assets/` (embedded or downloaded http(s), no cookies); Paste and Match Style (Ctrl+Shift+Alt+V, plain text) — 🟡 RTF-only clipboards paste as plain text
+- ✅ Resource-aware copy/cut: block selections carry the `com.zerus.notes.markdown-fragment` JSON with their local images; pasting into another folder or vault copies them to `assets/` (same-vault `assets/` files are reused)
 - ✅ Note link completion (`@`, `[[`; stable `[[zerus:id|Title]]`; create missing note) — ⬜ link picker button
-- ⬜ Heading links, hover previews
+- ✅ Heading links (`[[Note#Heading]]`, `[x](Note.md#heading)`, `[[#Heading]]`; MacHeadings anchors) and hover previews of linked notes (450 ms; title, path, beginning or the linked section; Open note)
 - ✅ Web links open in browser; wiki links navigate
 - ✅ Find and replace in note (Ctrl+Shift+F, F3/Shift+F3; matches the displayed text; replacements that would cross formatting are skipped)
 - ✅ Undo/redo
-- ✅ Autosave, conflict detection, Ctrl+S — ⬜ retained-text banner
+- ✅ Autosave, conflict detection, Ctrl+S, retained text: when a save conflicts or fails the editor keeps the text and the banner offers Export text… (outside the vault), Reload, Keep my version
 - ✅ Filename follows title (MacTitleFileSync: 600 ms after leaving an "Untitled" or title-named note)
 - ✅ Word count (next to the save status)
-- ⬜ Focus mode
-- ⬜ Code-block toggle setting
+- ✅ Focus mode (toolbar or ⋯ menu; hides sidebar, note list and inspector; the sidebar button leaves it)
+- ✅ Code-blocks setting (Settings › Editor › Writing, off by default like the Mac; imported from desktop settings)
 
 ## Properties / relations
 - 🟡 Inspector (Ctrl+Alt+I): Properties, Outline, Backlinks — ⬜ Revisions, Attachments, section order (`.zerus/properties-pane.json`)
@@ -82,7 +83,7 @@ ships there. There is no telemetry.
 - ⬜ Repair relations
 
 ## Search
-- ✅ Search Everything (Ctrl+F or the list header button): ranked, typo-tolerant search over notes with highlights, snippets and preview — 🟡 tasks, saved links and file contents not indexed yet
+- ✅ Search Everything (Ctrl+F or the list header button): ranked, typo-tolerant search over notes with highlights, snippets and preview; tasks, saved links and file notes (`.zerus/links`, `.zerus/files`) and other vault files (names; text of plain-text formats, MacFileSearchIndex limits) are indexed; link and file results open their view, PDF/HTML/images the preview window — ⬜ PDF text extraction
 - 🟡 Search filters: kind, folder, modified date, include archived — ⬜ property, task status/priority
 - ✅ Results preview, ↑↓/Enter, recent results (per vault, device-local) — ⬜ "Ask your notes", refresh index command
 
@@ -90,16 +91,16 @@ ships there. There is no telemetry.
 - ✅ Tasks view (All/Today/Completed, list, sort, search), task editor (title, due, priority, list, category, delete, supporting notes), lists (create/rename/delete, rename default) — ⬜ categories management, drafts recovery UI, linking notes from the editor
 
 ## Links, files, images, PDF, HTML
-- 🟡 Saved links (`.zerus/links/`, `links.json`): core create/edit address/Trash/restore/filing (`Zerus.Core/Links`) — ⬜ Links view in the app
-- 🟡 Files hub (`.zerus/files/`, `file-locations.json`): core link (copy/original/backup), replace, detach, locations, device mappings — ⬜ app UI, Google Drive folders
+- ✅ Saved links (`.zerus/links/`, `links.json`; `Zerus.App/Links/LinksView.cs`): list (filed and Trash included), New link, Open bar (Open, Edit URL, Copy URL, Open in browser, Move to Trash/Restore), notes in the editor, live page in WebView2 (private data, http(s) only, scripts off until allowed, remembered per link on this PC) — ⬜ filing links into folders from the view
+- ✅ Files hub (`.zerus/files/`, `file-locations.json`; `Links/FilesView.cs`): file notes, Add document… (copy into vault / keep original / keep a backup; one note per physical file), preview above the notes (PDF reader, HTML, images, text; Office/other files open externally), Open, Locate, Replace, Copy into Vault, Use Folder Mapping Again, backups, Detach, Trash/Restore, Show in File Explorer; File locations (add, rename, choose folder, disconnect on this PC, remove unused); device mappings in `%LOCALAPPDATA%\Zerus\WinUI` (`ZERUS_DEVICE_DIR` under automation), local connections promoted when mapped — ⬜ Google Drive folders, Open With list, thumbnails
 - ✅ Attach a file (note menu; copies to `assets/<uuid>-name`, appends an image or file link)
-- 🟡 Images: inline previews, paste a clipboard image (`assets/<uuid>-Image.png`), zoom viewer (double-click; Ctrl+=/−/9/0) — ⬜ insert from URL, size/alt/title, resize
+- 🟡 Images: inline previews, paste a clipboard image (`assets/<uuid>-Image.png`), zoom viewer (double-click; Ctrl+=/−/9/0), insert image (address or file → `assets/`), Edit Image… (address, description, title, width/height written as `<img>` like NativeImageMarkup; sized images shown at that size) — ⬜ drag resize, remote (http) previews
 - 🟡 Images manager (note menu › Images…): images in this note (remove with review), recently deleted (restore/re-attach, delete permanently), undo last removal — ⬜ vault image files list
-- ⬜ PDF reader (Windows: WebView2 or Windows.Data.Pdf)
-- ⬜ HTML preview (Windows: WebView2)
+- ✅ PDF reader (WebView2's viewer: pages, zoom, search, rotate, print; Go to page) in the Files hub and a preview window (`Links/WebSurfaces.cs`, `DocumentPreview.cs`)
+- ✅ HTML preview (`Zerus.Core/Links/HtmlPreview.cs` port of MacHTMLPreviewDocument + WebView2): Only link / Safe (no scripts or external loads) / Full (sandboxed frame, requests limited to reviewed origins; approval tied to the file's fingerprint), chosen per document on this PC; relative `.html`/`.pdf` links in notes open the preview window — ⬜ downloads panel
 
 ## External notes
-- 🟡 Core: open/edit Markdown outside the vault in place, recovery drafts, copy/move into the vault with attachments, pending-move recovery (`Zerus.Core/Links/External`) — ⬜ app UI, new external file, draft export
+- ✅ External notes view (`Links/ExternalNotesView.cs` over `Zerus.Core/Links/External`): Connect Markdown…, New Markdown file…, edit in place with the note editor (saves compare exact bytes; recovery draft kept before every save), Restore/Export/Discard recovery draft, Reload original, Locate original, Stop tracking, project folder, Copy/Move into vault with a review, pending moves (remove original or keep both); a file inside the open vault opens as a vault note — ⬜ editor toolbar actions specific to external files, external images preview
 
 ## History / revisions / recovery / trash
 - ✅ Version history: saves record Apple-format history (`.zerus/history/`); Version History window (versions + revisions, changes/full text, Restore, Keep this version) — ⬜ create/promote revisions
@@ -115,7 +116,7 @@ ships there. There is no telemetry.
 - ✅ Pin / Archive
 - ✅ Rename, Move to folder with link and relation maintenance (`.zerus/properties.json`, `tasks.json`), Duplicate
 - ⬜ Reviewed bulk moves
-- ✅ Copy note link, Open in new tab — ⬜ Link document
+- ✅ Copy note link, Open in new tab, Link Document… / Replace Document… (note menu)
 - ✅ Show in File Explorer (Windows equivalent of Reveal in Finder)
 - ✅ Move to Trash / Restore
 
@@ -136,7 +137,7 @@ ships there. There is no telemetry.
 ## Settings
 - 🟡 General: date format (stored, not yet used by property fields), default sort, version
 - 🟡 Appearance: System/Light/Dark, light/dark palettes with the 11 presets — ⬜ custom colour editing, saved themes, interface zoom/text size, sidebar items
-- 🟡 Editor: font (System/Serif/Rounded→Segoe UI Variable Display), line height, paragraph spacing, note size, writing width, column alignment — ⬜ spacing presets, justify, hyphenation, first-line indent, heading spacing, tight lists, note-link shortcuts, code-blocks toggle
+- 🟡 Editor: font (System/Serif/Rounded→Segoe UI Variable Display), line height, paragraph spacing, note size, writing width, column alignment, note-link shortcuts, code blocks — ⬜ spacing presets, justify, hyphenation, first-line indent, heading spacing, tight lists
 - 🟡 Vault panes: New notes (default folder, `.zerus/note-defaults.json`) — ⬜ Properties pane, Version history, Maintenance
 
 ## AI

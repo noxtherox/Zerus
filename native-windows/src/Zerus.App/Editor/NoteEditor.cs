@@ -63,7 +63,15 @@ public sealed partial class NoteEditor : UserControl
         _column.Children.Add(_rows);
         _scroller = new ScrollViewer { Content = _column, HorizontalScrollMode = ScrollMode.Disabled };
         _scroller.SizeChanged += (_, e) => LayoutColumn(e.NewSize.Width);
-        Content = _scroller;
+        _toolbar = EditorToolbar.Create(this);
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.Children.Add(_toolbar);
+        Grid.SetRow(_scroller, 1);
+        root.Children.Add(_scroller);
+        Content = root;
+        _preview = new NotePreview(this);
         IsTabStop = true;
         UseSystemFocusVisuals = false;
         KeyDown += OnKeyDown;
@@ -81,6 +89,8 @@ public sealed partial class NoteEditor : UserControl
     {
         _session = session;
         _selection = null;
+        _lastCaret = null;
+        _preview.Hide();
         _rows.Children.Clear();
         _rowsByBlock.Clear();
         if (session is not null)
@@ -244,12 +254,17 @@ public sealed partial class NoteEditor : UserControl
         }
     }
 
-    private void Record(ChangeKind kind, CaretTarget caret) => Document.RecordChange(kind, caret, DateTimeOffset.UtcNow);
+    private void Record(ChangeKind kind, CaretTarget caret)
+    {
+        Document.CodeBlocksEnabled = Models.AppSettings.Current.CodeBlocks;
+        Document.RecordChange(kind, caret, DateTimeOffset.UtcNow);
+    }
 
     // ---- Called by rows ----
 
     internal void NoteEditing(BlockRow row)
     {
+        _preview.Hide();
         ClearSelection();
         foreach (var other in _rows.Children.OfType<BlockRow>())
         {
@@ -399,7 +414,8 @@ public sealed partial class NoteEditor : UserControl
             origin.Refresh();
         }
         focus?.Refresh();
-        focus?.BeginEdit(target.Offset);
+        // Tables are edited in their grid; a new or restored table isn't opened as source.
+        if (focus?.Block.Kind != BlockKind.Table) focus?.BeginEdit(target.Offset);
     }
 
     // ---- Block selection ----
@@ -492,7 +508,9 @@ public sealed partial class NoteEditor : UserControl
             case VirtualKey.X when ctrl:
                 e.Handled = true;
                 var package = new DataPackage();
-                package.SetText(Document.CopySource(from, to));
+                var markdown = Document.CopySource(from, to);
+                package.SetText(markdown);
+                AddFragment(package, markdown);
                 Clipboard.SetContent(package);
                 if (e.Key == VirtualKey.X) DeleteSelection();
                 break;

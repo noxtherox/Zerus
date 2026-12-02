@@ -153,7 +153,17 @@ duplicate, and undo for these operations. Moves skip the Apple apps' history
 and move journal. The Apple apps' `.zerus/` journals and bulk-history records
 are not written.
 
-**Saved links, Files hub and external notes (core only, not yet in the app):**
+**Saved links, Files hub and external notes:** the Links, Files and
+External Notes sidebar rows show `Zerus.App/Links/LinksView`, `FilesView` and
+`ExternalNotesView`, each with its own note editor. The live page, PDF reader
+and HTML preview use WebView2 with private (InPrivate) data in
+`%LOCALAPPDATA%\Zerus\WinUI\WebView2`; HTML previews follow the Mac's Only
+link / Safe / Full review (`Zerus.Core/Links/HtmlPreview.cs`). Device-local
+data (file mappings, external notes list, recovery drafts, pending moves,
+preview choices) lives in `%LOCALAPPDATA%\Zerus\WinUI`; under automation it
+is `ZERUS_DEVICE_DIR` (else a folder beside `ZERUS_SETTINGS_PATH`), and
+`ZERUS_TEST_PICK_FILE` / `ZERUS_TEST_PICK_FOLDER` / `ZERUS_TEST_SAVE_FILE`
+(`|`-separated, used in order) replace the file pickers.
 `Zerus.Core/Links` ports `NativeSavedLinks`, `NativeFileHubs`/`NativeFileMappings`
 and `NativeExternalNotes`/`NativeExternalTransfer`/`NativeExternalMoveJournal`:
 
@@ -166,7 +176,7 @@ and `NativeExternalNotes`/`NativeExternalTransfer`/`NativeExternalMoveJournal`:
   (copy into `.zerus/attachments/<uuid>/`, keep original, original + backup,
   replace, detach), `FileLocations` (`.zerus/file-locations.json`, foreign
   fields kept) and `FileMappings`, this device's located files and location
-  folders under `%LOCALAPPDATA%ZerusWinUIFiles<vault hash>mappings.json`
+  folders under `%LOCALAPPDATA%\Zerus\WinUI\Files\<vault hash>\mappings.json`
   (plain paths; Apple bookmarks are not readable here).
 - `Links.External`: `ExternalNotes` (device list `files.json`, recovery drafts,
   project folders; saves compare exact bytes), `ExternalTransfer` (copy/move into
@@ -191,22 +201,38 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   bold, italic, code, strikethrough, links, `[[wiki links]]`, images as
   labels); clicking one edits its Markdown source in a borderless text box,
   with the caret on the clicked character. Tasks have real checkboxes, tables
-  render as a grid, and code blocks use a monospace box.
+  render as a grid, and code blocks use a monospace box. Indented (4-space)
+  code after a blank line, heading or rule is a code block too
+  (`Block.CodeIndent`); inside lists it stays list text.
+- **Toolbar** (above the note, MacWorkspaceView): undo/redo, the Paragraph
+  menu (styles, quote, numbered list, indent/outdent, continue after code,
+  turn code into text, toggle checklist item), bold/italic/underline/inline
+  code, bullet list, checklist, rule, link, image, attach, "Tables and code"
+  (insert/edit tables and code blocks), Find and Focus mode. Buttons don't
+  take focus; menus act on the last caret position. Editors embedded
+  elsewhere hide attach/find/focus unless their host handles them.
+- **Tables:** the web editor's `<!-- zerus-table-widths: … -->` comment (and
+  blank lines up to the table) belongs to the table block; widths size the
+  grid's columns and the Column Width menu rewrites them (80–720).
 - **Images:** `![caption](path)` shows the picture (natural size, never
   upscaled, at most 640 px tall); a block that is only images hides the
   Markdown label. Paths resolve like the Apple apps
   (`VaultFiles.ResourceCandidates`): relative to the note's folder, then the
   vault root, with `assets/` and `.zerus/` trying the root first; URLs with a
   scheme and paths leaving the vault are not loaded. Files over 50 MB or slower
-  than 15 s to read show "Image unavailable".
+  than 15 s to read show "Image unavailable". Sized images (`![a|300](…)` or
+  `<img … width height>`, `ImageMarkup`) show at that size; Edit Image… on an
+  image and the toolbar's Insert image write `ImageMarkup.Markdown`.
 - **Keys:** Enter continues lists (next number, unchecked task) and starts a
   new paragraph after a blank line; Enter on an empty item outdents, then
   leaves the list. Backspace at the start unwraps a heading/list/quote, then
   joins the previous block. Tab/Shift+Tab nest list items. Typing `# `,
   `- `, `1. `, `> `, `- [ ] ` (or `[ ] ` in a bullet) converts the block once
   the space is typed; ```` ```lang ```` + Enter opens a code block
-  (Ctrl+Enter leaves it). Ctrl+B/Ctrl+I wrap the selection. Arrow keys move
-  between blocks at the edges.
+  (Ctrl+Enter leaves it) when Settings › Editor › Code blocks is on (off by
+  default, like the Mac). Ctrl+B/Ctrl+I/Ctrl+U/Ctrl+E wrap the selection
+  (Ctrl+E: inline code); Ctrl+Shift+Enter toggles a checklist item. Arrow
+  keys move between blocks at the edges.
 - **Undo:** Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z cover the whole note, including
   Enter, joins, paste and delete. Typing in one block merges into one step
   until a 1.5 s pause. Undo re-parses the earlier text, so it restores exact
@@ -214,18 +240,36 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
 - **Block selection:** Shift+Up/Down past a block's edge, Ctrl+A twice, or
   Shift+click selects whole blocks; Ctrl+C copies their exact Markdown,
   Ctrl+X cuts, Delete/Backspace removes them, Esc/arrows return to editing.
-- **Paste:** multi-line text pasted into a line block is parsed into blocks
-  (paragraphs, lists, headings) instead of being joined onto one line.
+- **Paste:** in order of preference: a Zerus fragment (block selections copy
+  `com.zerus.notes.markdown-fragment` JSON with their local images, which are
+  copied to `assets/` when pasted into another folder or vault); clipboard
+  HTML converted by `HtmlClipboard` (a port of NativeHTMLClipboard; parsed as
+  data, never rendered; embedded and http(s) images saved to `assets/`, no
+  cookies, 15 s per image, 50 MB in all; unsupported HTML falls back to text
+  with a message); tab-separated spreadsheet cells as a table (into a table
+  cell they fill the grid from that cell); else text, multi-line text being
+  parsed into blocks. Ctrl+Shift+Alt+V (Paste and Match Style) pastes the
+  plain text only. RTF without HTML pastes as text.
+- **Links:** `[[Note#Heading]]`, `[x](Note.md#heading)` and `[[#Heading]]`
+  open the note and scroll to the heading (`HeadingLinks`, MacHeadings
+  anchors). Resting the pointer on a note link for 450 ms shows a preview
+  card (title, path, the note's beginning or the linked section).
 - **Saving:** 700 ms after the last edit, on switching notes, and before the
   window closes, through `NoteEdit.AtomicWrite` with the revision the note was
   read at. If the file changed on disk meanwhile, nothing is written: the
-  pane offers **Reload from disk** or **Keep my version**. Links open in the
-  browser; wiki links open the matching note.
+  pane offers **Reload from disk** or **Keep my version**; a failed save keeps
+  retrying. In both cases the text stays in the editor and **Export text…**
+  saves it to a Markdown file outside the vault (MacRetainedNoteBanner).
+  Links open in the browser; wiki links open the matching note.
+- **Focus mode** (toolbar or the ⋯ menu) hides the sidebar, note list and
+  inspector; the title-bar sidebar button leaves it.
 
 Not yet supported: selecting part of a block together with other blocks
 (selections across blocks are whole blocks), editing inline formatting as rich text,
-table grid editing, remote (http) images, and virtualization for very long
-notes.
+the Mac's table and code sheets (tables are edited in the grid, code in place),
+lists, code or tables nested inside quotes (the one-line-per-block model keeps
+quoted lines as quote blocks so untouched bytes never change), remote (http)
+image previews, and virtualization for very long notes.
 
 ## Native AOT
 

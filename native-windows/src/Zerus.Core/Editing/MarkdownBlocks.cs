@@ -54,6 +54,10 @@ public sealed class Block
     /// <summary>A code block's closing fence line (without ending), or null when unterminated.</summary>
     public string? ClosingFence { get; private set; }
 
+    /// <summary>For an indented code block (CommonMark 4-space code), the
+    /// indentation written before each line; null for fenced code.</summary>
+    public string? CodeIndent { get; private set; }
+
     /// <summary>The newline used between lines inside a multi-line block.</summary>
     public string InnerNewline { get; private set; } = "\n";
 
@@ -97,6 +101,7 @@ public sealed class Block
 
     private string Render() => Kind switch
     {
+        BlockKind.Code when CodeIndent is not null => RenderIndented(),
         BlockKind.Code => Prefix
             + (Text.Length > 0 && !Prefix.EndsWith('\n') ? InnerNewline : string.Empty)
             + (Text.Length > 0 ? Text.Replace("\n", InnerNewline, StringComparison.Ordinal) + (ClosingFence is null ? string.Empty : InnerNewline) : string.Empty)
@@ -105,6 +110,20 @@ public sealed class Block
         BlockKind.Table => Text.Replace("\n", InnerNewline, StringComparison.Ordinal) + Ending,
         _ => Prefix + Text + Ending,
     };
+
+    /// <summary>MacIndentedCode.markdown: each line re-indented; a body whose
+    /// first or last line is blank can't be indented code and becomes fenced.</summary>
+    private string RenderIndented()
+    {
+        var lines = Text.Split('\n');
+        if (lines[0].Trim(' ', '\t').Length == 0 || lines[^1].Trim(' ', '\t').Length == 0)
+        {
+            var fence = "```";
+            while (Text.Contains(fence, StringComparison.Ordinal)) fence += "`";
+            return fence + InnerNewline + (Text.Length > 0 ? Text.Replace("\n", InnerNewline, StringComparison.Ordinal) + InnerNewline : string.Empty) + fence + Ending;
+        }
+        return string.Join(InnerNewline, lines.Select(line => CodeIndent + line)) + Ending;
+    }
 
     internal void SetText(string text)
     {
@@ -126,6 +145,9 @@ public sealed class Block
 
     internal static Block Code(string openingLine, string openingEnding, string text, string? closing, string ending, string innerNewline, string? original) =>
         new(BlockKind.Code, openingLine + openingEnding, text, ending, original) { ClosingFence = closing, InnerNewline = innerNewline };
+
+    internal static Block IndentedCode(string indent, string text, string ending, string innerNewline, string original) =>
+        new(BlockKind.Code, string.Empty, text, ending, original) { CodeIndent = indent, InnerNewline = innerNewline };
 
     internal static Block Table(string text, string ending, string innerNewline, string? original) =>
         new(BlockKind.Table, string.Empty, text, ending, original) { InnerNewline = innerNewline };
@@ -189,27 +211,113 @@ public static partial class MarkdownBlocks
         var lines = SplitLines(body);
         var blocks = new List<Block>();
         var index = 0;
+        // Inside a list (items, the blank lines and indented lines after
+        // them), indented lines continue the item rather than start code.
+        var listContext = false;
         while (index < lines.Count)
         {
             var (line, ending) = lines[index];
             if (FenceOpen().Match(line) is { Success: true } fence && !(fence.Groups[2].Value[0] == '`' && fence.Groups[3].Value.Contains('`', StringComparison.Ordinal)))
             {
                 index = ParseFence(lines, index, fence, blocks);
+                listContext = false;
                 continue;
             }
-            if (line.Contains('|', StringComparison.Ordinal)
-                && index + 1 < lines.Count
-                && TableDelimiter().IsMatch(lines[index + 1].Line)
-                && lines[index + 1].Line.Contains('-', StringComparison.Ordinal))
+            if (TableStart(lines, index))
             {
-                index = ParseTable(lines, index, blocks);
+                index = ParseTable(lines, index, index, blocks);
+                listContext = false;
+                continue;
+            }
+            if (MarkdownTable.WidthComment(line) is not null)
+            {
+                var table = index + 1;
+                while (table < lines.Count && lines[table].Line.Trim(' ', '\t').Length == 0) table++;
+                if (TableStart(lines, table))
+                {
+                    index = ParseTable(lines, index, table, blocks);
+                    listContext = false;
+                    continue;
+                }
+            }
+            if (!listContext && CodeIndentOf(line) is { } indent && (blocks.Count == 0 || blocks[^1].Kind is BlockKind.Blank or BlockKind.Heading or BlockKind.Rule))
+            {
+                index = ParseIndented(lines, index, indent, blocks);
                 continue;
             }
             var (kind, prefix, text) = ClassifyLine(line);
             blocks.Add(new Block(kind, prefix, text, ending, line + ending));
+            listContext = kind switch
+            {
+                BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task => true,
+                BlockKind.Blank => listContext,
+                _ => listContext && Block.IndentWidth(Block.LeadingWhitespace(line)) >= 2,
+            };
             index++;
         }
         return blocks;
+    }
+
+    private static bool TableStart(List<(string Line, string Ending)> lines, int index) =>
+        index + 1 < lines.Count
+        && lines[index].Line.Contains('|', StringComparison.Ordinal)
+        && TableDelimiter().IsMatch(lines[index + 1].Line)
+        && lines[index + 1].Line.Contains('-', StringComparison.Ordinal);
+
+    /// <summary>The leading whitespace making up exactly four columns when the
+    /// line is indented code (CommonMark), else null.</summary>
+    internal static string? CodeIndentOf(string line)
+    {
+        if (line.Trim(' ', '\t').Length == 0) return null;
+        var columns = 0;
+        var length = 0;
+        while (length < line.Length && columns < 4 && line[length] is ' ' or '\t')
+        {
+            columns = line[length] == '\t' ? columns + 4 - columns % 4 : columns + 1;
+            length++;
+        }
+        return columns >= 4 ? line[..length] : null;
+    }
+
+    /// <summary>Removes up to four columns of indentation (a tab that
+    /// overshoots keeps its remaining columns as spaces).</summary>
+    private static string StripCodeIndent(string line)
+    {
+        var columns = 0;
+        var index = 0;
+        while (index < line.Length && columns < 4 && line[index] is ' ' or '\t')
+        {
+            var next = line[index] == '\t' ? columns + 4 - columns % 4 : columns + 1;
+            if (next > 4) return new string(' ', next - 4) + line[(index + 1)..];
+            columns = next;
+            index++;
+        }
+        return line[index..];
+    }
+
+    /// <summary>Indented code: indented lines and the blank lines between
+    /// them. Trailing blank lines stay ordinary blank blocks.</summary>
+    private static int ParseIndented(List<(string Line, string Ending)> lines, int start, string indent, List<Block> blocks)
+    {
+        var last = start;
+        for (var index = start + 1; index < lines.Count; index++)
+        {
+            var line = lines[index].Line;
+            if (line.Trim(' ', '\t').Length == 0) continue;
+            if (CodeIndentOf(line) is null) break;
+            last = index;
+        }
+        var original = new StringBuilder();
+        var inner = new List<string>();
+        var innerNewline = lines[start].Ending.Length > 0 ? lines[start].Ending : "\n";
+        for (var index = start; index <= last; index++)
+        {
+            var (line, ending) = lines[index];
+            original.Append(line).Append(ending);
+            inner.Add(StripCodeIndent(line));
+        }
+        blocks.Add(Block.IndentedCode(indent, string.Join('\n', inner), lines[last].Ending, innerNewline, original.ToString()));
+        return last + 1;
     }
 
     private static int ParseFence(List<(string Line, string Ending)> lines, int start, Match fence, List<Block> blocks)
@@ -249,12 +357,19 @@ public static partial class MarkdownBlocks
         return lines.Count;
     }
 
-    private static int ParseTable(List<(string Line, string Ending)> lines, int start, List<Block> blocks)
+    private static int ParseTable(List<(string Line, string Ending)> lines, int start, int header, List<Block> blocks)
     {
-        var index = start;
         var original = new StringBuilder();
         var rows = new List<string>();
         var innerNewline = "\n";
+        // A web-editor width comment and the blank lines after it belong to the table.
+        for (var marker = start; marker < header; marker++)
+        {
+            original.Append(lines[marker].Line).Append(lines[marker].Ending);
+            rows.Add(lines[marker].Line);
+            if (lines[marker].Ending.Length > 0) innerNewline = lines[marker].Ending;
+        }
+        var index = header;
         while (index < lines.Count && lines[index].Line.Contains('|', StringComparison.Ordinal) && lines[index].Line.Trim().Length > 0)
         {
             var (line, ending) = lines[index];

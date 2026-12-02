@@ -34,6 +34,11 @@ public sealed class BlockDocument
     /// <summary>Line ending for new lines: CRLF when the note already uses it.</summary>
     public string Newline { get; }
 
+    /// <summary>Settings › Editor › Writing "Code blocks": when false, typing
+    /// <c>```</c> + Enter starts an ordinary paragraph instead of a code block.
+    /// Existing code blocks stay editable either way.</summary>
+    public bool CodeBlocksEnabled { get; set; } = true;
+
     public static BlockDocument Parse(string content)
     {
         var body = Frontmatter.NoteBody(content);
@@ -205,7 +210,7 @@ public sealed class BlockDocument
         var left = block.Text[..caret];
         var right = block.Text[caret..];
 
-        if (block.Kind == BlockKind.Paragraph && caret == block.Text.Length && FenceShortcut(block) is { } fence)
+        if (CodeBlocksEnabled && block.Kind == BlockKind.Paragraph && caret == block.Text.Length && FenceShortcut(block) is { } fence)
         {
             var code = Block.Code(Block.LeadingWhitespace(block.Prefix) + fence, Newline, string.Empty, Block.LeadingWhitespace(block.Prefix) + fence[..3], block.Ending.Length > 0 ? block.Ending : Newline, Newline, null);
             _blocks[index] = code;
@@ -406,6 +411,77 @@ public sealed class BlockDocument
             _ => string.Empty,
         };
         block.Reshape(kind, prefix, block.Text);
+    }
+
+    /// <summary>Inserts Markdown blocks (a table, code block or rule from the
+    /// toolbar) after block <paramref name="index"/>, separated by blank lines.
+    /// An empty paragraph is replaced instead. Returns the first new block.</summary>
+    public CaretTarget InsertBlocks(int index, string markdown)
+    {
+        index = Math.Clamp(index, 0, _blocks.Count - 1);
+        markdown = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').TrimEnd('\n').Replace("\n", Newline, StringComparison.Ordinal);
+        var current = _blocks[index];
+        var replace = current.Kind == BlockKind.Paragraph && current.Text.Length == 0 && current.Prefix.Length == 0;
+        var at = replace ? index : index + 1;
+        // A blank line before, unless the block above is already blank (or there is none).
+        var previous = replace ? index - 1 : index;
+        var before = previous >= 0 && _blocks[previous].Kind != BlockKind.Blank;
+        var next = at + (replace ? 1 : 0);
+        var after = next < _blocks.Count && _blocks[next].Kind != BlockKind.Blank && !(next == _blocks.Count - 1 && _blocks[next].Text.Length == 0 && _blocks[next].Ending.Length == 0);
+        if (!replace && current.Ending.Length == 0)
+        {
+            current.Ending = Newline;
+            current.MarkDirty();
+        }
+        var ending = replace ? current.Ending : Newline;
+        var source = (before ? Newline : string.Empty) + markdown + (after ? Newline + Newline : ending.Length > 0 ? ending : Newline);
+        var inserted = MarkdownBlocks.Parse(source);
+        if (replace) _blocks.RemoveAt(index);
+        _blocks.InsertRange(at, inserted);
+        EnsureTrailingParagraph();
+        var first = at + (before ? 1 : 0);
+        return new CaretTarget(Math.Min(first, _blocks.Count - 1), 0);
+    }
+
+    /// <summary>"Turn code block into text" (MacMarkdown codeToText): each code
+    /// line becomes a plain text line. Lines that would read as Markdown
+    /// structure are escaped so the words stay text. Returns null for other blocks.</summary>
+    public CaretTarget? CodeToText(int index)
+    {
+        var block = _blocks[index];
+        if (block.Kind != BlockKind.Code) return null;
+        var lines = block.Text.Length == 0 ? [string.Empty] : block.Text.Split('\n');
+        var text = string.Join(Newline, lines.Select(PlainTextLine));
+        var source = text + (block.Ending.Length > 0 ? block.Ending : string.Empty);
+        var blocks = MarkdownBlocks.Parse(source);
+        if (blocks.Count == 0) blocks.Add(new Block(BlockKind.Paragraph, string.Empty, string.Empty, block.Ending, null));
+        foreach (var each in blocks) each.MarkDirty();
+        _blocks.RemoveAt(index);
+        _blocks.InsertRange(index, blocks);
+        EnsureTrailingParagraph();
+        var last = index + blocks.Count - 1;
+        return new CaretTarget(last, _blocks[last].Text.Length);
+    }
+
+    /// <summary>A code line as a paragraph line that keeps its words: block
+    /// markers are backslash-escaped and code indentation removed.</summary>
+    internal static string PlainTextLine(string line)
+    {
+        if (line.Trim(' ', '\t').Length == 0) return string.Empty;
+        if (MarkdownBlocks.CodeIndentOf(line) is not null) line = line.TrimStart(' ', '\t');
+        var lead = Block.LeadingWhitespace(line);
+        var rest = line[lead.Length..];
+        var (kind, _, _) = MarkdownBlocks.ClassifyLine(line);
+        if (kind is BlockKind.Ordered || (kind is BlockKind.Task && char.IsAsciiDigit(rest[0])))
+        {
+            var digits = rest.TakeWhile(char.IsAsciiDigit).Count();
+            return lead + rest[..digits] + "\\" + rest[digits..];
+        }
+        if (kind is not BlockKind.Paragraph || rest.StartsWith("```", StringComparison.Ordinal) || rest.StartsWith("~~~", StringComparison.Ordinal))
+        {
+            return lead + "\\" + rest;
+        }
+        return line;
     }
 
     private void Insert(int at, Block? template, string prefix, string text, BlockKind kind, string? ending = null)

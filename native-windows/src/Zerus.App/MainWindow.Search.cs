@@ -46,6 +46,7 @@ public sealed partial class MainWindow
         if (_searchIndexStale || _searchIndexedRoot != library.Root)
         {
             _search.Rebuild(library.All);
+            IndexLinksAndFiles(library);
             try
             {
                 // Tasks are searchable like on the Mac (NativeSearchTaskSource).
@@ -220,6 +221,7 @@ public sealed partial class MainWindow
         _tabs.SearchRecents = [.. _recents.Items];
         SaveTabs();
         CloseSearch();
+        if (TryOpenLinkHit(hit)) return;
         switch (hit.Item.Target)
         {
             case SearchTarget.Note:

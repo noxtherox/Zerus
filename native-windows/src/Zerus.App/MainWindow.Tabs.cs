@@ -302,7 +302,7 @@ public sealed partial class MainWindow
     private void FolderChevron_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.Tag is not string folder) return;
-        if (!_tabs.CollapsedFolders.Remove(folder))
+        if (!_tabs.CollapsedFolders.Remove(folder) && CanCollapse(folder))
         {
             _tabs.CollapsedFolders.Add(folder);
         }

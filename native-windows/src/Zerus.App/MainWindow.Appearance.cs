@@ -40,7 +40,15 @@ public sealed partial class MainWindow
         Closed += (_, _) => AppSettings.Changed -= OnPreferencesChanged;
         if (Content is FrameworkElement root)
         {
-            root.ActualThemeChanged += (_, _) => ApplyPalette();
+            // ApplyPalette re-toggles RequestedTheme, which raises ActualThemeChanged
+            // again asynchronously; only a real theme change re-applies the palette.
+            var lastTheme = root.ActualTheme;
+            root.ActualThemeChanged += (_, _) =>
+            {
+                if (root.ActualTheme == lastTheme) return;
+                lastTheme = root.ActualTheme;
+                ApplyPalette();
+            };
         }
         ApplyAppearance();
     }

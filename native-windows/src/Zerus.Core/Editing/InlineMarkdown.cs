@@ -148,6 +148,20 @@ public static class InlineMarkdown
                 }
             }
 
+            // A sized image the Apple apps write as <img src alt width height>.
+            if (c == '<' && i + 4 < end && string.Compare(s, i, "<img", 0, 4, StringComparison.OrdinalIgnoreCase) == 0)
+            {
+                var close = s.IndexOf('>', i, end - i);
+                if (close > i && ImageMarkup.Parse(s[i..(close + 1)]) is { } image)
+                {
+                    Flush();
+                    var label = "🖼 " + (image.Caption.Length > 0 ? image.Caption : "image");
+                    runs.Add(new InlineRun(label, style | InlineStyle.Image, image.Reference, Enumerable.Repeat(i, label.Length).ToArray()));
+                    i = close + 1;
+                    continue;
+                }
+            }
+
             if (c == '<' && TryAutolink(s, i, end) is { } autolinkEnd)
             {
                 Flush();

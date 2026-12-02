@@ -43,6 +43,7 @@ public sealed partial class MainWindow
         InspectorPane.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         InspectorColumn.Width = open ? new GridLength(300) : new GridLength(0);
         InspectorButton.IsChecked = open;
+        ApplyWorkspaceLayout();
         if (save)
         {
             AppSettings.Current.InspectorOpen = open;

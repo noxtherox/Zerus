@@ -54,6 +54,8 @@ internal sealed partial class BlockRow : Grid
         Children.Add(_languageLabel);
         Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         PointerPressed += OnPointerPressed;
+        PointerMoved += OnPointerMoved;
+        PointerExited += (_, _) => _editor.Preview.Hover(this, default, null, false);
         Refresh();
     }
 
@@ -277,11 +279,22 @@ internal sealed partial class BlockRow : Grid
         {
             return host;
         }
-        _ = LoadImageAsync(host, run.Target!, caption, session);
+        var start = run.SourceOffsets.Length > 0 ? run.SourceOffsets[0] : -1;
+        var markup = ImageMarkup.Find(Block.Text).FirstOrDefault(found => found.Start == start).Image;
+        if (markup is not null && Block.IsEditable)
+        {
+            // Edit image… (MacImageEditView): address, description, title, size.
+            var menu = new MenuFlyout();
+            var edit = new MenuFlyoutItem { Text = "Edit Image…" };
+            edit.Click += async (_, _) => await _editor.EditImageAsync(this, start);
+            menu.Items.Add(edit);
+            host.ContextFlyout = menu;
+        }
+        _ = LoadImageAsync(host, run.Target!, caption, session, markup);
         return host;
     }
 
-    private static async Task LoadImageAsync(Border host, string reference, string caption, NoteSession session)
+    private static async Task LoadImageAsync(Border host, string reference, string caption, NoteSession session, ImageMarkup? markup)
     {
         var image = await NoteImages.LoadAsync(reference, session.RelativePath, session.Root);
         if (image is null)
@@ -303,7 +316,7 @@ internal sealed partial class BlockRow : Grid
         }
         var scale = host.XamlRoot?.RasterizationScale ?? 1;
         host.CornerRadius = new CornerRadius(6);
-        host.Child = new Image
+        var picture = new Image
         {
             Source = image.Bitmap,
             Stretch = Stretch.Uniform,
@@ -311,6 +324,15 @@ internal sealed partial class BlockRow : Grid
             MaxWidth = Math.Max(image.PixelWidth / scale, 16),
             MaxHeight = 640,
         };
+        if (markup is { Width: not null } or { Height: not null })
+        {
+            // A sized image (width/height in points, NativeImageMarkup.displaySize).
+            var (width, height) = markup.DisplaySize(image.PixelWidth, image.PixelHeight);
+            picture.MaxWidth = width * EditorStyle.Scale;
+            picture.MaxHeight = height * EditorStyle.Scale;
+            picture.Width = width * EditorStyle.Scale;
+        }
+        host.Child = picture;
         if (!string.IsNullOrWhiteSpace(caption) && caption != "image")
         {
             ToolTipService.SetToolTip(host, caption);
@@ -390,6 +412,23 @@ internal sealed partial class BlockRow : Grid
         BeginEdit(caret);
     }
 
+    /// <summary>Hovering a note link shows its preview (MacNotePreview).</summary>
+    private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_textBox is not null || _display.Parent is null || Block.Kind is BlockKind.Code or BlockKind.Table)
+        {
+            return;
+        }
+        var point = e.GetCurrentPoint(_display).Position;
+        (string Target, bool IsWiki)? link = null;
+        if (point.X >= 0 && point.Y >= 0 && point.X <= _display.ActualWidth && point.Y <= _display.ActualHeight)
+        {
+            var display = DisplayOffset(_display.GetPositionFromPoint(point));
+            if (display >= 0) link = LinkAt(display);
+        }
+        _editor.Preview.Hover(_display, point, link?.Target, link?.IsWiki ?? false);
+    }
+
     private int DisplayOffset(TextPointer position)
     {
         var displayStart = 0;
@@ -455,20 +494,71 @@ internal sealed partial class BlockRow : Grid
             _textBox.PreviewKeyDown += OnPreviewKeyDown;
             _textBox.LostFocus += OnLostFocus;
             _textBox.Paste += OnPaste;
+            _textBox.SelectionChanged += OnSelectionChanged;
             _content.Child = _textBox;
         }
         var target = Math.Clamp(caret, 0, _textBox.Text.Length);
         _textBox.Focus(FocusState.Programmatic);
         _textBox.Select(target, 0);
         _editor.NoteEditing(this);
+        _editor.RememberCaret(this, target, 0);
     }
 
     public void SelectAllText() => _textBox?.SelectAll();
+
+    /// <summary>Selects part of the text being edited (clamped).</summary>
+    public void SelectRange(int start, int length)
+    {
+        if (_textBox is null) return;
+        start = Math.Clamp(start, 0, _textBox.Text.Length);
+        _textBox.Select(start, Math.Clamp(length, 0, _textBox.Text.Length - start));
+    }
+
+    private void OnSelectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (_textBox is not null) _editor.RememberCaret(this, _textBox.SelectionStart, _textBox.SelectionLength);
+    }
+
+    /// <summary>Inline formatting from the toolbar or a shortcut.</summary>
+    internal void Format(string name)
+    {
+        if (_textBox is null || Block.Kind is BlockKind.Code or BlockKind.Table) return;
+        switch (name)
+        {
+            case "bold": Wrap("**"); break;
+            case "italic": Wrap("*"); break;
+            case "underline": Wrap("<u>", "</u>"); break;
+            case "code": Wrap("`"); break;
+            case "link": InsertLink(); break;
+            case "noteLink":
+                // Typing "[[" opens the note link suggestions.
+                InsertText("[[");
+                break;
+        }
+    }
+
+    /// <summary>Replaces the selection with <paramref name="text"/>.</summary>
+    internal void InsertAtSelection(string text)
+    {
+        if (_textBox is null) return;
+        InsertText(text);
+    }
+
+    /// <summary>Replaces a range of the text being edited with <paramref name="text"/>.</summary>
+    internal void InsertAt(int start, int length, string text)
+    {
+        if (_textBox is null) BeginEdit(start);
+        if (_textBox is null) return;
+        SelectRange(start, length);
+        InsertText(text);
+    }
 
     private (int Row, int Column)? _pendingCell;
 
     /// <summary>Replaces this table's Markdown (one undo step) and optionally
     /// starts editing a cell of the re-rendered grid.</summary>
+    internal void ReportProblem(string message) => _editor.ReportProblem(message);
+
     internal void ReplaceTable(string markdown, (int Row, int Column)? editCell)
     {
         _pendingCell = editCell;
@@ -531,6 +621,7 @@ internal sealed partial class BlockRow : Grid
         _textBox.PreviewKeyDown -= OnPreviewKeyDown;
         _textBox.LostFocus -= OnLostFocus;
         _textBox.Paste -= OnPaste;
+        _textBox.SelectionChanged -= OnSelectionChanged;
         _textBox = null;
         ShowDisplay();
     }
@@ -562,40 +653,12 @@ internal sealed partial class BlockRow : Grid
             return;
         }
         e.Handled = true;
-        var box = _textBox;
-        var (start, length) = (box.SelectionStart, box.SelectionLength);
-        var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
-        if (!content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
-        {
-            // An image (screenshot) is saved as assets/<uuid>-Image.png like the Mac.
-            if (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Bitmap) && _editor.Session is { } session)
-            {
-                var markdown = await PastedImageAsync(content, session.Root);
-                if (markdown is not null && _textBox == box)
-                {
-                    box.Select(start, length);
-                    InsertText(markdown);
-                }
-            }
-            return;
-        }
-        var text = await content.GetTextAsync();
-        if (_textBox != box)
-        {
-            return;
-        }
-        if (text.IndexOfAny(['\r', '\n']) < 0)
-        {
-            box.Select(start, length);
-            InsertText(text);
-            return;
-        }
-        _editor.Paste(this, start, length, text);
+        await _editor.PasteAsync(this, _textBox.SelectionStart, _textBox.SelectionLength, matchStyle: false);
     }
 
     /// <summary>Encodes the clipboard bitmap as PNG into the vault's assets
     /// folder and returns its Markdown (MacClipboard.image).</summary>
-    private static async Task<string?> PastedImageAsync(Windows.ApplicationModel.DataTransfer.DataPackageView content, string root)
+    internal static async Task<string?> PastedImageAsync(Windows.ApplicationModel.DataTransfer.DataPackageView content, string root)
     {
         try
         {
@@ -716,6 +779,21 @@ internal sealed partial class BlockRow : Grid
             case VirtualKey.Down when shift && caret + _textBox.SelectionLength == length && OnLastLine():
                 e.Handled = true;
                 _editor.SelectFrom(this, 1);
+                break;
+            case VirtualKey.Enter when ctrl && shift && Block.Kind == BlockKind.Task:
+                // Toggle Checklist Item.
+                e.Handled = true;
+                _editor.ToggleTask(this);
+                break;
+            case VirtualKey.V when ctrl && shift && IsDown(VirtualKey.Menu) && !multiline:
+                // Paste and Match Style (Ctrl+Shift+Alt+V): plain text only.
+                e.Handled = true;
+                _ = _editor.PasteAsync(this, caret, _textBox.SelectionLength, matchStyle: true);
+                break;
+            case VirtualKey.E when ctrl && !shift && !multiline:
+                // Inline code.
+                e.Handled = true;
+                Wrap("`");
                 break;
             case VirtualKey.Enter when !multiline && !shift:
                 e.Handled = true;

@@ -109,6 +109,11 @@ public sealed partial class NoteSession : IDisposable
                 return;
             }
             SetState(SaveState.Saving);
+            if (_externalWrite is not null)
+            {
+                await SaveExternalAsync(content).ConfigureAwait(true);
+                return;
+            }
             var expected = overwriteExternalChanges ? null : _revision;
             var path = AbsolutePath;
             try

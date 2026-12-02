@@ -33,6 +33,12 @@ public sealed partial class MainWindow
         var item = (args.OriginalSource as FrameworkElement)?.DataContext as FolderItem ?? FolderList.SelectedItem as FolderItem;
         if (item is null || _library is null) return;
         args.Handled = true;
+        ShowFolderMenu(item, args.TryGetPosition(FolderList, out var point) ? point : null);
+    }
+
+    private void ShowFolderMenu(FolderItem item, Windows.Foundation.Point? point)
+    {
+        if (_library is null) return;
         var menu = new MenuFlyout();
         void Add(string text, string glyph, Func<Task> action)
         {
@@ -46,6 +52,7 @@ public sealed partial class MainWindow
             case CollectionKind.Folder:
                 Add("New Note Here", "", () => NewNoteInAsync(folder!));
                 Add("New Folder Inside…", "", () => NewFolderAsync(folder));
+                AddFolderSidebarItems(menu, folder!);
                 menu.Items.Add(new MenuFlyoutSeparator());
                 Add("Rename or Move Folder…", "", () => RenameFolderAsync(folder!));
                 Add("Move Folder to Trash…", "", () => TrashFolderAsync(folder!));
@@ -65,7 +72,11 @@ public sealed partial class MainWindow
                 Add("Deleted Folders…", "", ShowDeletedFoldersAsync);
                 break;
         }
-        if (args.TryGetPosition(FolderList, out var point)) menu.ShowAt(FolderList, point);
+        if (item.Kind is not (CollectionKind.Folder or CollectionKind.Trash or CollectionKind.Archive or CollectionKind.Pinned))
+        {
+            AddShortcutItems(menu, item);
+        }
+        if (point is { } position) menu.ShowAt(FolderList, position);
         else menu.ShowAt(FolderList.ContainerFromItem(item) as FrameworkElement ?? FolderList);
     }
 
@@ -181,6 +192,7 @@ public sealed partial class MainWindow
             }
             if (_tabs.CollapsedFolders.Remove(folder)) _tabs.CollapsedFolders.Add(target);
             SaveTabs();
+            SidebarFolderRenamed(folder, target);
             var open = _session?.RelativePath;
             await CloseSessionAsync();
             await ReloadLibraryAsync(open is not null && open.StartsWith(folder + "/", StringComparison.Ordinal) ? target + open[folder.Length..] : open, "folder:" + target);
@@ -212,6 +224,7 @@ public sealed partial class MainWindow
             var open = _session?.RelativePath;
             if (open is not null && open.StartsWith(folder + "/", StringComparison.Ordinal)) await CloseSessionAsync();
             await Task.Run(() => FolderOperations.Trash(library.Root, folder));
+            SidebarFolderTrashed(folder);
             await ReloadLibraryAsync(null, "All");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or EditException)

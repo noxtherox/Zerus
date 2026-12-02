@@ -101,6 +101,7 @@ public sealed partial class MainWindow
             var attach = new MenuFlyoutItem { Text = "Attach File…", Icon = new FontIcon { Glyph = "" } };
             attach.Click += async (_, _) => await AttachFileAsync(session);
             menu.Items.Insert(0, attach);
+            AddLinkDocumentItem(menu, session, 1);
             var images = new MenuFlyoutItem { Text = "Images…", Icon = new FontIcon { Glyph = "" } };
             images.Click += async (_, _) =>
             {
@@ -122,6 +123,7 @@ public sealed partial class MainWindow
             history.Click += (_, _) => ShowHistory(session);
             menu.Items.Insert(1, history);
             menu.Items.Insert(2, new MenuFlyoutSeparator());
+            AddFocusModeItem(menu);
             menu.ShowAt((FrameworkElement)sender);
         }
     }

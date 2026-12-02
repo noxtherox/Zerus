@@ -35,7 +35,7 @@ internal static class DesktopSettingsImport
         var light = Palette(s.GetProperty("lightTheme"));
         var dark = Palette(s.GetProperty("darkTheme"));
         var linkShortcuts = s.GetProperty("noteLinkShortcuts").GetBoolean();
-        _ = s.GetProperty("codeBlocks").GetBoolean();
+        var codeBlocks = s.GetProperty("codeBlocks").GetBoolean();
         string? defaultFolder = null;
         if (root.TryGetProperty("vault", out var vault) && vault.ValueKind == JsonValueKind.Object)
         {
@@ -53,8 +53,9 @@ internal static class DesktopSettingsImport
         settings.LightPalette = light;
         settings.DarkPalette = dark;
         settings.NoteLinkShortcuts = linkShortcuts;
+        settings.CodeBlocks = codeBlocks;
         settings.Apply();
-        var skipped = new List<string> { "Interface zoom", "Code blocks setting", "Saved themes" };
+        var skipped = new List<string> { "Interface zoom", "Saved themes" };
         if (vault.ValueKind == JsonValueKind.Object) skipped.Add("Folder order and kept-open folders");
         return new Result((string[])["Date format", "Writing width and alignment", "Note link shortcuts", "Appearance", "Light and dark palettes"], skipped, string.IsNullOrEmpty(defaultFolder) ? null : defaultFolder);
     }

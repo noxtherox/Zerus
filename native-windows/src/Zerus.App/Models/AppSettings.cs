@@ -31,8 +31,20 @@ public sealed class AppSettings
     public string NoteAlignment { get; set; } = "center";
     public bool InspectorOpen { get; set; }
 
+    /// <summary>The sidebar was hidden with the title-bar button or Ctrl+Alt+S.</summary>
+    public bool SidebarHidden { get; set; }
+
+    /// <summary>Sidebar shortcuts hidden on this PC, stored like macOS
+    /// <c>zerus.mac.hiddenSidebarItems</c>: comma-separated "Search", "Tasks",
+    /// "Links", "Files", "External Notes" (see <see cref="Sidebar.SidebarItems"/>).</summary>
+    public string HiddenSidebarItems { get; set; } = string.Empty;
+
     /// <summary>Type @ or [[ to find and link a note (macOS "Note link shortcuts").</summary>
     public bool NoteLinkShortcuts { get; set; } = true;
+
+    /// <summary>macOS "Code blocks" (off by default): add code blocks from the
+    /// toolbar or by typing ``` + Enter. Existing code blocks stay editable.</summary>
+    public bool CodeBlocks { get; set; }
 
     public static readonly string[] NoteSorts = ["Recently updated", "Least recently updated", "Newest", "Oldest", "Title: A–Z", "Title: Z–A"];
     public static readonly string[] DateFormats = ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD", "DD.MM.YYYY"];

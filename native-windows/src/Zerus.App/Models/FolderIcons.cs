@@ -11,7 +11,8 @@ namespace Zerus.App.Models;
 /// <summary>
 /// Folder icons as on macOS (MacFolderIcons): <c>.zerus/type-icons.json</c>
 /// maps a folder path to <c>tabler:Name</c> (an icon from the bundled Tabler
-/// catalogue, drawn in the text colour) or an emoji. Read-only for now.
+/// catalogue, drawn in the text colour) or an emoji, changed with Change icon…
+/// (Sidebar/IconPicker.cs, Zerus.Core.FolderIconSnapshot).
 /// </summary>
 internal static class FolderIcons
 {
@@ -66,19 +67,19 @@ internal static class FolderIcons
 
     /// <summary>The icon element for a sidebar row: the folder's icon, an
     /// emoji, or the Segoe glyph fallback.</summary>
-    public static FrameworkElement Element(string? value, string fallbackGlyph, Windows.UI.Color foreground)
+    public static FrameworkElement Element(string? value, string fallbackGlyph, Windows.UI.Color foreground, double size = 16)
     {
         if (value is { Length: > 0 } && !value.StartsWith("tabler:", StringComparison.Ordinal) && value.Any(c => c > 127))
         {
-            return new TextBlock { Text = value, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            return new TextBlock { Text = value, FontSize = size * 0.8, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
         }
         if (value is not null && value.StartsWith("tabler:", StringComparison.Ordinal) && Catalog().TryGetValue(value[7..], out var svg))
         {
-            var image = new Image { Width = 16, Height = 16 };
+            var image = new Image { Width = size, Height = size };
             _ = SetSvgAsync(image, value, svg, foreground);
             return image;
         }
-        return new FontIcon { Glyph = fallbackGlyph, FontSize = 14 };
+        return new FontIcon { Glyph = fallbackGlyph, FontSize = size * 0.875 };
     }
 
     private static async Task SetSvgAsync(Image image, string key, string svg, Windows.UI.Color foreground)
@@ -96,7 +97,7 @@ internal static class FolderIcons
             using var stream = new InMemoryRandomAccessStream();
             await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(text).AsBuffer());
             stream.Seek(0);
-            var source = new SvgImageSource { RasterizePixelWidth = 32, RasterizePixelHeight = 32 };
+            var source = new SvgImageSource { RasterizePixelWidth = Math.Max(32, image.Width * 2), RasterizePixelHeight = Math.Max(32, image.Height * 2) };
             await source.SetSourceAsync(stream);
             image.Source = source;
         }

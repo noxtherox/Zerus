@@ -79,7 +79,7 @@ public sealed partial class MainWindow
     /// or puts the list and editor back.</summary>
     private void ApplyCollectionVisibility()
     {
-        if (FolderList.SelectedItem is FolderItem { Kind: CollectionKind.Tasks })
+        if (FolderList.SelectedItem is FolderItem { IsStandalone: true })
         {
             CollectionHost.Visibility = Visibility.Collapsed;
             return;

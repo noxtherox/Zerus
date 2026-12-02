@@ -28,7 +28,11 @@ internal static class TableView
         var grid = new Grid { ColumnSpacing = 0, RowSpacing = 0, HorizontalAlignment = HorizontalAlignment.Left };
         for (var column = 0; column < table.Columns; column++)
         {
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            // Widths from the web editor's <!-- zerus-table-widths --> comment, in points.
+            grid.ColumnDefinitions.Add(new ColumnDefinition
+            {
+                Width = table.Widths is { } widths ? new GridLength(widths[column] * EditorStyle.Scale) : GridLength.Auto,
+            });
         }
         for (var row = 0; row < table.Rows.Count; row++)
         {
@@ -72,7 +76,7 @@ internal static class TableView
         FontSize = BlockRow.BodySize - 1,
         FontWeight = row == 0 ? FontWeights.SemiBold : FontWeights.Normal,
         TextWrapping = TextWrapping.Wrap,
-        MaxWidth = 320,
+        MaxWidth = table.Widths is { } widths ? Math.Max(40, widths[column] * EditorStyle.Scale - 20) : 320,
         Foreground = BlockRow.Brush("TextFillColorPrimaryBrush"),
         TextAlignment = table.Alignments[column] switch
         {
@@ -132,6 +136,39 @@ internal static class TableView
             }
         };
         box.LostFocus += (_, _) => Finish(true, -1, -1);
+        // Spreadsheet cells pasted into a cell fill the grid from there (MacTableClipboard).
+        box.Paste += async (_, e) =>
+        {
+            var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+            if (!content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)) return;
+            e.Handled = true;
+            string text;
+            try
+            {
+                text = await content.GetTextAsync();
+            }
+            catch (System.Runtime.InteropServices.COMException)
+            {
+                return;
+            }
+            if (finished) return;
+            if (!text.Contains('\t', StringComparison.Ordinal) || MarkdownTable.Spreadsheet(text) is not { } pasted)
+            {
+                var start = box.SelectionStart;
+                var single = text.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
+                box.Text = box.Text.Remove(start, box.SelectionLength).Insert(start, single);
+                box.Select(start + single.Length, 0);
+                return;
+            }
+            if (box.Text != table.Rows[row][column]) table.Rows[row][column] = box.Text;
+            if (!table.PasteGrid(pasted, row, column))
+            {
+                owner.ReportProblem("This paste would exceed 10,000 table cells. Paste a smaller selection.");
+                return;
+            }
+            finished = true;
+            owner.ReplaceTable(table.Markdown, (row, column));
+        };
         box.Loaded += (_, _) =>
         {
             box.Focus(FocusState.Programmatic);
@@ -155,11 +192,43 @@ internal static class TableView
         }
         Add("Insert Row Above", t => t.InsertRow(Math.Max(1, row)));
         Add("Insert Row Below", t => t.InsertRow(row + 1));
+        if (row > 0) Add("Move Row Up", t => t.MoveRow(row, row - 1));
+        if (row < table.Rows.Count - 1) Add("Move Row Down", t => t.MoveRow(row, row + 1));
         if (table.Rows.Count > 1) Add("Delete Row", t => t.RemoveRow(row));
         menu.Items.Add(new MenuFlyoutSeparator());
         Add("Insert Column Left", t => t.InsertColumn(column));
         Add("Insert Column Right", t => t.InsertColumn(column + 1));
+        if (column > 0) Add("Move Column Left", t => t.MoveColumn(column, column - 1));
+        if (column < table.Columns - 1) Add("Move Column Right", t => t.MoveColumn(column, column + 1));
         if (table.Columns > 1) Add("Delete Column", t => t.RemoveColumn(column));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        // Column widths (MarkdownTable.setWidth, 80–720 points, stored in the width comment).
+        var width = new MenuFlyoutSubItem { Text = "Column Width" };
+        var current = table.Widths?[column] ?? 160;
+        foreach (var (label, value) in new[] { ("Narrow (120)", 120), ("Medium (200)", 200), ("Wide (320)", 320), ("Extra wide (480)", 480), ("Narrower", current - 40), ("Wider", current + 40) })
+        {
+            var item = new MenuFlyoutItem { Text = label };
+            item.Click += (_, _) =>
+            {
+                var copy = MarkdownTable.Parse(table.Markdown)!;
+                copy.SetWidth(column, value);
+                owner.ReplaceTable(copy.Markdown, null);
+            };
+            width.Items.Add(item);
+        }
+        if (table.Widths is not null)
+        {
+            width.Items.Add(new MenuFlyoutSeparator());
+            var reset = new MenuFlyoutItem { Text = "Reset Column Widths" };
+            reset.Click += (_, _) =>
+            {
+                var copy = MarkdownTable.Parse(table.Markdown)!;
+                copy.ResetWidths();
+                owner.ReplaceTable(copy.Markdown, null);
+            };
+            width.Items.Add(reset);
+        }
+        menu.Items.Add(width);
         menu.Items.Add(new MenuFlyoutSeparator());
         var align = new MenuFlyoutSubItem { Text = "Align Column" };
         foreach (var alignment in Enum.GetValues<TableAlignment>())

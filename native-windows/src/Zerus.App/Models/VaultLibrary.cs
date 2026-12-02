@@ -96,6 +96,10 @@ public enum CollectionKind
     Archive,
     Trash,
     Tasks,
+    /// <summary>Sidebar shortcuts with views of their own (MainWindow.Shortcuts.cs).</summary>
+    Links,
+    Files,
+    External,
 }
 
 /// <summary>A sidebar row: a smart collection or a vault folder.</summary>
@@ -107,7 +111,15 @@ public sealed partial class FolderItem(string label, string? path, int depth, in
     public CollectionKind Kind { get; } = kind;
     public bool IsPinnedCollection => Kind == CollectionKind.Pinned;
     public int Depth { get; } = depth;
-    public string Count { get; } = count.ToString(CultureInfo.CurrentCulture);
+    /// <summary>Empty for rows without a count (negative <c>count</c>).</summary>
+    public string Count { get; } = count < 0 ? string.Empty : count.ToString(CultureInfo.CurrentCulture);
+
+    /// <summary>Rows that replace the list and editor with a view of their own.</summary>
+    public bool IsStandalone => Kind is CollectionKind.Tasks or CollectionKind.Links or CollectionKind.Files or CollectionKind.External;
+
+    /// <summary>Kept open in the sidebar (shown even under a collapsed parent).</summary>
+    public bool IsKept { get; set; }
+    public Microsoft.UI.Xaml.Visibility KeptVisibility => IsKept ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public string Glyph { get; } = glyph;
 
     /// <summary>The row's icon (folder icon from type-icons.json, emoji, or glyph).</summary>
@@ -129,6 +141,9 @@ public sealed partial class FolderItem(string label, string? path, int depth, in
     public const string ArchiveGlyph = "";
     public const string TasksGlyph = "";
     public const string TrashGlyph = "";
+    public const string LinksGlyph = "";
+    public const string FilesGlyph = "";
+    public const string ExternalGlyph = "";
 }
 
 /// <summary>An opened vault: the scanned notes plus the derived sidebar tree.</summary>
@@ -146,6 +161,25 @@ public sealed class VaultLibrary
 
     public string Root { get; }
     public string Name { get; }
+
+    /// <summary>Shown from the startup cache; not yet reconciled with the disk.</summary>
+    public bool FromCache { get; set; }
+
+    /// <summary>A library built from <see cref="StartupCache"/> (warm start).</summary>
+    public static VaultLibrary Cached(string root, List<ScannedNote> notes, List<string> folders) =>
+        new(root, notes, []) { FromCache = true, _diskFolders = folders };
+
+    /// <summary>The folders read from disk by <see cref="RefreshFolders"/>.</summary>
+    public IReadOnlyList<string> DiskFolders => _diskFolders;
+
+    /// <summary>Sidebar preferences applied by <see cref="BuildFolders"/>:
+    /// folder order and kept-open folders (this PC), hidden shortcut rows.</summary>
+    public IReadOnlyList<string> FolderOrder { get; set; } = [];
+    public IReadOnlySet<string> KeptFolders { get; set; } = new HashSet<string>();
+    public IReadOnlySet<CollectionKind> HiddenShortcuts { get; set; } = new HashSet<CollectionKind>();
+
+    /// <summary>Folders whose list leaves out notes in subfolders ("Hide subtype notes").</summary>
+    public IReadOnlySet<string> HideSubtypes { get; set; } = new HashSet<string>();
 
     /// <summary>Notes shown in "All notes" and folders: not archived, not in the Trash.</summary>
     public IEnumerable<ScannedNote> Notes => _all.Where(IsActive);
@@ -329,7 +363,7 @@ public sealed class VaultLibrary
             CollectionKind.Folder when folder.Path is { } path => (path, true),
             _ => (Zerus.Core.Collections.CollectionMembership.AllNotes, false),
         };
-        return Zerus.Core.Collections.CollectionMembership.Select(_all, destination, isFolder, filters, query.Trim(), created: note => Created(note));
+        return Zerus.Core.Collections.CollectionMembership.Select(_all, destination, isFolder, filters, query.Trim(), hideSubtypes: isFolder && HideSubtypes.Contains(destination), created: note => Created(note));
     }
 
     private readonly Dictionary<string, (long Updated, long Created)> _created = new(StringComparer.Ordinal);
@@ -360,15 +394,17 @@ public sealed class VaultLibrary
     public List<FolderItem> BuildFolders(Dictionary<string, string>? icons = null, Windows.UI.Color? foreground = null, IReadOnlySet<string>? collapsed = null)
     {
         var items = BuildFolderItems();
-        // Mark parents, then hide the descendants of collapsed folders.
+        // Mark parents, then hide the descendants of collapsed folders
+        // (MacWorkspace.visibleFolders: a kept-open folder stays visible).
         foreach (var item in items.Where(item => item.Kind == CollectionKind.Folder))
         {
             item.HasChildren = items.Any(other => other.Kind == CollectionKind.Folder && other.Path!.StartsWith(item.Path + "/", StringComparison.Ordinal));
             item.Collapsed = item.HasChildren && collapsed?.Contains(item.Path!) == true;
+            item.IsKept = KeptFolders.Contains(item.Path!);
         }
         if (collapsed is { Count: > 0 })
         {
-            items = items.Where(item => item.Kind != CollectionKind.Folder
+            items = items.Where(item => item.Kind != CollectionKind.Folder || item.IsKept
                 || !collapsed.Any(folder => item.Path!.StartsWith(folder + "/", StringComparison.Ordinal))).ToList();
         }
         if (icons is not null && foreground is { } colour)
@@ -409,10 +445,21 @@ public sealed class VaultLibrary
         {
             items.Add(new FolderItem("Pinned", null, 0, pinned, FolderItem.PinGlyph, CollectionKind.Pinned));
         }
-        items.Add(new FolderItem("Tasks", null, 0, PendingTasks, FolderItem.TasksGlyph, CollectionKind.Tasks));
-        // Sort by path components so children follow their parent.
-        foreach (var (path, count) in counts.OrderBy(entry => entry.Key.Replace('/', '\u0001'), StringComparer.CurrentCultureIgnoreCase))
+        // Shortcut rows (MacSidebarItem.navigation), each hideable in Settings › Appearance.
+        foreach (var (label, glyph, kind, count) in new[]
         {
+            ("Tasks", FolderItem.TasksGlyph, CollectionKind.Tasks, PendingTasks),
+            ("Links", FolderItem.LinksGlyph, CollectionKind.Links, -1),
+            ("Files", FolderItem.FilesGlyph, CollectionKind.Files, -1),
+            ("External Notes", FolderItem.ExternalGlyph, CollectionKind.External, -1),
+        })
+        {
+            if (!HiddenShortcuts.Contains(kind)) items.Add(new FolderItem(label, null, 0, count, glyph, kind));
+        }
+        // Children follow their parent, siblings in this PC's folder order (MacFolderOrdering).
+        foreach (var path in new Zerus.Core.FolderOrdering(counts.Keys, FolderOrder).Ordered)
+        {
+            var count = counts[path];
             var depth = path.Count(character => character == '/');
             var label = path[(path.LastIndexOf('/') + 1)..];
             items.Add(new FolderItem(label, path, depth, count, FolderItem.FolderGlyph));
