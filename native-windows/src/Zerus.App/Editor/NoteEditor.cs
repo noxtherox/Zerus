@@ -103,6 +103,7 @@ public sealed partial class NoteEditor : UserControl
         {
             Sync();
             RunTestHooks();
+            RunEditTestHook();
         }
         _scroller.ChangeView(null, 0, null, disableAnimation: true);
     }

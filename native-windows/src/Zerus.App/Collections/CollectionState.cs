@@ -53,6 +53,21 @@ internal sealed class CollectionController(string root)
 
     public static NoteSort Preferred => CollectionFilters.Preferred(AppSettings.Current.DefaultSort);
 
+    /// <summary>The quick filter text last used in this collection on this PC.</summary>
+    public string Query => CollectionPrefs.Get(Root, Key)?.Query ?? string.Empty;
+
+    /// <summary>Keeps the collection's quick filter text on this PC.</summary>
+    public void SetQuery(string query)
+    {
+        var stored = CollectionPrefs.Get(Root, Key);
+        var value = query.Length == 0 ? null : query;
+        if (stored?.Query == value) return;
+        // A folder's filters live in views.json; only its folder filter is local.
+        stored ??= StoredFilters.From(Folder is null ? Filters : new CollectionFilters(Preferred) { Folders = Filters.Folders }, Preferred);
+        stored.Query = value;
+        CollectionPrefs.Set(Root, Key, stored);
+    }
+
     /// <summary>Reads the stored state of a sidebar collection.</summary>
     public void Load(FolderItem? item)
     {
@@ -119,6 +134,7 @@ internal sealed class CollectionController(string root)
         Filters = next;
         var stored = StoredFilters.From(next, Preferred);
         stored.View = CollectionPrefs.Get(Root, Key)?.View;
+        stored.Query = CollectionPrefs.Get(Root, Key)?.Query;
         CollectionPrefs.Set(Root, Key, stored);
         Draft = IsFolder && !SharedFilters.CanPersist(next);
         if (Folder is { } owner && !Draft)
@@ -337,6 +353,9 @@ internal sealed class StoredFilters
 {
     /// <summary>A smart collection's layout (folders use views.json).</summary>
     public StoredView? View { get; set; }
+
+    /// <summary>The quick filter text (device-local, like the Mac's navigation state).</summary>
+    public string? Query { get; set; }
 
     public int? Sort { get; set; }
     public int Date { get; set; }

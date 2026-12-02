@@ -61,6 +61,15 @@ public sealed class Block
     /// <summary>The newline used between lines inside a multi-line block.</summary>
     public string InnerNewline { get; private set; } = "\n";
 
+    /// <summary>The block-quote markers (<c>&gt; </c>, <c>&gt; &gt; </c> …) of a
+    /// list item, code block or table nested in a quote (MacQuoteContext);
+    /// empty otherwise. <see cref="Prefix"/> and <see cref="Text"/> hold the
+    /// content inside the quote, so list, code and table editing work
+    /// unchanged, and an edited block writes the quote back on every line.
+    /// Plain quoted text stays a <see cref="BlockKind.Quote"/> block whose
+    /// prefix is the markers.</summary>
+    public string Quote { get; internal set; } = string.Empty;
+
     public bool IsDirty => Original is null;
 
     public bool IsEditable => Kind is not (BlockKind.Blank or BlockKind.Rule);
@@ -99,7 +108,16 @@ public sealed class Block
 
     public string Source => Original ?? Render();
 
-    private string Render() => Kind switch
+    private string Render()
+    {
+        var plain = RenderPlain();
+        if (Quote.Length == 0) return plain;
+        // MacQuoteContext.spelling: every line of the edited block keeps the quote.
+        var body = plain[..(plain.Length - Ending.Length)];
+        return Quote + body.Replace("\n", "\n" + Quote, StringComparison.Ordinal) + Ending;
+    }
+
+    private string RenderPlain() => Kind switch
     {
         BlockKind.Code when CodeIndent is not null => RenderIndented(),
         BlockKind.Code => Prefix
@@ -132,12 +150,14 @@ public sealed class Block
         Original = null;
     }
 
-    internal void Reshape(BlockKind kind, string prefix, string text)
+    internal void Reshape(BlockKind kind, string prefix, string text, string? quote = null)
     {
-        if (kind == Kind && prefix == Prefix && text == Text) return;
+        quote ??= Quote;
+        if (kind == Kind && prefix == Prefix && text == Text && quote == Quote) return;
         Kind = kind;
         Prefix = prefix;
         Text = text;
+        Quote = quote;
         Original = null;
     }
 
@@ -156,7 +176,7 @@ public sealed class Block
 
     internal static int IndentWidth(string whitespace) => whitespace.Sum(c => c == '\t' ? 4 : 1);
 
-    public override string ToString() => $"{Kind}: {Prefix}|{Text}";
+    public override string ToString() => $"{Kind}: {Quote}{Prefix}|{Text}";
 }
 
 /// <summary>Splits a Markdown note body into <see cref="Block"/>s and
@@ -217,6 +237,12 @@ public static partial class MarkdownBlocks
         while (index < lines.Count)
         {
             var (line, ending) = lines[index];
+            if (QuotePrefix().Match(line) is { Success: true } quoted && ParseQuoted(lines, index, quoted.Value, blocks) is { } next)
+            {
+                index = next;
+                listContext = false;
+                continue;
+            }
             if (FenceOpen().Match(line) is { Success: true } fence && !(fence.Groups[2].Value[0] == '`' && fence.Groups[3].Value.Contains('`', StringComparison.Ordinal)))
             {
                 index = ParseFence(lines, index, fence, blocks);
@@ -256,6 +282,103 @@ public static partial class MarkdownBlocks
             index++;
         }
         return blocks;
+    }
+
+    /// <summary>Lists, fenced code and tables inside a block quote
+    /// (MacQuotedCards): returns the index after the block, or null when the
+    /// line is ordinary quoted text.</summary>
+    private static int? ParseQuoted(List<(string Line, string Ending)> lines, int start, string quote, List<Block> blocks)
+    {
+        var depth = quote.Count(c => c == '>');
+        var rest = lines[start].Line[quote.Length..];
+        if (FenceOpen().Match(rest) is { Success: true } fence && !(fence.Groups[2].Value[0] == '`' && fence.Groups[3].Value.Contains('`', StringComparison.Ordinal)))
+        {
+            return ParseQuotedFence(lines, start, quote, depth, fence.Groups[2].Value, blocks);
+        }
+        if (start + 1 < lines.Count && Unquote(lines[start + 1].Line, depth) is { } delimiter
+            && rest.Contains('|', StringComparison.Ordinal) && TableDelimiter().IsMatch(delimiter) && delimiter.Contains('-', StringComparison.Ordinal))
+        {
+            var original = new StringBuilder();
+            var rows = new List<string>();
+            var innerNewline = "\n";
+            var index = start;
+            while (index < lines.Count && Unquote(lines[index].Line, depth) is { } row && row.Contains('|', StringComparison.Ordinal) && row.Trim().Length > 0)
+            {
+                original.Append(lines[index].Line).Append(lines[index].Ending);
+                rows.Add(row);
+                if (index + 1 < lines.Count && lines[index].Ending.Length > 0) innerNewline = lines[index].Ending;
+                index++;
+            }
+            var table = Block.Table(string.Join('\n', rows), lines[index - 1].Ending, innerNewline, original.ToString());
+            table.Quote = quote;
+            blocks.Add(table);
+            return index;
+        }
+        var (kind, prefix, text) = ClassifyLine(rest);
+        if (kind is BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task)
+        {
+            var (line, ending) = lines[start];
+            blocks.Add(new Block(kind, prefix, text, ending, line + ending) { Quote = quote });
+            return start + 1;
+        }
+        return null;
+    }
+
+    /// <summary>A fence inside a quote runs to its closing fence or to the
+    /// end of the quote, whichever comes first.</summary>
+    private static int ParseQuotedFence(List<(string Line, string Ending)> lines, int start, string quote, int depth, string marker, List<Block> blocks)
+    {
+        var (opening, openingEnding) = lines[start];
+        var original = new StringBuilder(opening).Append(openingEnding);
+        var inner = new List<string>();
+        var innerNewline = openingEnding.Length > 0 ? openingEnding : "\n";
+        var index = start + 1;
+        for (; index < lines.Count; index++)
+        {
+            var (line, ending) = lines[index];
+            if (Unquote(line, depth) is not { } row) break;
+            var trimmed = row.TrimStart(' ');
+            original.Append(line).Append(ending);
+            if (row.Length - trimmed.Length <= 3
+                && trimmed.StartsWith(marker, StringComparison.Ordinal)
+                && trimmed.TrimEnd(' ', '\t').All(c => c == marker[0]))
+            {
+                var closed = Block.Code(opening[quote.Length..], openingEnding, string.Join('\n', inner), row, ending, innerNewline, original.ToString());
+                closed.Quote = quote;
+                blocks.Add(closed);
+                return index + 1;
+            }
+            inner.Add(row);
+            if (ending.Length > 0) innerNewline = ending;
+        }
+        // Unterminated: the end of the quote (or of the note) ends the code.
+        var block = index == start + 1
+            ? Block.Code(opening[quote.Length..], string.Empty, string.Empty, null, openingEnding, innerNewline, original.ToString())
+            : Block.Code(opening[quote.Length..], openingEnding, string.Join('\n', inner), null, lines[index - 1].Ending, innerNewline, original.ToString());
+        block.Quote = quote;
+        blocks.Add(block);
+        return index;
+    }
+
+    /// <summary>The line without <paramref name="depth"/> quote markers (each
+    /// with up to three spaces before it and one space or tab after it), or
+    /// null when the line is not inside a quote that deep.</summary>
+    internal static string? Unquote(string line, int depth)
+    {
+        var index = 0;
+        for (var level = 0; level < depth; level++)
+        {
+            var spaces = 0;
+            while (index < line.Length && line[index] == ' ' && spaces < 3)
+            {
+                index++;
+                spaces++;
+            }
+            if (index >= line.Length || line[index] != '>') return null;
+            index++;
+            if (index < line.Length && line[index] is ' ' or '\t') index++;
+        }
+        return line[index..];
     }
 
     private static bool TableStart(List<(string Line, string Ending)> lines, int index) =>

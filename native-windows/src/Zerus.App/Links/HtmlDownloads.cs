@@ -31,6 +31,7 @@ internal static class HtmlDownloads
         /// <summary>The window whose preview started the download (closing it ends the transfer).</summary>
         public Microsoft.UI.WindowId? Window { get; set; }
         public bool Saved { get; set; }
+        public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private static readonly List<Entry> Active = [];
@@ -48,6 +49,18 @@ internal static class HtmlDownloads
     /// <param name="report">Shows a message in the preview.</param>
     public static void Attach(CoreWebView2 core, Func<string, bool> allowed, Func<Microsoft.UI.WindowId?> owner, Action<string> report)
     {
+        // The preview profile's own default folder: WebView2 reserves a file there while the
+        // destination prompt is open, so nothing is ever left in the user's Downloads folder.
+        var staging = System.IO.Path.Combine(LinkUi.DeviceDirectory, "Preview", "Downloads");
+        try
+        {
+            Directory.CreateDirectory(staging);
+            core.Profile.DefaultDownloadFolderPath = staging;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.COMException)
+        {
+            App.Log(error);
+        }
         core.DownloadStarting += async (_, args) =>
         {
             args.Handled = true; // No WebView2 download bubble: the panel shows transfers.
@@ -153,11 +166,18 @@ internal static class HtmlDownloads
         {
             return false; // Another dialog is open in this window.
         }
+        // Cancel and wait (MacHTMLTransfer.cancelAndWait) so no partial transfer outlives the window.
+        var stopping = new List<Task>();
         foreach (var entry in Pending(window, quitting))
         {
-            if (entry.Operation is { } operation) operation.Cancel();
+            if (entry.Operation is { } operation)
+            {
+                stopping.Add(entry.Done.Task);
+                operation.Cancel();
+            }
             else Finish(entry, "Canceled");
         }
+        await Task.WhenAny(Task.WhenAll(stopping), Task.Delay(TimeSpan.FromSeconds(3)));
         if (quitting) _window?.Close();
         return true;
     }
@@ -203,6 +223,7 @@ internal static class HtmlDownloads
     {
         entry.Status = status;
         entry.Operation = null;
+        entry.Done.TrySetResult();
         Active.Remove(entry);
         Recent.Insert(0, entry);
         if (Recent.Count > MaximumRecent) Recent.RemoveRange(MaximumRecent, Recent.Count - MaximumRecent);

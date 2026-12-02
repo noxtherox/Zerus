@@ -500,6 +500,36 @@ public sealed class ExternalProject
         return Confine(System.IO.Path.GetFullPath(full));
     }
 
+    /// <summary><c>importFragment</c> for one new file: copies an image or
+    /// attachment to <c>assets/&lt;uuid&gt;-&lt;name&gt;</c> inside the project
+    /// folder (never overwriting, never through a link out of the project) and
+    /// returns its encoded reference relative to the Markdown file.</summary>
+    public string ImportAsset(string name, byte[] bytes)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        if (bytes.Length > FileHubs.CopyLimit)
+        {
+            throw new NoteOperationException("Project attachments must be below 50 MB.");
+        }
+        if (!System.IO.Directory.Exists(Root) || !string.Equals(FileMappings.CanonicalPath(Root), Root, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new NoteOperationException("The project folder moved or is unavailable. Choose it again.");
+        }
+        var safe = System.Text.RegularExpressions.Regex.Replace(name ?? string.Empty, @"[/\\:*?""<>|\x00-\x1F]", "-").Trim();
+        if (safe.Length > 180) safe = safe[..180];
+        if (safe.Length == 0 || safe.Trim('.').Length == 0) safe = "Attachment";
+        var target = System.IO.Path.Combine(Root, "assets", Guid.NewGuid().ToString("D").ToLowerInvariant() + "-" + safe);
+        Confine(target);
+        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(target)!);
+        Confine(target);
+        using (var stream = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(bytes);
+        }
+        var relative = System.IO.Path.GetRelativePath(System.IO.Path.GetDirectoryName(Source)!, target).Replace(System.IO.Path.DirectorySeparatorChar, '/');
+        return NoteOperations.EncodedPath(relative.StartsWith("../", StringComparison.Ordinal) ? relative : "./" + relative);
+    }
+
     /// <summary>Reads a project file (at most 50 MB).</summary>
     public byte[] Read(string reference)
     {

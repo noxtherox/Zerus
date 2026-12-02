@@ -12,7 +12,7 @@ namespace Zerus.App.Editor;
 /// automatic sizing; the original file is never changed.</summary>
 internal static class ImageDialog
 {
-    public static async Task<ImageMarkup?> ShowAsync(FrameworkElement owner, ImageMarkup? current, string root)
+    public static async Task<ImageMarkup?> ShowAsync(FrameworkElement owner, ImageMarkup? current, NoteSession session)
     {
         if (owner.XamlRoot is null) return null;
         var address = new TextBox { Header = "Image address", Text = current?.Reference ?? string.Empty, PlaceholderText = "https://… or assets/picture.png" };
@@ -42,16 +42,15 @@ internal static class ImageDialog
         {
             try
             {
-                var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(owner.XamlRoot.ContentIslandEnvironment.AppWindowId);
-                foreach (var extension in new[] { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp" }) picker.FileTypeFilter.Add(extension);
-                var picked = await picker.PickSingleFileAsync();
-                if (picked is null) return;
-                var name = NoteOperations.ImportName(Path.GetFileName(picked.Path));
-                var path = await Task.Run(() => NoteOperations.ImportAsset(root, name, File.ReadAllBytes(picked.Path)));
-                address.Text = NoteOperations.EncodedPath(path);
-                if (caption.Text.Length == 0) caption.Text = Path.GetFileNameWithoutExtension(picked.Path);
+                // Scripted under UI automation (ZERUS_TEST_PICK_FILE).
+                var pickedPath = await Zerus.App.Links.LinkUi.PickFileAsync(owner.XamlRoot.ContentIslandEnvironment.AppWindowId, ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp");
+                if (pickedPath is null) return;
+                var name = NoteOperations.ImportName(Path.GetFileName(pickedPath));
+                var bytes = await Task.Run(() => File.ReadAllBytes(pickedPath));
+                address.Text = await Task.Run(() => session.ImportAsset(name, bytes));
+                if (caption.Text.Length == 0) caption.Text = Path.GetFileNameWithoutExtension(pickedPath);
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException or NoteOperationException)
             {
                 issue.Text = error.Message;
                 issue.Visibility = Visibility.Visible;

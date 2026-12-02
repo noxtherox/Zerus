@@ -165,7 +165,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search notes" QueryIcon="Find"
-                                    TextChanged="SearchBox_TextChanged" />
+                                    TextChanged="SearchBox_TextChanged" QuerySubmitted="SearchBox_QuerySubmitted" />
                     <Button x:Name="SearchEverythingButton" Grid.Column="2" Click="SearchEverything_Click" ToolTipService.ToolTip="Search everything (Ctrl+F)"
                             AutomationProperties.Name="Search everything" Padding="9,7">
                         <FontIcon Glyph="&#xE721;" FontSize="16" />

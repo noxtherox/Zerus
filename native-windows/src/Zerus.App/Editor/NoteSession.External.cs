@@ -42,6 +42,18 @@ public sealed partial class NoteSession
         }
     }
 
+    /// <summary>Copies an image or attachment for this note and returns its
+    /// encoded reference: the vault's <c>assets/</c> for a note, the project
+    /// folder's <c>assets/</c> for an external file (MacMarkdown paste with
+    /// <c>project.importFragment</c>), refused without a project folder.</summary>
+    internal string ImportAsset(string name, byte[] bytes)
+    {
+        if (!IsExternal) return NoteOperations.EncodedPath(NoteOperations.ImportAsset(Root, name, bytes));
+        return Project is { } project
+            ? project.ImportAsset(name, bytes)
+            : throw new NoteOperationException("Choose this file’s project folder before adding images, or paste into a vault note. Your text is unchanged.");
+    }
+
     /// <summary>Raised on the UI thread after the external writer succeeded.</summary>
     internal event EventHandler? ExternalSaved;
 

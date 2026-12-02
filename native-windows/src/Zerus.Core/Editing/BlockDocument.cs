@@ -147,7 +147,7 @@ public sealed class BlockDocument
         start = Math.Clamp(start, 0, block.Text.Length);
         length = Math.Clamp(length, 0, block.Text.Length - start);
         var right = block.Text[(start + length)..];
-        var source = (block.Prefix + block.Text[..start] + text + right).Replace("\n", Newline, StringComparison.Ordinal) + block.Ending;
+        var source = (block.Quote + block.Prefix + block.Text[..start] + text + right).Replace("\n", Newline, StringComparison.Ordinal) + block.Ending;
         var pasted = MarkdownBlocks.Parse(source);
         _blocks.RemoveAt(index);
         _blocks.InsertRange(index, pasted);
@@ -187,6 +187,14 @@ public sealed class BlockDocument
             block.Reshape(text.Length == 0 && block.Prefix.Trim().Length == 0 ? BlockKind.Paragraph : BlockKind.Paragraph, block.Prefix, text);
             return false;
         }
+        if (block.Kind == BlockKind.Quote
+            && MarkdownBlocks.ClassifyLine(text) is { Kind: BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task } inner
+            && inner.Prefix[^1] is ' ' or '\t')
+        {
+            caretShift = -inner.Prefix.Length;
+            block.Reshape(inner.Kind, inner.Prefix, inner.Text, quote: block.Prefix);
+            return true;
+        }
         if (block.Kind == BlockKind.Bullet && TaskShortcut(text) is { } length)
         {
             caretShift = -length;
@@ -218,6 +226,15 @@ public sealed class BlockDocument
             return new CaretTarget(index, 0);
         }
 
+        if (CodeBlocksEnabled && block.Kind == BlockKind.Quote && caret == block.Text.Length && FenceShortcut(block) is { } quotedFence)
+        {
+            var code = Block.Code(quotedFence, Newline, string.Empty, quotedFence[..3], block.Ending.Length > 0 ? block.Ending : Newline, Newline, null);
+            code.Quote = block.Prefix;
+            _blocks[index] = code;
+            EnsureTrailingParagraph();
+            return new CaretTarget(index, 0);
+        }
+
         if (block.IsListItem)
         {
             if (block.Text.Length == 0)
@@ -227,11 +244,14 @@ public sealed class BlockDocument
                     Outdent(index);
                     return new CaretTarget(index, 0);
                 }
-                block.Reshape(BlockKind.Paragraph, string.Empty, string.Empty);
+                // An empty item inside a quote leaves the list but stays quoted.
+                if (block.Quote.Length > 0) block.Reshape(BlockKind.Quote, block.Quote, string.Empty, quote: string.Empty);
+                else block.Reshape(BlockKind.Paragraph, string.Empty, string.Empty);
                 return new CaretTarget(index, 0);
             }
             block.SetText(left);
             Insert(index + 1, block, NextListPrefix(block), right, block.Kind);
+            _blocks[index + 1].Quote = block.Quote;
             return new CaretTarget(index + 1, 0);
         }
 
@@ -289,6 +309,11 @@ public sealed class BlockDocument
     public CaretTarget? MergeBackward(int index)
     {
         var block = _blocks[index];
+        if (block.IsListItem && block.Quote.Length > 0)
+        {
+            block.Reshape(BlockKind.Quote, block.Quote, block.Text, quote: string.Empty);
+            return new CaretTarget(index, 0);
+        }
         if (block.Kind is BlockKind.Heading or BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task or BlockKind.Quote)
         {
             block.Reshape(BlockKind.Paragraph, string.Empty, block.Text);
@@ -379,7 +404,7 @@ public sealed class BlockDocument
         for (var cursor = index - 1; cursor >= 0; cursor--)
         {
             var candidate = _blocks[cursor];
-            if (!candidate.IsListItem) return null;
+            if (!candidate.IsListItem || candidate.Quote != _blocks[index].Quote) return null;
             if (sameOrDeeper ? candidate.Indent == indent : candidate.Indent < indent) return candidate;
             if (sameOrDeeper && candidate.Indent < indent) return null;
         }
@@ -401,6 +426,25 @@ public sealed class BlockDocument
         var block = _blocks[index];
         if (!block.IsEditable || block.Kind is BlockKind.Code or BlockKind.Table) return;
         var indent = block.IsListItem && kind is BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task ? Block.LeadingWhitespace(block.Prefix) : string.Empty;
+        var quote = block.Kind == BlockKind.Quote ? block.Prefix : block.Quote;
+        if (quote.Length > 0 && kind is BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task)
+        {
+            // A list inside the quote (MacQuoteEditing).
+            block.Reshape(kind, indent + (kind switch { BlockKind.Bullet => "- ", BlockKind.Ordered => "1. ", _ => "- [ ] " }), block.Text, quote: quote);
+            return;
+        }
+        if (block.Quote.Length > 0 && kind == BlockKind.Paragraph)
+        {
+            // Turning a quoted item's list off leaves quoted text.
+            block.Reshape(BlockKind.Quote, block.Quote, block.Text, quote: string.Empty);
+            return;
+        }
+        if (block.Quote.Length > 0 && kind == BlockKind.Quote)
+        {
+            // Turning the quote off leaves the list item.
+            block.Reshape(block.Kind, block.Prefix, block.Text, quote: string.Empty);
+            return;
+        }
         var prefix = kind switch
         {
             BlockKind.Heading => new string('#', Math.Clamp(headingLevel, 1, 6)) + " ",
@@ -410,7 +454,7 @@ public sealed class BlockDocument
             BlockKind.Quote => "> ",
             _ => string.Empty,
         };
-        block.Reshape(kind, prefix, block.Text);
+        block.Reshape(kind, prefix, block.Text, quote: string.Empty);
     }
 
     /// <summary>Inserts Markdown blocks (a table, code block or rule from the
@@ -443,6 +487,37 @@ public sealed class BlockDocument
         return new CaretTarget(Math.Min(first, _blocks.Count - 1), 0);
     }
 
+    /// <summary>Sets a code block's language (the code sheet's Language
+    /// field, MacCodeRequest.replacing(body:info:)): the opening fence keeps
+    /// its indentation and fence characters; indented code becomes fenced.
+    /// Returns false when the language can't be written on a fence line.</summary>
+    public bool SetCodeLanguage(int index, string language)
+    {
+        var block = _blocks[index];
+        language = language.Trim();
+        if (block.Kind != BlockKind.Code || language.IndexOfAny(['\r', '\n']) >= 0) return false;
+        if (block.CodeIndent is not null)
+        {
+            var fence = "```";
+            while (block.Text.Contains(fence, StringComparison.Ordinal)) fence += "`";
+            if (language.Contains('`', StringComparison.Ordinal)) return false;
+            var code = Block.Code(fence + language, block.InnerNewline, block.Text, fence, block.Ending, block.InnerNewline, null);
+            code.Quote = block.Quote;
+            _blocks[index] = code;
+            return true;
+        }
+        var line = block.Prefix.TrimEnd('\r', '\n');
+        var ending = block.Prefix[line.Length..];
+        var indent = line[..(line.Length - line.TrimStart(' ').Length)];
+        var marks = line[indent.Length..];
+        var fenceMarks = marks[..marks.TakeWhile(c => c == marks[0]).Count()];
+        if (fenceMarks[0] == '`' && language.Contains('`', StringComparison.Ordinal)) return false;
+        var prefix = indent + fenceMarks + language + ending;
+        if (prefix == block.Prefix) return true;
+        block.Reshape(BlockKind.Code, prefix, block.Text);
+        return true;
+    }
+
     /// <summary>"Turn code block into text" (MacMarkdown codeToText): each code
     /// line becomes a plain text line. Lines that would read as Markdown
     /// structure are escaped so the words stay text. Returns null for other blocks.</summary>
@@ -451,7 +526,7 @@ public sealed class BlockDocument
         var block = _blocks[index];
         if (block.Kind != BlockKind.Code) return null;
         var lines = block.Text.Length == 0 ? [string.Empty] : block.Text.Split('\n');
-        var text = string.Join(Newline, lines.Select(PlainTextLine));
+        var text = string.Join(Newline, lines.Select(PlainTextLine).Select(line => block.Quote.Length == 0 ? line : line.Length == 0 ? block.Quote.TrimEnd() : block.Quote + line));
         var source = text + (block.Ending.Length > 0 ? block.Ending : string.Empty);
         var blocks = MarkdownBlocks.Parse(source);
         if (blocks.Count == 0) blocks.Add(new Block(BlockKind.Paragraph, string.Empty, string.Empty, block.Ending, null));

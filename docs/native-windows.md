@@ -365,7 +365,7 @@ written). `ZERUS_TEST_IMPORT_FILE` replaces the picker for Import Desktop
 Settings, `ZERUS_TEST_GOOGLE_DRIVE` stands in for Google Drive for
 desktop's folder, and `ZERUS_TEST_HTML_DOWNLOAD="<data: URL>|<name>"`
 starts that download from a loaded Full HTML preview (its web content is
-not reachable through UIA).
+not reachable through UIA; http(s) URLs load in a child frame).
 
 ## Roadmap
 

@@ -19,7 +19,7 @@ internal sealed class LinkCompletion
     private readonly StackPanel _list = new() { Spacing = 0 };
     private readonly List<(ScannedNote? Note, string Query)> _choices = [];
     private int _index;
-    private TextBox? _box;
+    private EditBox? _box;
     private int _start;
     // Manual picker (toolbar › Note Link Suggestions): the selection it replaces.
     private int? _end;
@@ -47,7 +47,7 @@ internal sealed class LinkCompletion
     public bool IsOpen => _popup.IsOpen;
 
     /// <summary>Re-evaluates the trigger after the text changed.</summary>
-    public void Update(TextBox box)
+    public void Update(EditBox box)
     {
         if (!Zerus.App.Models.AppSettings.Current.NoteLinkShortcuts || Notes is null || box.SelectionLength != 0)
         {
@@ -73,7 +73,7 @@ internal sealed class LinkCompletion
     /// for the selected text, shown whether or not the "@"/"[[" shortcuts are on;
     /// choosing replaces the selection with the note link.
     /// </summary>
-    public void ShowManual(TextBox box)
+    public void ShowManual(EditBox box)
     {
         if (Notes is null) return;
         _box = box;
@@ -84,7 +84,7 @@ internal sealed class LinkCompletion
         Show(box, query, _end.Value);
     }
 
-    private void Show(TextBox box, string rawQuery, int caret)
+    private void Show(EditBox box, string rawQuery, int caret)
     {
         var notes = Notes!();
         _choices.Clear();

@@ -240,7 +240,7 @@ public sealed partial class NoteEditor
         if (_session is not { } session) return;
         var index = CommandIndex();
         var caret = _lastCaret;
-        var image = await ImageDialog.ShowAsync(this, null, session.Root);
+        var image = await ImageDialog.ShowAsync(this, null, session);
         if (image is null || !ReferenceEquals(session, _session)) return;
         if (caret is { } remembered) _lastCaret = remembered;
         if (CommandRow() is { } row && row.Block.Kind is not (BlockKind.Code or BlockKind.Table))
@@ -261,7 +261,7 @@ public sealed partial class NoteEditor
         var literal = ImageMarkup.Find(row.Block.Text).FirstOrDefault(found => found.Start == sourceStart);
         if (literal.Image is null) return;
         var text = row.Block.Text;
-        var edited = await ImageDialog.ShowAsync(this, literal.Image, session.Root);
+        var edited = await ImageDialog.ShowAsync(this, literal.Image, session);
         if (edited is null || !ReferenceEquals(session, _session) || row.Block.Text != text || IndexOf(row) < 0) return;
         ReplaceBlockText(row, text.Remove(literal.Start, literal.Length).Insert(literal.Start, edited.Markdown));
     }
@@ -350,13 +350,19 @@ public sealed partial class NoteEditor
             }
             if (markdown is null && !matchStyle && content.Contains(StandardDataFormats.Bitmap))
             {
-                markdown = await BlockRow.PastedImageAsync(content, session.Root);
+                markdown = await BlockRow.PastedImageAsync(content, session);
             }
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException)
         {
             App.Log(error);
             ReportProblem("The clipboard couldn't be read. " + error.Message);
+            return;
+        }
+        catch (NoteOperationException error)
+        {
+            // An external file without a project folder has nowhere to keep a pasted image.
+            ReportProblem(error.Message);
             return;
         }
         if (markdown is null || !ReferenceEquals(session, _session) || IndexOf(row) < 0) return;

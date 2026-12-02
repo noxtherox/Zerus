@@ -248,6 +248,7 @@ public sealed partial class MainWindow : Window
         var notes = new BindableItems(_library.Filter(FolderList.SelectedItem as FolderItem, SearchBox.Text, CollectionFiltersForList()));
         NoteList.ItemsSource = notes;
         NoteCount.Text = notes.Count == 1 ? "1 note" : string.Create(CultureInfo.CurrentCulture, $"{notes.Count} notes");
+        ShowQueryResult(notes.Count);
         if (notes.Count > 0)
         {
             var match = selectPath is null ? null : notes.OfType<NoteItem>().FirstOrDefault(item => item.Note.Path == selectPath);
@@ -282,6 +283,7 @@ public sealed partial class MainWindow : Window
         }
         if (!_rebuildingSidebar && !tasks && special is null)
         {
+            RestoreQuery();
             RefreshNotes();
         }
     }
@@ -320,7 +322,7 @@ public sealed partial class MainWindow : Window
     {
         if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
         {
-            RefreshNotes();
+            QueryTyped(sender.Text, submitted: false);
         }
     }
 

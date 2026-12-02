@@ -247,6 +247,22 @@ internal static class TableView
         var source = new MenuFlyoutItem { Text = "Edit as Markdown" };
         source.Click += (_, _) => owner.BeginEdit(0);
         menu.Items.Add(source);
+        // The table sheet's Copy Markdown (MacTableEditor).
+        var copy = new MenuFlyoutItem { Text = "Copy Markdown" };
+        copy.Click += (_, _) =>
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(table.Markdown.Replace("\n", "\r\n", StringComparison.Ordinal));
+            try
+            {
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+            }
+            catch (Exception error) when (error is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+            {
+                App.Log(error);
+            }
+        };
+        menu.Items.Add(copy);
         return menu;
     }
 }

@@ -20,6 +20,13 @@ internal sealed partial class CollectionView : UserControl
     private readonly TextBlock _title = CollectionCards.Text(string.Empty, "SubtitleTextBlockStyle");
     private readonly TextBlock _count = CollectionCards.Text(string.Empty, "CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
     private readonly StackPanel _controls = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly AutoSuggestBox _search = new()
+    {
+        PlaceholderText = "Search notes",
+        QueryIcon = new SymbolIcon(Symbol.Find),
+        Width = 240,
+        VerticalAlignment = VerticalAlignment.Center,
+    };
     private readonly InfoBar _message = new() { IsOpen = false, Margin = new Thickness(16, 0, 16, 0) };
     private readonly ContentControl _body = new()
     {
@@ -38,7 +45,17 @@ internal sealed partial class CollectionView : UserControl
     {
         var header = new Grid { Padding = new Thickness(20, 12, 16, 10), ColumnSpacing = 12 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // The collection's quick filter, as in the Mac's wide collection header.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_search, "Search this collection");
+        _search.TextChanged += (sender, args) =>
+        {
+            if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) QueryTyped?.Invoke(this, (sender.Text, false));
+        };
+        _search.QuerySubmitted += (sender, _) => QueryTyped?.Invoke(this, (sender.Text, true));
+        Grid.SetColumn(_search, 1);
+        header.Children.Add(_search);
         var heading = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center };
         heading.Children.Add(_title);
         heading.Children.Add(_count);
@@ -53,7 +70,7 @@ internal sealed partial class CollectionView : UserControl
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Grid.SetColumn(scroller, 1);
+        Grid.SetColumn(scroller, 2);
         header.Children.Add(scroller);
         var layout = new Grid
         {
@@ -80,6 +97,15 @@ internal sealed partial class CollectionView : UserControl
 
     /// <summary>Select / Done was clicked (handled by the window).</summary>
     public event EventHandler? SelectClicked;
+
+    /// <summary>The header's quick filter changed (text, Enter pressed).</summary>
+    public event EventHandler<(string Text, bool Submitted)>? QueryTyped;
+
+    /// <summary>Shows the window's query in the header's field.</summary>
+    public void SetQuery(string query)
+    {
+        if (!string.Equals(_search.Text, query, StringComparison.Ordinal)) _search.Text = query;
+    }
 
     /// <summary>Holds the window's bulk bar over the bottom of the layout.</summary>
     public Grid BarHost { get; } = new()

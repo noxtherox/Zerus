@@ -1,0 +1,292 @@
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
+using Zerus.Core.Editing;
+
+namespace Zerus.App.Editor;
+
+/// <summary>How one stretch of the block's Markdown source is drawn while it
+/// is edited. <see cref="Marker"/> is syntax (asterisks, backticks, link
+/// targets …) and is dimmed; the rest carries its inline style.</summary>
+internal readonly record struct EditSpan(int Start, int Length, InlineStyle Style, bool Marker, Windows.UI.Color? Colour = null);
+
+/// <summary>
+/// The text field of a block being edited: a plain-text <see cref="RichEditBox"/>
+/// holding the block's Markdown source exactly, with inline formatting drawn
+/// over it while typing (MacRichEditor shows formatting as you type). Only
+/// character formatting changes; the text, and so the saved Markdown, is
+/// never altered by the styling. Rich paste, formatting shortcuts and the
+/// control's own undo are turned off; the editor owns those.
+/// </summary>
+internal sealed partial class EditBox
+{
+    private readonly bool _paragraphMark;
+    private string? _text;
+    private bool _composing;
+
+    public EditBox(bool multiline)
+    {
+        Control = new RichEditBox
+        {
+            AcceptsReturn = multiline,
+            TextWrapping = TextWrapping.Wrap,
+            ClipboardCopyFormat = RichEditClipboardFormat.PlainText,
+            DisabledFormattingAccelerators = DisabledFormattingAccelerators.All,
+            IsSpellCheckEnabled = !multiline,
+            IsTextPredictionEnabled = !multiline,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            MinHeight = 0,
+            Background = null,
+        };
+        // The editor's document keeps undo; Ctrl+Z never reaches the control.
+        Control.Document.UndoLimit = 0;
+        Control.Document.SetText(TextSetOptions.None, string.Empty);
+        Control.Document.GetText(TextGetOptions.None, out var empty);
+        _paragraphMark = empty.EndsWith('\r');
+        Control.TextChanged += OnTextChanged;
+        // Loading and focus re-apply the control's colour and font to all of
+        // the text; draw the formatting again afterwards.
+        Control.Loaded += (_, _) => RestyleSoon();
+        Control.GotFocus += (_, _) => RestyleSoon();
+        Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.ForegroundProperty, (_, _) => RestyleSoon());
+        Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.FontFamilyProperty, (_, _) => RestyleSoon());
+        Control.SelectionChanged += (sender, e) => SelectionChanged?.Invoke(sender, e);
+        Control.Paste += OnPaste;
+        Control.TextCompositionStarted += (_, _) => _composing = true;
+        Control.TextCompositionEnded += (_, _) =>
+        {
+            _composing = false;
+            Restyle();
+        };
+        // The text menus offer Bold/Italic/Underline for rich text; this text is Markdown.
+        foreach (var flyout in new[] { Control.ContextFlyout, Control.SelectionFlyout })
+        {
+            if (flyout is TextCommandBarFlyout commands)
+            {
+                commands.Opening += (_, _) =>
+                {
+                    for (var index = commands.PrimaryCommands.Count - 1; index >= 0; index--)
+                    {
+                        if (commands.PrimaryCommands[index] is AppBarToggleButton) commands.PrimaryCommands.RemoveAt(index);
+                    }
+                };
+            }
+        }
+    }
+
+    public RichEditBox Control { get; }
+
+    /// <summary>Spans for the current text, from the owning block.</summary>
+    public Func<string, IReadOnlyList<EditSpan>>? Spans { get; set; }
+
+    /// <summary>Dimmed colour for Markdown syntax.</summary>
+    public Windows.UI.Color MarkerColour { get; set; }
+
+    /// <summary>Colour for links and inline code.</summary>
+    public Windows.UI.Color AccentColour { get; set; }
+
+    public event EventHandler? TextChanged;
+
+    public event RoutedEventHandler? SelectionChanged;
+
+    public event TextControlPasteEventHandler? Paste;
+
+    /// <summary>The Markdown source, with <c>\r</c> line breaks like a TextBox.</summary>
+    public string Text
+    {
+        get
+        {
+            Control.Document.GetText(TextGetOptions.None, out var text);
+            return _paragraphMark && text.EndsWith('\r') ? text[..^1] : text;
+        }
+        set
+        {
+            value = value.Replace("\r\n", "\r", StringComparison.Ordinal).Replace('\n', '\r');
+            if (value == Text) return;
+            // The first text is the block as loaded, not an edit.
+            _text ??= value;
+            Control.Document.SetText(TextSetOptions.None, value);
+            Restyle();
+        }
+    }
+
+    public int SelectionStart => Math.Min(Control.Document.Selection.StartPosition, Text.Length);
+
+    public int SelectionLength
+    {
+        get
+        {
+            var length = Text.Length;
+            var selection = Control.Document.Selection;
+            return Math.Max(0, Math.Min(selection.EndPosition, length) - Math.Min(selection.StartPosition, length));
+        }
+    }
+
+    public string SelectedText => Text.Substring(SelectionStart, SelectionLength);
+
+    public XamlRoot XamlRoot => Control.XamlRoot;
+
+    public void Select(int start, int length) => Control.Document.Selection.SetRange(start, start + length);
+
+    public void SelectAll() => Select(0, Text.Length);
+
+    public bool Focus(FocusState state) => Control.Focus(state);
+
+    public Microsoft.UI.Xaml.Media.GeneralTransform TransformToVisual(UIElement? visual) => Control.TransformToVisual(visual);
+
+    /// <summary>Like <see cref="TextBox.GetRectFromCharacterIndex"/>: the
+    /// character's box relative to the control, as a zero-width edge.</summary>
+    public Rect GetRectFromCharacterIndex(int index, bool trailingEdge)
+    {
+        var length = Text.Length;
+        index = Math.Clamp(index, 0, length);
+        var range = Control.Document.GetRange(index, Math.Min(index + 1, length));
+        range.GetRect(PointOptions.ClientCoordinates, out var rect, out _);
+        return new Rect(trailingEdge ? rect.Right : rect.Left, rect.Top, 0, rect.Height);
+    }
+
+    private void OnTextChanged(object sender, RoutedEventArgs e)
+    {
+        var text = Text;
+        // Formatting also raises TextChanged; only text changes count.
+        if (text == _text) return;
+        _text = text;
+        Restyle();
+        TextChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private bool _restylePending;
+
+    private void RestyleSoon()
+    {
+        if (_restylePending) return;
+        _restylePending = true;
+        Control.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _restylePending = false;
+            Restyle();
+        });
+    }
+
+    /// <summary>The text's colour in every visual state, so hovering or
+    /// focusing does not repaint the formatting away.</summary>
+    public void SetForeground(Brush brush)
+    {
+        Control.Foreground = brush;
+        foreach (var key in new[] { "TextControlForeground", "TextControlForegroundPointerOver", "TextControlForegroundFocused" })
+        {
+            Control.Resources[key] = brush;
+        }
+    }
+
+    /// <summary>Redraws the inline formatting over the whole text.</summary>
+    public void Restyle()
+    {
+        if (_composing) return;
+        var document = Control.Document;
+        var text = Text;
+        var baseColour = (Control.Foreground as SolidColorBrush)?.Color ?? Microsoft.UI.Colors.Black;
+        var family = Control.FontFamily.Source.Split(',')[0].Trim();
+        var weight = Control.FontWeight.Weight;
+        document.BatchDisplayUpdates();
+        try
+        {
+            var all = document.GetRange(0, text.Length + (_paragraphMark ? 1 : 0));
+            var format = all.CharacterFormat;
+            format.Weight = weight;
+            format.Italic = FormatEffect.Off;
+            format.Underline = UnderlineType.None;
+            format.Strikethrough = FormatEffect.Off;
+            format.ForegroundColor = baseColour;
+            format.Name = family;
+            if (Spans is null || text.Length == 0) return;
+            foreach (var span in Spans(text))
+            {
+                if (span.Length <= 0 || span.Start < 0 || span.Start + span.Length > text.Length) continue;
+                var character = document.GetRange(span.Start, span.Start + span.Length).CharacterFormat;
+                if (span.Colour is { } colour)
+                {
+                    character.ForegroundColor = colour;
+                    continue;
+                }
+                if (span.Marker)
+                {
+                    character.ForegroundColor = MarkerColour;
+                    continue;
+                }
+                var style = span.Style;
+                if (style.HasFlag(InlineStyle.Bold)) character.Weight = weight >= 600 ? 800 : 600;
+                if (style.HasFlag(InlineStyle.Italic)) character.Italic = FormatEffect.On;
+                if (style.HasFlag(InlineStyle.Strike)) character.Strikethrough = FormatEffect.On;
+                if (style.HasFlag(InlineStyle.Underline) || style.HasFlag(InlineStyle.Link)) character.Underline = UnderlineType.Single;
+                if (style.HasFlag(InlineStyle.Code)) character.Name = "Cascadia Mono";
+                if (style.HasFlag(InlineStyle.Code) || style.HasFlag(InlineStyle.Link) || style.HasFlag(InlineStyle.WikiLink) || style.HasFlag(InlineStyle.Image))
+                {
+                    character.ForegroundColor = AccentColour;
+                }
+            }
+        }
+        finally
+        {
+            document.ApplyDisplayUpdates();
+        }
+    }
+
+    /// <summary>Lets the block handle the paste; otherwise pastes plain text
+    /// (a rich paste would bring formatting the Markdown can't keep).</summary>
+    private async void OnPaste(object sender, TextControlPasteEventArgs e)
+    {
+        Paste?.Invoke(this, e);
+        if (e.Handled) return;
+        e.Handled = true;
+        string text;
+        try
+        {
+            var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+            if (!content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)) return;
+            text = await content.GetTextAsync();
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            App.Log(error);
+            return;
+        }
+        text = text.Replace("\r\n", "\r", StringComparison.Ordinal).Replace('\n', '\r');
+        var start = SelectionStart;
+        var current = Text;
+        Text = current.Remove(start, Math.Min(SelectionLength, current.Length - start)).Insert(start, text);
+        Select(start + text.Length, 0);
+    }
+
+    /// <summary>The spans of a line block: formatted text in its style, and
+    /// every source character the formatting hides (markers, link targets,
+    /// escapes) dimmed.</summary>
+    public static IReadOnlyList<EditSpan> InlineSpans(string text)
+    {
+        var styles = new InlineStyle?[text.Length];
+        foreach (var run in InlineMarkdown.Parse(text))
+        {
+            foreach (var offset in run.SourceOffsets)
+            {
+                if (offset >= 0 && offset < text.Length) styles[offset] = run.Style;
+            }
+        }
+        var spans = new List<EditSpan>();
+        var start = 0;
+        for (var index = 1; index <= text.Length; index++)
+        {
+            if (index < text.Length && styles[index] == styles[start]) continue;
+            var style = styles[start];
+            if (style is null || style != InlineStyle.None)
+            {
+                spans.Add(new EditSpan(start, index - start, style ?? InlineStyle.None, style is null));
+            }
+            start = index;
+        }
+        return spans;
+    }
+}

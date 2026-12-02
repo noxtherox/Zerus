@@ -16,12 +16,14 @@ internal static class WebSurface
 {
     private static Task<CoreWebView2Environment>? _environment;
 
-    public static async Task<CoreWebView2> PrepareAsync(WebView2 view)
+    /// <param name="profile">A separate InPrivate profile (HTML previews keep their own download settings).</param>
+    public static async Task<CoreWebView2> PrepareAsync(WebView2 view, string? profile = null)
     {
         _environment ??= CoreWebView2Environment.CreateWithOptionsAsync(string.Empty, Path.Combine(LinkUi.DeviceDirectory, "WebView2"), new CoreWebView2EnvironmentOptions()).AsTask();
         var environment = await _environment;
         var options = environment.CreateCoreWebView2ControllerOptions();
         options.IsInPrivateModeEnabled = true;
+        if (profile is not null) options.ProfileName = profile;
         await view.EnsureCoreWebView2Async(environment, options);
         var core = view.CoreWebView2;
         core.Settings.AreDevToolsEnabled = false;
@@ -358,7 +360,7 @@ internal sealed partial class HtmlPreview : UserControl
             var html = document.IsolatedHtml(mode);
             if (_core is null)
             {
-                _core = await WebSurface.PrepareAsync(_view);
+                _core = await WebSurface.PrepareAsync(_view, "HtmlPreview");
                 _folder = Path.Combine(LinkUi.DeviceDirectory, "Preview", Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(_folder);
                 _core.SetVirtualHostNameToFolderMapping(Host, _folder, CoreWebView2HostResourceAccessKind.Deny);
@@ -394,7 +396,10 @@ internal sealed partial class HtmlPreview : UserControl
                     _core.NavigationCompleted += async (_, args) =>
                     {
                         if (!args.IsSuccess || _mode != HtmlPreviewMode.Full || _core is null) return;
-                        await _core.ExecuteScriptAsync("(() => { const a = document.createElement('a'); a.href = " + Quoted(url) + "; a.download = " + Quoted(file) + "; document.body.appendChild(a); a.click(); })()");
+                        // data:/blob: through a download link; http(s) through a child frame (a top-level navigation is refused).
+                        await _core.ExecuteScriptAsync(url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                            ? "(() => { const f = document.createElement('iframe'); f.src = " + Quoted(url) + "; document.body.appendChild(f); })()"
+                            : "(() => { const a = document.createElement('a'); a.href = " + Quoted(url) + "; a.download = " + Quoted(file) + "; document.body.appendChild(a); a.click(); })()");
                     };
                 }
             }

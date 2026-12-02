@@ -27,7 +27,7 @@ public sealed partial class MainWindow
             RequestedTheme = BulkUi.Theme,
         };
         var issue = BulkUi.Error(string.Empty);
-        var panel = new StackPanel { Spacing = 8, MinWidth = 520 };
+        var panel = new StackPanel { Spacing = 8, MinWidth = 460 };
         dialog.Content = BulkUi.Scroll(panel, 520);
         RevisionTrashSnapshot? snapshot = null;
         RevisionTrashPlan? purge = null;

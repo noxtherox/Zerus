@@ -134,6 +134,7 @@ public sealed partial class MainWindow
             Mark = view.Mark,
             Watch = view.Watch,
         };
+        view.SetQuery(SearchBox.Text);
         view.Render(data, (FolderList.SelectedItem as FolderItem)?.Label ?? string.Empty, CollectionScope);
         RunBoardTestHook(data);
     }
@@ -144,6 +145,11 @@ public sealed partial class MainWindow
         {
             _collectionView = new CollectionView();
             _collectionView.ModeChosen += (_, mode) => ChooseCollectionMode(mode);
+            _collectionView.QueryTyped += (_, query) =>
+            {
+                SearchBox.Text = query.Text;
+                QueryTyped(query.Text, query.Submitted);
+            };
             _collectionView.SelectClicked += (_, _) =>
             {
                 if (_bulkSelecting) ExitBulkSelection();

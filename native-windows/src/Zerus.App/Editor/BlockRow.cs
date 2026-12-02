@@ -13,8 +13,9 @@ namespace Zerus.App.Editor;
 
 /// <summary>
 /// One block of the note. Shows formatted inline Markdown while idle and
-/// swaps in a borderless <see cref="TextBox"/> (the block's Markdown source
-/// without its marker) while being edited. Structural keys are forwarded to
+/// swaps in a borderless <see cref="EditBox"/> (the block's Markdown source
+/// without its marker, with its inline formatting drawn and the syntax
+/// dimmed) while being edited. Structural keys are forwarded to
 /// <see cref="NoteEditor"/>, which owns the document.
 /// </summary>
 internal sealed partial class BlockRow : Grid
@@ -38,7 +39,7 @@ internal sealed partial class BlockRow : Grid
     private readonly RichTextBlock _display = new() { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = false };
     private List<InlineRun> _runs = [];
     private readonly List<Run> _displayRuns = [];
-    private TextBox? _textBox;
+    private EditBox? _textBox;
     private bool _syncingText;
 
     public BlockRow(NoteEditor editor, Block block)
@@ -75,7 +76,7 @@ internal sealed partial class BlockRow : Grid
         }
         else
         {
-            StyleText(_textBox);
+            StyleEditBox();
             SyncTextBox();
         }
     }
@@ -87,6 +88,8 @@ internal sealed partial class BlockRow : Grid
         _gutter.Visibility = block.IsListItem ? Visibility.Visible : Visibility.Collapsed;
         _content.BorderThickness = new Thickness(0);
         _content.Padding = new Thickness(0);
+        // Code blocks: Language…, Copy Code (MacCodeEditor's sheet), Turn into Text.
+        _content.ContextFlyout = block.Kind == BlockKind.Code ? _editor.CodeMenu(this) : null;
         _content.Background = null;
         _content.CornerRadius = new CornerRadius(0);
         Margin = new Thickness(block.IsListItem ? block.Indent * 8 : 0, 0, 0, 0);
@@ -128,6 +131,14 @@ internal sealed partial class BlockRow : Grid
                 _content.CornerRadius = new CornerRadius(6);
                 _content.Padding = new Thickness(12, 8, 12, 8);
                 break;
+        }
+        // Lists, code and tables inside a quote keep the quote's bar (MacQuotedCards).
+        BorderThickness = new Thickness(block.Quote.Length > 0 ? 3 : 0, 0, 0, 0);
+        if (block.Quote.Length > 0)
+        {
+            BorderBrush = Brush("AccentFillColorDefaultBrush");
+            Padding = new Thickness(12 + Margin.Left, Padding.Top, 0, Padding.Bottom);
+            Margin = new Thickness(0);
         }
     }
 
@@ -356,7 +367,7 @@ internal sealed partial class BlockRow : Grid
             : (BodySize, FontWeights.Normal);
         var family = block.Kind is BlockKind.Code or BlockKind.Table ? Mono : EditorStyle.Family;
         if (block.Kind is BlockKind.Code or BlockKind.Table) size = 13.5 * EditorStyle.Scale;
-        Brush foreground = block.Kind == BlockKind.Quote ? Brush("TextFillColorSecondaryBrush") : Brush("TextFillColorPrimaryBrush");
+        Brush foreground = block.Kind == BlockKind.Quote || (block.Quote.Length > 0 && block.IsListItem) ? Brush("TextFillColorSecondaryBrush") : Brush("TextFillColorPrimaryBrush");
         switch (element)
         {
             case RichTextBlock rich:
@@ -372,13 +383,55 @@ internal sealed partial class BlockRow : Grid
                     : TextAlignment.Left;
                 rich.TextIndent = block.Kind == BlockKind.Paragraph && !block.IsListItem ? EditorStyle.FirstLineIndent : 0;
                 break;
-            case TextBox box:
+            case RichEditBox box:
                 box.FontSize = size;
                 box.FontWeight = weight;
                 box.FontFamily = family;
                 box.Foreground = foreground;
                 break;
         }
+    }
+
+    /// <summary>Styles the text being edited and redraws its inline formatting.</summary>
+    private void StyleEditBox()
+    {
+        if (_textBox is not { } box) return;
+        StyleText(box.Control);
+        box.SetForeground(box.Control.Foreground);
+        box.MarkerColour = Colour(Brush("TextFillColorTertiaryBrush"));
+        box.AccentColour = Colour(Brush("AccentTextFillColorPrimaryBrush"));
+        box.Spans = Block.Kind switch
+        {
+            BlockKind.Code => CodeSpans,
+            BlockKind.Table => null,
+            _ => EditBox.InlineSpans,
+        };
+        box.Restyle();
+    }
+
+    /// <summary>The brush's colour made opaque over the page (rich text
+    /// colours have no transparency).</summary>
+    private static Windows.UI.Color Colour(Brush brush)
+    {
+        var colour = (brush as SolidColorBrush)?.Color ?? Microsoft.UI.Colors.Gray;
+        if (colour.A == 255) return colour;
+        var page = EditorStyle.Dark ? (byte)0x20 : (byte)0xFF;
+        byte Mix(byte value) => (byte)((value * colour.A + page * (255 - colour.A)) / 255);
+        return Windows.UI.Color.FromArgb(255, Mix(colour.R), Mix(colour.G), Mix(colour.B));
+    }
+
+    /// <summary>Code being edited keeps its lexical colours (MacCodeHighlight).</summary>
+    private List<EditSpan> CodeSpans(string text)
+    {
+        text = text.Replace('\r', '\n');
+        var spans = new List<EditSpan>();
+        foreach (var (start, length, token) in CodeHighlight.Tokens(text, CodeHighlight.FenceLanguage(Block.Prefix)))
+        {
+            var (light, dark) = CodeHighlight.Colour(token);
+            var rgb = EditorStyle.Dark ? dark : light;
+            spans.Add(new EditSpan(start, length, InlineStyle.None, false, Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb)));
+        }
+        return spans;
     }
 
     // ---- Editing ----
@@ -479,31 +532,21 @@ internal sealed partial class BlockRow : Grid
         if (_textBox is null)
         {
             var multiline = Block.Kind is BlockKind.Code or BlockKind.Table;
-            _textBox = new TextBox
-            {
-                AcceptsReturn = multiline,
-                TextWrapping = TextWrapping.Wrap,
-                BorderThickness = new Thickness(0),
-                Padding = new Thickness(0),
-                MinHeight = 0,
-                Background = null,
-                IsSpellCheckEnabled = !multiline,
-                IsTextPredictionEnabled = !multiline,
-            };
+            _textBox = new EditBox(multiline);
             foreach (var key in new[] { "TextControlBackground", "TextControlBackgroundPointerOver", "TextControlBackgroundFocused", "TextControlBorderBrush", "TextControlBorderBrushPointerOver", "TextControlBorderBrushFocused" })
             {
-                _textBox.Resources[key] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                _textBox.Control.Resources[key] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
             }
-            _textBox.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
-            _textBox.Resources["TextControlThemePadding"] = new Thickness(0);
-            StyleText(_textBox);
+            _textBox.Control.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
+            _textBox.Control.Resources["TextControlThemePadding"] = new Thickness(0);
             SyncTextBox();
+            StyleEditBox();
             _textBox.TextChanged += OnTextChanged;
-            _textBox.PreviewKeyDown += OnPreviewKeyDown;
-            _textBox.LostFocus += OnLostFocus;
+            _textBox.Control.PreviewKeyDown += OnPreviewKeyDown;
+            _textBox.Control.LostFocus += OnLostFocus;
             _textBox.Paste += OnPaste;
             _textBox.SelectionChanged += OnSelectionChanged;
-            _content.Child = _textBox;
+            _content.Child = _textBox.Control;
         }
         var target = Math.Clamp(caret, 0, _textBox.Text.Length);
         _textBox.Focus(FocusState.Programmatic);
@@ -626,8 +669,8 @@ internal sealed partial class BlockRow : Grid
         }
         _editor.Completion.Close();
         _textBox.TextChanged -= OnTextChanged;
-        _textBox.PreviewKeyDown -= OnPreviewKeyDown;
-        _textBox.LostFocus -= OnLostFocus;
+        _textBox.Control.PreviewKeyDown -= OnPreviewKeyDown;
+        _textBox.Control.LostFocus -= OnLostFocus;
         _textBox.Paste -= OnPaste;
         _textBox.SelectionChanged -= OnSelectionChanged;
         _textBox = null;
@@ -666,7 +709,7 @@ internal sealed partial class BlockRow : Grid
 
     /// <summary>Encodes the clipboard bitmap as PNG into the vault's assets
     /// folder and returns its Markdown (MacClipboard.image).</summary>
-    internal static async Task<string?> PastedImageAsync(Windows.ApplicationModel.DataTransfer.DataPackageView content, string root)
+    internal static async Task<string?> PastedImageAsync(Windows.ApplicationModel.DataTransfer.DataPackageView content, NoteSession session)
     {
         try
         {
@@ -685,8 +728,8 @@ internal sealed partial class BlockRow : Grid
                 await reader.LoadAsync((uint)output.Size);
                 reader.ReadBytes(bytes);
             }
-            var path = await Task.Run(() => Zerus.Core.NoteOperations.ImportAsset(root, "Image.png", bytes));
-            return "![Image](" + Zerus.Core.NoteOperations.EncodedPath(path) + ")";
+            var path = await Task.Run(() => session.ImportAsset("Image.png", bytes));
+            return "![Image](" + path + ")";
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException)
         {
@@ -725,7 +768,7 @@ internal sealed partial class BlockRow : Grid
         return false;
     }
 
-    private void OnTextChanged(object sender, TextChangedEventArgs e)
+    private void OnTextChanged(object? sender, EventArgs e)
     {
         if (_syncingText || _textBox is null)
         {
@@ -736,8 +779,8 @@ internal sealed partial class BlockRow : Grid
         if (kindChanged)
         {
             ApplyLayout();
-            StyleText(_textBox);
             SyncTextBox();
+            StyleEditBox();
             _textBox.Select(Math.Clamp(caret + shift, 0, _textBox.Text.Length), 0);
         }
         if (Block.Kind is not (BlockKind.Code or BlockKind.Table))

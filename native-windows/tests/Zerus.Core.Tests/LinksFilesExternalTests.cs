@@ -508,6 +508,35 @@ public sealed class LinksFilesExternalTests : IDisposable
         _ = bytes;
     }
 
+    [Fact]
+    public void ProjectImportsAssetsIntoItsFolderRelativeToTheMarkdownFile()
+    {
+        var (notes, _, project, source, bytes) = External("# Source\n");
+        var snapshot = notes.Open(source);
+        var access = notes.MapProject(snapshot, project);
+        var reference = access.ImportAsset("Spaced image.png", [1, 2, 3]);
+        Assert.StartsWith("./assets/", reference, StringComparison.Ordinal);
+        Assert.EndsWith("-Spaced%20image.png", reference, StringComparison.Ordinal);
+        Assert.Equal([1, 2, 3], access.Read(reference));
+        Assert.Single(Directory.GetFiles(Path.Combine(project, "assets")));
+        Assert.Equal(bytes, File.ReadAllBytes(source));
+
+        // A file in a subfolder refers back up to the project's assets.
+        var nested = Path.Combine(project, "Nested", "Second.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(nested)!);
+        File.WriteAllText(nested, "# Second\n");
+        var second = notes.MapProject(notes.Open(nested), project);
+        var up = second.ImportAsset("a/b:c.png", [4]);
+        Assert.StartsWith("../assets/", up, StringComparison.Ordinal);
+        Assert.EndsWith("-a-b-c.png", up, StringComparison.Ordinal);
+        Assert.Equal([4], second.Read(up));
+
+        // A removed project folder is refused, never recreated.
+        Directory.Delete(project, recursive: true);
+        Assert.Throws<NoteOperationException>(() => access.ImportAsset("Image.png", [5]));
+        Assert.False(Directory.Exists(project));
+    }
+
     private const string TransferText = "---\r\nforeign: 'Keep: exact'\r\nzerus-id: external-source\r\n---\r\n# Source\r\n\r\n![Chart](figures/one%20chart.png#small)\r\n\r\n<img src=\"./figures/one%20chart.png\" alt=\"Keep &amp; exact\">\r\n\r\n[Report](report.pdf#page=2)\r\n\r\n[Other](Other.md)\r\n\r\n`![Literal](not-selected.png)`\r\n\r\n```md\r\n![Code](not-selected.png)\r\n```\r\n";
 
     [Fact]
