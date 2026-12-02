@@ -135,6 +135,7 @@ public sealed partial class MainWindow
         if (NoteOperations.IsTrashed(note.Path))
         {
             Add("Restore", "", () => ToggleTrashAsync(note));
+            Add("Delete Permanently…", "", () => PurgeNotesAsync((string[])[note.Path]));
         }
         else
         {

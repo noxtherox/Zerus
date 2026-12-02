@@ -36,13 +36,13 @@ ships there. There is no telemetry.
 - ✅ Middle-click or Ctrl+click opens in a new tab
 
 ## Note list & collections
-- 🟡 Note list with count — not progressive, no filter summary
-- 🟡 Quick filter field (search box filters current collection)
-- ⬜ Sort & filter panel (`.zerus/views.json`)
+- 🟡 Note list with count, active-filter count on the Filter button — not progressive
+- 🟡 Quick filter field (search box filters current collection with the Apple matching rules)
+- ✅ Sort & filter panel (sort, Modified, include archived, property filters with every condition, match all/any, folder filter) through `CollectionFilters`/`CollectionMembership`: folders share it in `.zerus/views.json`; smart collections and the folder filter stay on this PC (`collections.json`) — 🟡 views.json is re-read only when the collection is reopened
 - ✅ Default sort setting (six macOS orders; pinned first; "Newest" uses file creation time)
-- ⬜ View modes: Table, Gallery, Kanban, Calendar
+- ✅ View modes per folder (`.zerus/views.json`): Table (typed columns from Properties, Name/Modified sort headers), Gallery (covers, excerpts, Group by with collapsible groups), Kanban (Group by columns, drag or ⋯ › Move to column with history and Undo, column reorder), Calendar (date property, month grid, Today/prev/next, Undated); opening a note shows the list and editor, the layout menu returns — ⬜ cell editing, multi-card moves/review sheet, `native-bulk-history.json`, views for smart collections, calendar day sheet
 - ⬜ Hide subtype notes
-- ⬜ Saved views (`.zerus/saved-views.json`)
+- ✅ Saved views menu per folder (`.zerus/saved-views.json`): apply, save current view (replaces same name), rename, delete
 - ⬜ Selection mode and bulk actions (`.zerus/native-bulk-history.json`)
 
 ## Editor
@@ -90,8 +90,8 @@ ships there. There is no telemetry.
 - ✅ Tasks view (All/Today/Completed, list, sort, search), task editor (title, due, priority, list, category, delete, supporting notes), lists (create/rename/delete, rename default) — ⬜ categories management, drafts recovery UI, linking notes from the editor
 
 ## Links, files, images, PDF, HTML
-- ⬜ Saved links (`.zerus/links/`, `links.json`)
-- ⬜ Files hub (`.zerus/files/`, `file-locations.json`)
+- 🟡 Saved links (`.zerus/links/`, `links.json`): core create/edit address/Trash/restore/filing (`Zerus.Core/Links`) — ⬜ Links view in the app
+- 🟡 Files hub (`.zerus/files/`, `file-locations.json`): core link (copy/original/backup), replace, detach, locations, device mappings — ⬜ app UI, Google Drive folders
 - ✅ Attach a file (note menu; copies to `assets/<uuid>-name`, appends an image or file link)
 - 🟡 Images: inline previews, paste a clipboard image (`assets/<uuid>-Image.png`), zoom viewer (double-click; Ctrl+=/−/9/0) — ⬜ insert from URL, size/alt/title, resize
 - ⬜ Images manager (`.zerus/trashed-images.json`, `.trash/assets/`)
@@ -99,13 +99,13 @@ ships there. There is no telemetry.
 - ⬜ HTML preview (Windows: WebView2)
 
 ## External notes
-- ⬜ Connect/new Markdown outside the vault; copy/move/import; recovery drafts
+- 🟡 Core: open/edit Markdown outside the vault in place, recovery drafts, copy/move into the vault with attachments, pending-move recovery (`Zerus.Core/Links/External`) — ⬜ app UI, new external file, draft export
 
 ## History / revisions / recovery / trash
 - ✅ Version history: saves record Apple-format history (`.zerus/history/`); Version History window (versions + revisions, changes/full text, Restore, Keep this version) — ⬜ create/promote revisions
 - ⬜ History settings (`.zerus/history-settings.json`)
 - ⬜ Note recovery drafts (device-local)
-- 🟡 Trash: move/restore — ⬜ empty trash / delete permanently
+- ✅ Trash: move/restore, Delete Permanently (trashed note menu) and Empty Trash (Trash row menu), removing versions and unused attachments after a review (Zerus.Core.Cleanup)
 - ⬜ Deleted folders and revisions
 - ⬜ Organization history (undo/redo bulk changes)
 - ✅ Guarded close (saves before closing)

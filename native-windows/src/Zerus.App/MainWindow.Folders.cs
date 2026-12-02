@@ -57,6 +57,7 @@ public sealed partial class MainWindow
                 });
                 break;
             case CollectionKind.Trash:
+                Add("Empty Trash…", "", () => PurgeNotesAsync(null));
                 Add("Deleted Folders…", "", ShowDeletedFoldersAsync);
                 break;
             default:
@@ -216,6 +217,56 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or EditException)
         {
             ShowStatus(InfoBarSeverity.Error, "Couldn't move the folder to the Trash", error.Message);
+        }
+    }
+
+    /// <summary>Empty Trash (paths null) or delete some trashed notes
+    /// permanently, with their versions and unused attachments
+    /// (NativeNoteTrash), after showing what will be removed.</summary>
+    internal async Task PurgeNotesAsync(IReadOnlyCollection<string>? paths)
+    {
+        if (_library is not { } library) return;
+        Zerus.Core.Cleanup.NoteTrashPlan? plan;
+        try
+        {
+            plan = await Task.Run(() => paths is null
+                ? Zerus.Core.Cleanup.NoteTrash.PrepareEmptyTrash(library.Root)
+                : Zerus.Core.Cleanup.NoteTrash.Prepare(library.Root, Zerus.Core.Cleanup.RevisionTrash.Snapshot(library.Root), paths));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or VaultException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't review the Trash", error.Message);
+            return;
+        }
+        if (plan is null)
+        {
+            ShowStatus(InfoBarSeverity.Informational, "Trash is empty", "There are no deleted notes to remove.");
+            return;
+        }
+        var detail = plan.Summary
+            + $"\n\n{plan.DeletedNotes.Count} notes · {plan.RemovedHistory} history versions · {plan.RemovedRevisions} revisions · {plan.RemovedFiles.Count} unused files ({plan.BytesRemoved / 1024:N0} KB)."
+            + (plan.RetainedFiles.Count > 0 ? $" {plan.RetainedFiles.Count} files are kept because other notes use them." : string.Empty)
+            + (plan.Warnings.Count > 0 ? "\n\n" + string.Join("\n", plan.Warnings) : string.Empty);
+        var confirm = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = paths is null ? "Empty Trash?" : "Delete permanently?",
+            Content = new ScrollViewer { Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap }, MaxHeight = 360 },
+            PrimaryButtonText = "Delete permanently",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+        try
+        {
+            if (_session is { } open && plan.DeletedNotes.Contains(open.RelativePath)) await CloseSessionAsync();
+            await Task.Run(() => Zerus.Core.Cleanup.NoteTrash.Apply(library.Root, plan));
+            await ReloadLibraryAsync(null, null);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or VaultException or EditException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't delete permanently", error.Message);
         }
     }
 
