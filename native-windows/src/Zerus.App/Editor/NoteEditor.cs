@@ -79,6 +79,79 @@ public sealed partial class NoteEditor : UserControl
         _scroller.ChangeView(null, 0, null, disableAnimation: true);
     }
 
+    // ---- Find and replace (MacNoteFind) ----
+
+    /// <summary>A match: block index and its offset in the displayed text.</summary>
+    public readonly record struct FindMatch(int Block, int Start);
+
+    public List<FindMatch> Find(string query)
+    {
+        var matches = new List<FindMatch>();
+        if (query.Length == 0 || _session is null) return matches;
+        EditingRow?.EndEdit();
+        for (var index = 0; index < _rows.Children.Count; index++)
+        {
+            if (RowAt(index)?.DisplayText is not { } text) continue;
+            for (var at = text.IndexOf(query, StringComparison.CurrentCultureIgnoreCase); at >= 0; at = text.IndexOf(query, at + query.Length, StringComparison.CurrentCultureIgnoreCase))
+            {
+                matches.Add(new FindMatch(index, at));
+            }
+        }
+        return matches;
+    }
+
+    /// <summary>Highlights every match and scrolls the current one into view.</summary>
+    public void ShowMatches(List<FindMatch> matches, int current, int length)
+    {
+        for (var index = 0; index < _rows.Children.Count; index++)
+        {
+            var mine = matches.Select((match, i) => (match, i)).Where(pair => pair.match.Block == index)
+                .Select(pair => (pair.match.Start, length, pair.i == current)).ToList();
+            RowAt(index)?.Highlight(mine);
+        }
+        if (current >= 0 && current < matches.Count && RowAt(matches[current].Block) is { } row)
+        {
+            row.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.3, AnimationDesired = true });
+        }
+    }
+
+    /// <summary>Replaces matches (one, or all when <paramref name="only"/> is
+    /// null) whose source is plain text, as one undo step. Returns how many
+    /// were replaced.</summary>
+    public int Replace(List<FindMatch> matches, int length, string replacement, int? only = null)
+    {
+        if (_session is null || matches.Count == 0) return 0;
+        var edits = new List<(int Block, int Start, int Length)>();
+        foreach (var (match, i) in matches.Select((match, i) => (match, i)))
+        {
+            if (only is { } single && single != i) continue;
+            if (RowAt(match.Block) is { } row && Blocks[match.Block].IsEditable && row.SourceSpan(match.Start, length) is { } span)
+            {
+                edits.Add((match.Block, span.Start, span.Length));
+            }
+        }
+        if (edits.Count == 0) return 0;
+        Record(ChangeKind.Structure, new CaretTarget(edits[0].Block, edits[0].Start));
+        // Later edits first so earlier offsets stay valid.
+        foreach (var group in edits.GroupBy(edit => edit.Block))
+        {
+            var text = Blocks[group.Key].Text;
+            foreach (var (_, start, count) in group.OrderByDescending(edit => edit.Start))
+            {
+                text = text.Remove(start, count).Insert(start, replacement);
+            }
+            Document.SetText(group.Key, text, out _);
+            RowAt(group.Key)?.Refresh();
+        }
+        _session.MarkChanged();
+        return edits.Count;
+    }
+
+    public void ClearMatches()
+    {
+        foreach (var row in _rows.Children.OfType<BlockRow>()) row.Highlight([]);
+    }
+
     /// <summary>Starts editing the note's first heading with its text
     /// selected, so a new note's title can be typed over.</summary>
     public void EditTitle()

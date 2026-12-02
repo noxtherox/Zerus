@@ -51,6 +51,7 @@ public sealed partial class MainWindow : Window
         InitializePreferences();
         AddFileShortcuts();
         AddTabShortcuts();
+        AddFindShortcuts();
 
         if ((vaultPath is not null && Directory.Exists(vaultPath) ? Path.GetFullPath(vaultPath) : _settings.StartupVault()) is { } startup)
         {
@@ -281,6 +282,7 @@ public sealed partial class MainWindow : Window
         _session = session;
         session.StateChanged += (_, _) => UpdateSaveStatus();
         session.Saved += (_, saved) => NoteSaved(saved);
+        CloseFind();
         NotePath.Text = note.Path;
         Editor.Load(session);
         TrackOpenedNote(note.Path);

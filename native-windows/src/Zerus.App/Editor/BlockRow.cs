@@ -406,6 +406,46 @@ internal sealed partial class BlockRow : Grid
 
     public void SelectAllText() => _textBox?.SelectAll();
 
+    // ---- Find in note ----
+
+    /// <summary>The text as displayed (formatting removed), or null for
+    /// blocks without searchable text (tables, rules, blanks).</summary>
+    public string? DisplayText =>
+        _content.Child == _display || (_display.Parent is not null && IsWithin(_display, _content))
+            ? string.Concat(_runs.Select(run => run.Text))
+            : null;
+
+    /// <summary>Highlights matches (display offsets); the current one uses the accent colour.</summary>
+    public void Highlight(IReadOnlyList<(int Start, int Length, bool Current)> matches)
+    {
+        _display.TextHighlighters.Clear();
+        if (matches.Count == 0) return;
+        var accent = Application.Current.Resources.TryGetValue("SystemAccentColor", out var value) && value is Windows.UI.Color color ? color : Microsoft.UI.Colors.Orange;
+        var other = new TextHighlighter { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x60, 0xFF, 0xD7, 0x00)) };
+        var current = new TextHighlighter { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xA0, accent.R, accent.G, accent.B)) };
+        foreach (var (start, length, isCurrent) in matches)
+        {
+            (isCurrent ? current : other).Ranges.Add(new TextRange { StartIndex = start, Length = length });
+        }
+        _display.TextHighlighters.Add(other);
+        _display.TextHighlighters.Add(current);
+    }
+
+    /// <summary>The source range of a displayed match when the source holds
+    /// exactly that text (no formatting inside it), else null.</summary>
+    public (int Start, int Length)? SourceSpan(int displayStart, int length)
+    {
+        if (length <= 0) return null;
+        var start = Block.Kind == BlockKind.Code ? displayStart : InlineMarkdown.SourceOffset(_runs, displayStart);
+        var last = Block.Kind == BlockKind.Code ? displayStart + length - 1 : InlineMarkdown.SourceOffset(_runs, displayStart + length - 1);
+        var span = (start, last - start + 1);
+        var display = DisplayText;
+        return display is not null && last >= start && last < Block.Text.Length
+            && string.CompareOrdinal(Block.Text, start, display, displayStart, length) == 0 && span.Item2 == length
+            ? span
+            : null;
+    }
+
     public void EndEdit()
     {
         if (_textBox is null)

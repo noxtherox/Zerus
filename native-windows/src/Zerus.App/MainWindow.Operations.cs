@@ -75,7 +75,17 @@ public sealed partial class MainWindow
     {
         if (_session is { } session && _library?.Find(session.RelativePath) is { } note)
         {
-            NoteMenu(note).ShowAt((FrameworkElement)sender);
+            var menu = NoteMenu(note);
+            var find = new MenuFlyoutItem
+            {
+                Text = "Find in Note",
+                Icon = new FontIcon { Glyph = "" },
+                KeyboardAcceleratorTextOverride = "Ctrl+Shift+F",
+            };
+            find.Click += (_, _) => OpenFind();
+            menu.Items.Insert(0, find);
+            menu.Items.Insert(1, new MenuFlyoutSeparator());
+            menu.ShowAt((FrameworkElement)sender);
         }
     }
 

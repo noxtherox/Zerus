@@ -64,7 +64,7 @@ ships there. There is no telemetry.
 - ⬜ Note link completion (`@`, `[[`), link picker, create missing note
 - ⬜ Heading links, hover previews
 - ✅ Web links open in browser; wiki links navigate
-- ⬜ Find (and replace) in note
+- ✅ Find and replace in note (Ctrl+Shift+F, F3/Shift+F3; matches the displayed text; replacements that would cross formatting are skipped)
 - ✅ Undo/redo
 - ✅ Autosave, conflict detection, Ctrl+S — ⬜ retained-text banner
 - ⬜ Filename follows title (`MacTitleFileSync`)

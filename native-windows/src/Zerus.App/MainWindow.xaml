@@ -143,6 +143,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <Grid Padding="20,6,10,2" ColumnSpacing="12">
@@ -167,7 +168,44 @@
                             <Button Content="Keep my version" Click="OverwriteNote_Click" />
                         </StackPanel>
                     </InfoBar>
-                    <editor:NoteEditor x:Name="Editor" Grid.Row="2" xmlns:editor="using:Zerus.App.Editor" />
+                    <!-- Find in note (Ctrl+Shift+F), MacNoteFind -->
+                    <Grid x:Name="FindBar" Grid.Row="2" Visibility="Collapsed" Margin="16,0,16,8" Padding="8" ColumnSpacing="6" RowSpacing="6"
+                          CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBox x:Name="FindBox" PlaceholderText="Find in note" TextChanging="FindBox_TextChanging" KeyDown="FindBox_KeyDown" />
+                        <TextBlock x:Name="FindCount" Grid.Column="1" VerticalAlignment="Center" MinWidth="64" TextAlignment="Center"
+                                   Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Button Grid.Column="2" Click="FindPrevious_Click" Padding="8,6" ToolTipService.ToolTip="Previous (Shift+F3)" AutomationProperties.Name="Previous match">
+                            <FontIcon Glyph="&#xE70E;" FontSize="12" />
+                        </Button>
+                        <Button Grid.Column="3" Click="FindNext_Click" Padding="8,6" ToolTipService.ToolTip="Next (F3)" AutomationProperties.Name="Next match">
+                            <FontIcon Glyph="&#xE70D;" FontSize="12" />
+                        </Button>
+                        <ToggleButton x:Name="ReplaceToggle" Grid.Column="4" Padding="8,6" ToolTipService.ToolTip="Replace" AutomationProperties.Name="Show replace"
+                                      Checked="ReplaceToggle_Changed" Unchecked="ReplaceToggle_Changed">
+                            <FontIcon Glyph="&#xE8AB;" FontSize="12" />
+                        </ToggleButton>
+                        <Button Grid.Column="5" Click="FindClose_Click" Padding="8,6" ToolTipService.ToolTip="Close (Esc)" AutomationProperties.Name="Close find">
+                            <FontIcon Glyph="&#xE711;" FontSize="12" />
+                        </Button>
+                        <TextBox x:Name="ReplaceBox" Grid.Row="1" PlaceholderText="Replace with" Visibility="Collapsed" KeyDown="FindBox_KeyDown" />
+                        <StackPanel x:Name="ReplaceButtons" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="5" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                            <Button Content="Replace" Click="ReplaceOne_Click" />
+                            <Button Content="Replace All" Click="ReplaceAll_Click" />
+                        </StackPanel>
+                    </Grid>
+                    <editor:NoteEditor x:Name="Editor" Grid.Row="3" xmlns:editor="using:Zerus.App.Editor" />
                 </Grid>
                 <TextBlock x:Name="NoSelection" Text="Select a note" HorizontalAlignment="Center" VerticalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
