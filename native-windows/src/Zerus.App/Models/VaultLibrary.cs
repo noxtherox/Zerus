@@ -95,6 +95,7 @@ public enum CollectionKind
     Folder,
     Archive,
     Trash,
+    Tasks,
 }
 
 /// <summary>A sidebar row: a smart collection or a vault folder.</summary>
@@ -126,6 +127,7 @@ public sealed partial class FolderItem(string label, string? path, int depth, in
     public const string PinGlyph = "";
     public const string FolderGlyph = "";
     public const string ArchiveGlyph = "";
+    public const string TasksGlyph = "";
     public const string TrashGlyph = "";
 }
 
@@ -170,6 +172,9 @@ public sealed class VaultLibrary
     public ScannedNote? Find(string path) => _all.Find(note => note.Path == path);
 
     private List<string> _diskFolders = [];
+
+    /// <summary>Open tasks, shown as the Tasks row count (set by the window).</summary>
+    public int PendingTasks { get; set; }
 
     /// <summary>Re-reads the vault's folder tree from disk (hidden folders,
     /// symbolic links and the top-level assets folder are skipped).</summary>
@@ -416,6 +421,7 @@ public sealed class VaultLibrary
         {
             items.Add(new FolderItem("Pinned", null, 0, pinned, FolderItem.PinGlyph, CollectionKind.Pinned));
         }
+        items.Add(new FolderItem("Tasks", null, 0, PendingTasks, FolderItem.TasksGlyph, CollectionKind.Tasks));
         // Sort by path components so children follow their parent.
         foreach (var (path, count) in counts.OrderBy(entry => entry.Key.Replace('/', '\u0001'), StringComparer.CurrentCultureIgnoreCase))
         {

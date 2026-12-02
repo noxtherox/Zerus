@@ -234,6 +234,10 @@
                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
             </Grid>
 
+            <!-- Tasks (MacTasksView), shown instead of the note list and editor. -->
+            <ContentControl x:Name="TasksHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Visibility="Collapsed"
+                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" />
+
             <!-- Inspector (MacPropertiesPane): properties, outline, backlinks for the open note. -->
             <ScrollViewer x:Name="InspectorPane" Grid.Row="1" Grid.Column="3" Visibility="Collapsed" Padding="14,10,14,16"
                           BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,1,0,0">

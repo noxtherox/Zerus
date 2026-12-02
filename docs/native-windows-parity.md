@@ -25,7 +25,7 @@ ships there. There is no telemetry.
 - ⬜ Import desktop (Tauri) settings
 
 ## Sidebar & navigation
-- 🟡 Shortcut rows — All notes, Pinned; missing Search, Tasks, Links, Files, External Notes, hiding
+- 🟡 Shortcut rows: All notes, Pinned, Tasks — ⬜ Search, Links, Files, External Notes, hiding
 - ✅ Folder tree with counts (empty folders included), collapse/expand, "+" new folder
 - ⬜ Folder ordering (device-local, per vault)
 - ⬜ Keep folder open
@@ -87,7 +87,7 @@ ships there. There is no telemetry.
 - ⬜ Results preview, keyboard, recent searches
 
 ## Tasks (`.zerus/tasks.json`)
-- ⬜ Tasks view, editor, lists & categories, drafts recovery
+- ✅ Tasks view (All/Today/Completed, list, sort, search), task editor (title, due, priority, list, category, delete, supporting notes), lists (create/rename/delete, rename default) — ⬜ categories management, drafts recovery UI, linking notes from the editor
 
 ## Links, files, images, PDF, HTML
 - ⬜ Saved links (`.zerus/links/`, `links.json`)

@@ -193,6 +193,14 @@ public sealed partial class MainWindow : Window
         var palette = dark ? AppSettings.Current.DarkPalette : AppSettings.Current.LightPalette;
         var foreground = ThemePresets.Color(palette, "sidebarFg") ?? (dark ? Windows.UI.Color.FromArgb(255, 0xE4, 0xE4, 0xE7) : Windows.UI.Color.FromArgb(255, 0x26, 0x26, 0x26));
         _folderIcons ??= FolderIcons.Load(_library.Root);
+        try
+        {
+            _library.PendingTasks = Zerus.Core.Tasks.TaskStore.Load(_library.Root).Tasks.Count(task => !task.Completed);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
+        {
+            _library.PendingTasks = 0;
+        }
         var folders = _library.BuildFolders(_folderIcons, foreground, _tabs.CollapsedFolders);
         // A collapsed parent stands in for a selected folder that is now hidden.
         if (selectKey is not null && selectKey.StartsWith("folder:", StringComparison.Ordinal) && folders.All(folder => folder.Key != selectKey))
@@ -241,10 +249,42 @@ public sealed partial class MainWindow : Window
 
     private void FolderList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_rebuildingSidebar)
+        var tasks = FolderList.SelectedItem is FolderItem { Kind: CollectionKind.Tasks };
+        ShowTasks(tasks);
+        if (!_rebuildingSidebar && !tasks)
         {
             RefreshNotes();
         }
+    }
+
+    private TasksView? _tasksView;
+
+    /// <summary>Swaps the note list and editor for the Tasks view.</summary>
+    private void ShowTasks(bool show)
+    {
+        if (_library is not { } library) return;
+        if (show)
+        {
+            if (_tasksView is null || TasksHost.Tag as string != library.Root)
+            {
+                _tasksView = new TasksView(library.Root, () => library.All, path =>
+                {
+                    FolderList.SelectedIndex = 0;
+                    ActivateNotePath(path);
+                });
+                TasksHost.Content = _tasksView;
+                TasksHost.Tag = library.Root;
+            }
+            else
+            {
+                _tasksView.Reload();
+            }
+        }
+        TasksHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        ListPane.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        EditorPane.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        if (show) InspectorPane.Visibility = Visibility.Collapsed;
+        else if (InspectorButton.IsChecked == true) InspectorPane.Visibility = Visibility.Visible;
     }
 
     private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
