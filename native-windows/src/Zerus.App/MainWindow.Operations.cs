@@ -272,6 +272,18 @@ public sealed partial class MainWindow
                 await session.SaveAsync();
             }
         });
+        void ShiftShortcut(Windows.System.VirtualKey key, Action action)
+        {
+            var accelerator = new KeyboardAccelerator { Modifiers = Windows.System.VirtualKeyModifiers.Control | Windows.System.VirtualKeyModifiers.Shift, Key = key };
+            accelerator.Invoked += (_, args) =>
+            {
+                args.Handled = true;
+                action();
+            };
+            root.KeyboardAccelerators.Add(accelerator);
+        }
+        ShiftShortcut(Windows.System.VirtualKey.N, () => App.NewWindow(_library?.Root));
+        ShiftShortcut(Windows.System.VirtualKey.W, Close);
         Shortcut(Windows.System.VirtualKey.O, () =>
         {
             OpenVault_Click(this, new RoutedEventArgs());

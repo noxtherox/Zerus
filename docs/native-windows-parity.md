@@ -93,7 +93,7 @@ ships there. There is no telemetry.
 - ⬜ Saved links (`.zerus/links/`, `links.json`)
 - ⬜ Files hub (`.zerus/files/`, `file-locations.json`)
 - ✅ Attach a file (note menu; copies to `assets/<uuid>-name`, appends an image or file link)
-- 🟡 Images: inline previews, paste a clipboard image (`assets/<uuid>-Image.png`) — ⬜ insert from URL, size/alt/title, resize, zoom viewer
+- 🟡 Images: inline previews, paste a clipboard image (`assets/<uuid>-Image.png`), zoom viewer (double-click; Ctrl+=/−/9/0) — ⬜ insert from URL, size/alt/title, resize
 - ⬜ Images manager (`.zerus/trashed-images.json`, `.trash/assets/`)
 - ⬜ PDF reader (Windows: WebView2 or Windows.Data.Pdf)
 - ⬜ HTML preview (Windows: WebView2)
@@ -128,7 +128,7 @@ ships there. There is no telemetry.
 ## Tabs & windows
 - 🟡 Tabs: note tabs, pin/unpin, close (Ctrl+W, middle-click), reorder, Close Other Tabs, restored per vault — ⬜ folder/collection tabs, overflow search menu
 - ✅ Tab switching (Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1–8, Ctrl+9 last)
-- ⬜ Multiple windows (Ctrl+Shift+N)
+- ✅ Multiple windows (Ctrl+Shift+N new window on the vault, Ctrl+Shift+W close)
 - ⬜ Inspector toggle / compact drawers
 - ⬜ Open .md from Explorer (file association)
 - ⬜ Print

@@ -263,6 +263,12 @@ internal sealed partial class BlockRow : Grid
         {
             ToolTipService.SetToolTip(host, caption);
         }
+        // Double-click opens the zoomable viewer (MacZoomableImageView).
+        host.DoubleTapped += (_, e) =>
+        {
+            e.Handled = true;
+            new ImageViewerWindow(image, caption is "image" or "" ? "Image" : caption).Show();
+        };
     }
 
     private void StyleText(FrameworkElement element)

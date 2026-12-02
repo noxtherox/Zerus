@@ -6,6 +6,19 @@ public partial class App : Application
 {
     private Window? _window;
 
+    /// <summary>Every main window (Ctrl+Shift+N opens more, as on macOS).</summary>
+    internal static List<Window> OpenWindows { get; } = [];
+
+    /// <summary>Opens another workspace window on a vault.</summary>
+    internal static void NewWindow(string? vaultPath)
+    {
+        var window = new MainWindow(vaultPath);
+        OpenWindows.Add(window);
+        window.Closed += (_, _) => OpenWindows.Remove(window);
+        if (Automation) window.AppWindow.Show(activateWindow: false);
+        else window.Activate();
+    }
+
     public App()
     {
         InitializeComponent();
@@ -36,6 +49,8 @@ public partial class App : Application
         // `Zerus.exe <folder>` opens that vault instead of the remembered one.
         var arguments = Environment.GetCommandLineArgs();
         _window = new MainWindow(arguments.Length > 1 ? arguments[1] : null);
+        OpenWindows.Add(_window);
+        _window.Closed += (_, _) => OpenWindows.Remove(_window);
         if (Automation)
         {
             _window.AppWindow.Show(activateWindow: false);
