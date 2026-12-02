@@ -51,6 +51,61 @@ public static partial class NoteOperations
             .Select(entry => (entry.Key, entry.Value?.Display, entry.Value?.Kind == AppleValueKind.List))
             .ToList();
 
+    /// <summary>The default folder saved in <c>.zerus/note-defaults.json</c>, if valid.</summary>
+    public static string? StoredDefaultNoteFolder(string root)
+    {
+        var file = Full(root, NoteDefaultsPath);
+        try
+        {
+            return File.Exists(file) && AppleJson.Parse(File.ReadAllBytes(file)) is Dictionary<string, object?> json
+                && json.GetValueOrDefault("defaultFolder") is string value ? ValidFolder(value) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>NativeDefaultNoteFolder.updating: read-modify-write of
+    /// <c>.zerus/note-defaults.json</c> keeping unknown keys, <c>version</c> 1,
+    /// written pretty-printed with sorted keys like JSONSerialization; null
+    /// removes the saved folder.</summary>
+    public static void SetDefaultNoteFolder(string root, string? folder)
+    {
+        if (folder is not null && ValidFolder(folder) is null)
+        {
+            throw new NoteOperationException("Choose an ordinary folder for new notes.");
+        }
+        var file = Full(root, NoteDefaultsPath);
+        var json = new Dictionary<string, object?>(StringComparer.Ordinal);
+        string? before = null;
+        if (File.Exists(file))
+        {
+            before = VaultFiles.ReadText(file);
+            try
+            {
+                if (AppleJson.Parse(NoteEdit.Utf8.GetBytes(before)) is Dictionary<string, object?> existing) json = existing;
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // An unreadable file starts a new object, as on macOS.
+            }
+        }
+        json["version"] = new AppleJsonNumber("1");
+        if (folder is null) json.Remove("defaultFolder");
+        else json["defaultFolder"] = folder;
+        string text;
+        try
+        {
+            text = AppleJson.Write(json, pretty: true);
+        }
+        catch (AppleJsonUnsupportedException error)
+        {
+            throw new NoteOperationException("The new-note settings file holds values Zerus on Windows can't rewrite exactly (" + error.Message + "). Change it on Mac or iPhone.");
+        }
+        NoteEdit.AtomicWrite(file, text, before is null ? null : Metadata.ContentRevision(before));
+    }
+
     /// <summary>"Copy Note Link": <c>[[Title]]</c>, or a <c>#zerus-note:</c>
     /// fragment link when the title has characters a wikilink cannot hold
     /// (NoteReference.markdown).</summary>

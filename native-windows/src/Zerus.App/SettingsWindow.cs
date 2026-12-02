@@ -32,7 +32,7 @@ internal sealed partial class SettingsWindow : Window
             IsPaneToggleButtonVisible = false,
             Content = _scroller,
         };
-        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", "") })
+        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", ""), ("New notes", "") })
         {
             navigation.MenuItems.Add(new NavigationViewItem { Content = name, Tag = name, Icon = new FontIcon { Glyph = glyph } });
         }
@@ -76,11 +76,20 @@ internal sealed partial class SettingsWindow : Window
     private void Show(string page)
     {
         var panel = new StackPanel { Spacing = 6, MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Left };
-        switch (page)
+        try
         {
-            case "Appearance": BuildAppearance(panel); break;
-            case "Editor": BuildEditor(panel); break;
-            default: BuildGeneral(panel); break;
+            switch (page)
+            {
+                case "Appearance": BuildAppearance(panel); break;
+                case "Editor": BuildEditor(panel); break;
+                case "New notes": BuildNewNotes(panel); break;
+                default: BuildGeneral(panel); break;
+            }
+        }
+        catch (Exception error)
+        {
+            App.Log(error);
+            panel.Children.Add(Caption("This page couldn't be shown: " + error.Message));
         }
         _scroller.Content = panel;
     }
@@ -159,6 +168,48 @@ internal sealed partial class SettingsWindow : Window
             Settings.NoteWidth.ToString(CultureInfo.InvariantCulture), value => Settings.NoteWidth = int.Parse(value, CultureInfo.InvariantCulture)));
         Row(panel, "Column alignment", "Applies when the writing column is narrower than the window.",
             Segmented([("left", "Left"), ("center", "Center")], Settings.NoteAlignment == "left" ? "left" : "center", value => Settings.NoteAlignment = value));
+    }
+
+    /// <summary>The open vault (root and folders), supplied by the main window.</summary>
+    public static Func<(string Root, IReadOnlyList<string> Folders)?>? Vault { get; set; }
+
+    private static void BuildNewNotes(StackPanel panel)
+    {
+        Header(panel, "New notes");
+        if (Vault?.Invoke() is not { } vault)
+        {
+            panel.Children.Add(Caption("Open a vault to choose where its new notes go."));
+            return;
+        }
+        var stored = Zerus.Core.NoteOperations.StoredDefaultNoteFolder(vault.Root);
+        var options = new List<(string, string)> { ("", $"Automatic ({Zerus.Core.NoteOperations.DefaultNoteFolder(vault.Root)})") };
+        options.AddRange(vault.Folders.Select(folder => (folder, folder)));
+        if (stored is not null && !vault.Folders.Contains(stored))
+        {
+            options.Add((stored, stored + " (new folder)"));
+        }
+        var box = new ComboBox { MinWidth = 240 };
+        foreach (var (value, label) in options)
+        {
+            box.Items.Add(new ComboBoxItem { Content = label, Tag = value });
+        }
+        box.SelectedIndex = Math.Max(0, options.FindIndex(option => option.Item1 == (stored ?? "")));
+        var issue = Caption(string.Empty);
+        box.SelectionChanged += (_, _) =>
+        {
+            if (box.SelectedItem is not ComboBoxItem { Tag: string value }) return;
+            try
+            {
+                Zerus.Core.NoteOperations.SetDefaultNoteFolder(vault.Root, value.Length == 0 ? null : value);
+                issue.Text = "Saved in this vault (.zerus/note-defaults.json), shared with your other devices.";
+            }
+            catch (Exception error) when (error is Zerus.Core.NoteOperationException or IOException or UnauthorizedAccessException or Zerus.Core.EditException)
+            {
+                issue.Text = error.Message;
+            }
+        };
+        Row(panel, "Default folder", "Where New Note puts notes when no folder is selected. Automatic uses an Inbox folder if there is one, else Notes.", box);
+        panel.Children.Add(issue);
     }
 
     private static string Key(double value) => value.ToString(CultureInfo.InvariantCulture);

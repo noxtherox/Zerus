@@ -79,6 +79,20 @@ public sealed class NoteExtrasTests : IDisposable
         Assert.Equal("2026-12-31", PropertyEditing.ParseDay("12/31/2026", "MM/DD/YYYY"));
     }
 
+    [Fact]
+    public void DefaultNoteFolderIsSavedLikeJsonSerialization()
+    {
+        NoteOperations.SetDefaultNoteFolder(_root, "Work/Projects");
+        var file = Path.Combine(_root, ".zerus", "note-defaults.json");
+        Assert.Equal("{\n  \"defaultFolder\" : \"Work/Projects\",\n  \"version\" : 1\n}", File.ReadAllText(file));
+        Assert.Equal("Work/Projects", NoteOperations.StoredDefaultNoteFolder(_root));
+        Assert.Equal("Work/Projects", NoteOperations.DefaultNoteFolder(_root));
+        File.WriteAllText(file, "{\"other\": \"kept\", \"defaultFolder\": \"X\", \"version\": 1}");
+        NoteOperations.SetDefaultNoteFolder(_root, null);
+        Assert.Equal("{\n  \"other\" : \"kept\",\n  \"version\" : 1\n}", File.ReadAllText(file));
+        Assert.Throws<NoteOperationException>(() => NoteOperations.SetDefaultNoteFolder(_root, ".hidden"));
+    }
+
     [Theory]
     [InlineData("Notes/Plan.md", "# Plan\n", "[[Plan]]")]
     [InlineData("Notes/Plan.md", "No heading\n", "[[Plan]]")]

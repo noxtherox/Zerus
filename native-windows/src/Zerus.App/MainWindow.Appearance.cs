@@ -23,7 +23,11 @@ public sealed partial class MainWindow
         "ListViewItemSelectionIndicatorBrush", "ListViewItemSelectionIndicatorPointerOverBrush", "ListViewItemSelectionIndicatorPressedBrush",
     ];
 
-    private void Settings_Click(object sender, RoutedEventArgs e) => SettingsWindow.ShowSingle();
+    private void Settings_Click(object sender, RoutedEventArgs e)
+    {
+        SettingsWindow.Vault = () => _library is { } library ? (library.Root, library.FolderPaths()) : null;
+        SettingsWindow.ShowSingle();
+    }
 
     private void InitializePreferences()
     {

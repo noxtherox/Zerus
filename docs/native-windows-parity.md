@@ -111,7 +111,7 @@ ships there. There is no telemetry.
 - ✅ Guarded close (saves before closing)
 
 ## Note operations
-- ✅ New note (Ctrl+N) in selected/default folder — ⬜ new-note sheet with folder choice, default-folder setting
+- ✅ New note (Ctrl+N) in selected/default folder, default-folder setting — ⬜ new-note sheet with folder choice
 - ✅ Pin / Archive
 - ✅ Rename, Move to folder with link and relation maintenance (`.zerus/properties.json`, `tasks.json`), Duplicate
 - ⬜ Reviewed bulk moves
@@ -137,7 +137,7 @@ ships there. There is no telemetry.
 - 🟡 General: date format (stored, not yet used by property fields), default sort, version
 - 🟡 Appearance: System/Light/Dark, light/dark palettes with the 11 presets — ⬜ custom colour editing, saved themes, interface zoom/text size, sidebar items
 - 🟡 Editor: font (System/Serif/Rounded→Segoe UI Variable Display), line height, paragraph spacing, note size, writing width, column alignment — ⬜ spacing presets, justify, hyphenation, first-line indent, heading spacing, tight lists, note-link shortcuts, code-blocks toggle
-- ⬜ Vault panes: New notes, Properties pane, Version history, Maintenance
+- 🟡 Vault panes: New notes (default folder, `.zerus/note-defaults.json`) — ⬜ Properties pane, Version history, Maintenance
 
 ## AI
 - ⬜ On-device AI (macOS uses Apple's on-device models; Windows equivalent: Windows AI APIs / Phi Silica where available)
