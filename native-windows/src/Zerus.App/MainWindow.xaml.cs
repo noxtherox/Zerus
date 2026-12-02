@@ -17,6 +17,7 @@ public sealed partial class MainWindow : Window
     private NoteSession? _session;
     private int _noteVersion;
     private bool _closingAfterSave;
+    private bool _rebuildingSidebar;
 
     public MainWindow(string? vaultPath = null)
     {
@@ -130,9 +131,8 @@ public sealed partial class MainWindow : Window
         VaultName.Text = library.Name;
         TitleVaultName.Text = library.Name;
         Title = $"{library.Name} – Zerus";
-        // A fresh collection per change resets the list once instead of per item.
-        FolderList.ItemsSource = new BindableItems(library.Folders);
-        FolderList.SelectedIndex = 0;
+        RefreshSidebar(selectKey: null);
+        RefreshNotes();
         if (library.Unreadable.Count > 0)
         {
             ShowStatus(
@@ -150,7 +150,28 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void RefreshNotes()
+    /// <summary>Rebuilds the sidebar counts, keeping the selected collection
+    /// (or selecting <paramref name="selectKey"/>) without reloading the list.</summary>
+    private void RefreshSidebar(string? selectKey)
+    {
+        if (_library is null)
+        {
+            return;
+        }
+        selectKey ??= (FolderList.SelectedItem as FolderItem)?.Key;
+        var folders = _library.BuildFolders();
+        var index = Math.Max(folders.FindIndex(folder => folder.Key == selectKey), 0);
+        _rebuildingSidebar = true;
+        // A fresh collection per change resets the list once instead of per item.
+        FolderList.ItemsSource = new BindableItems(folders);
+        FolderList.SelectedIndex = index;
+        _rebuildingSidebar = false;
+    }
+
+    /// <summary>Refills the note list. Keeps <paramref name="selectPath"/>
+    /// selected when it is still listed, else the row at
+    /// <paramref name="fallbackIndex"/> (clamped).</summary>
+    private void RefreshNotes(string? selectPath = null, int fallbackIndex = 0)
     {
         if (_library is null)
         {
@@ -161,7 +182,16 @@ public sealed partial class MainWindow : Window
         NoteCount.Text = notes.Count == 1 ? "1 note" : string.Create(CultureInfo.CurrentCulture, $"{notes.Count} notes");
         if (notes.Count > 0)
         {
-            NoteList.SelectedIndex = 0;
+            var match = selectPath is null ? null : notes.OfType<NoteItem>().FirstOrDefault(item => item.Note.Path == selectPath);
+            if (match is not null)
+            {
+                NoteList.SelectedItem = match;
+                NoteList.ScrollIntoView(match);
+            }
+            else
+            {
+                NoteList.SelectedIndex = Math.Clamp(fallbackIndex, 0, notes.Count - 1);
+            }
         }
         else
         {
@@ -169,7 +199,13 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void FolderList_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshNotes();
+    private void FolderList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_rebuildingSidebar)
+        {
+            RefreshNotes();
+        }
+    }
 
     private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
@@ -179,8 +215,19 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void NoteList_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
-        _ = ShowNoteAsync((NoteList.SelectedItem as NoteItem)?.Note);
+    private void NoteList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var note = (NoteList.SelectedItem as NoteItem)?.Note;
+        // Re-selecting the open note after a list refresh keeps the editor as is.
+        if (note is not null && _session is { } session && session.RelativePath == note.Path && !_reopenSelected)
+        {
+            return;
+        }
+        _reopenSelected = false;
+        _ = ShowNoteAsync(note);
+    }
+
+    private bool _reopenSelected;
 
     /// <summary>Saves the open note, then opens <paramref name="note"/> fresh from disk.</summary>
     private async Task ShowNoteAsync(ScannedNote? note)

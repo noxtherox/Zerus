@@ -26,11 +26,23 @@ public partial class App : Application
         }
     }
 
+    /// <summary>Set by UI tests (<c>ZERUS_AUTOMATION=1</c>): the window opens
+    /// behind other windows without taking keyboard focus, and per-device
+    /// settings are not written.</summary>
+    internal static bool Automation { get; } = Environment.GetEnvironmentVariable("ZERUS_AUTOMATION") == "1";
+
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         // `Zerus.exe <folder>` opens that vault instead of the remembered one.
         var arguments = Environment.GetCommandLineArgs();
         _window = new MainWindow(arguments.Length > 1 ? arguments[1] : null);
-        _window.Activate();
+        if (Automation)
+        {
+            _window.AppWindow.Show(activateWindow: false);
+        }
+        else
+        {
+            _window.Activate();
+        }
     }
 }

@@ -88,51 +88,77 @@ public sealed partial class NoteItem(ScannedNote note) : System.ComponentModel.I
     }
 }
 
-/// <summary>A sidebar row: "All notes", "Pinned", or a vault folder.</summary>
-public sealed partial class FolderItem(string label, string? path, int depth, int count, string glyph)
+public enum CollectionKind
+{
+    All,
+    Pinned,
+    Folder,
+    Archive,
+    Trash,
+}
+
+/// <summary>A sidebar row: a smart collection or a vault folder.</summary>
+public sealed partial class FolderItem(string label, string? path, int depth, int count, string glyph, CollectionKind kind = CollectionKind.Folder)
 {
     public string Label { get; } = label;
     /// <summary>Vault-relative folder; null for the smart collections.</summary>
     public string? Path { get; } = path;
-    public bool IsPinnedCollection => Glyph == PinGlyph;
+    public CollectionKind Kind { get; } = kind;
+    public bool IsPinnedCollection => Kind == CollectionKind.Pinned;
     public int Depth { get; } = depth;
     public string Count { get; } = count.ToString(CultureInfo.CurrentCulture);
     public string Glyph { get; } = glyph;
     public Microsoft.UI.Xaml.Thickness Indent => new(12 + Depth * 16, 0, 0, 0);
 
+    /// <summary>Identifies the row across rebuilds, to keep the selection.</summary>
+    public string Key => Kind == CollectionKind.Folder ? "folder:" + Path : Kind.ToString();
+
     public const string AllGlyph = "";
     public const string PinGlyph = "";
     public const string FolderGlyph = "";
+    public const string ArchiveGlyph = "";
+    public const string TrashGlyph = "";
 }
 
 /// <summary>An opened vault: the scanned notes plus the derived sidebar tree.</summary>
 public sealed class VaultLibrary
 {
+    private readonly List<ScannedNote> _all;
+
     private VaultLibrary(string root, List<ScannedNote> notes, IReadOnlyList<string> unreadable)
     {
         Root = root;
         Name = System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(root));
-        Notes = notes
-            .Where(note => !note.Archived && !note.Path.StartsWith(".trash/", StringComparison.Ordinal))
-            .OrderByDescending(note => note.UpdatedAtMs)
-            .ToList();
+        _all = notes;
         Unreadable = unreadable;
-        Folders = BuildFolders(Notes);
     }
 
     public string Root { get; }
     public string Name { get; }
-    public List<ScannedNote> Notes { get; }
 
-    /// <summary>Swaps in a note's newly saved revision (same path).</summary>
+    /// <summary>Notes shown in "All notes" and folders: not archived, not in the Trash.</summary>
+    public IEnumerable<ScannedNote> Notes => _all.Where(IsActive);
+
+    private static bool IsActive(ScannedNote note) => !note.Archived && !NoteOperations.IsTrashed(note.Path);
+
+    /// <summary>Swaps in a note's newly saved revision (same path), or adds it.</summary>
     public void Replace(ScannedNote note)
     {
-        var index = Notes.FindIndex(existing => existing.Path == note.Path);
+        var index = _all.FindIndex(existing => existing.Path == note.Path);
         if (index >= 0)
         {
-            Notes[index] = note;
+            _all[index] = note;
+        }
+        else
+        {
+            _all.Add(note);
         }
     }
+
+    /// <summary>Records that a note moved (Trash/restore) or was deleted.</summary>
+    public void Remove(string path) => _all.RemoveAll(note => note.Path == path);
+
+    public ScannedNote? Find(string path) => _all.Find(note => note.Path == path);
 
     /// <summary>Resolves a [[wiki link]] target: a vault-relative path (with or
     /// without ".md"), a file name, or a note title; case-insensitive.</summary>
@@ -146,7 +172,6 @@ public sealed class VaultLibrary
             ?? Notes.FirstOrDefault(note => note.Title.Equals(target, StringComparison.OrdinalIgnoreCase));
     }
     public IReadOnlyList<string> Unreadable { get; }
-    public IReadOnlyList<FolderItem> Folders { get; }
 
     /// <summary>Why the first unreadable note failed, for the status message.</summary>
     public Exception? FirstUnreadableError { get; private init; }
@@ -198,15 +223,15 @@ public sealed class VaultLibrary
 
     public IEnumerable<NoteItem> Filter(FolderItem? folder, string query)
     {
-        IEnumerable<ScannedNote> notes = Notes;
-        if (folder?.IsPinnedCollection == true)
+        var notes = folder?.Kind switch
         {
-            notes = notes.Where(note => note.Pinned);
-        }
-        else if (folder?.Path is { } path)
-        {
-            notes = notes.Where(note => note.Folder == path || note.Folder.StartsWith(path + "/", StringComparison.Ordinal));
-        }
+            CollectionKind.Pinned => Notes.Where(note => note.Pinned),
+            CollectionKind.Archive => _all.Where(note => note.Archived && !NoteOperations.IsTrashed(note.Path)),
+            CollectionKind.Trash => _all.Where(note => NoteOperations.IsTrashed(note.Path)),
+            CollectionKind.Folder when folder.Path is { } path =>
+                Notes.Where(note => note.Folder == path || note.Folder.StartsWith(path + "/", StringComparison.Ordinal)),
+            _ => Notes,
+        };
         query = query.Trim();
         if (query.Length > 0)
         {
@@ -221,8 +246,10 @@ public sealed class VaultLibrary
             .Select(note => new NoteItem(note));
     }
 
-    private static List<FolderItem> BuildFolders(List<ScannedNote> notes)
+    /// <summary>The sidebar: smart collections, then the folder tree.</summary>
+    public List<FolderItem> BuildFolders()
     {
+        var notes = Notes.ToList();
         var counts = new SortedDictionary<string, int>(StringComparer.CurrentCultureIgnoreCase);
         foreach (var note in notes)
         {
@@ -236,12 +263,12 @@ public sealed class VaultLibrary
         }
         var items = new List<FolderItem>
         {
-            new("All notes", null, 0, notes.Count, FolderItem.AllGlyph),
+            new("All notes", null, 0, notes.Count, FolderItem.AllGlyph, CollectionKind.All),
         };
         var pinned = notes.Count(note => note.Pinned);
         if (pinned > 0)
         {
-            items.Add(new FolderItem("Pinned", null, 0, pinned, FolderItem.PinGlyph));
+            items.Add(new FolderItem("Pinned", null, 0, pinned, FolderItem.PinGlyph, CollectionKind.Pinned));
         }
         // Sort by path components so children follow their parent.
         foreach (var (path, count) in counts.OrderBy(entry => entry.Key.Replace('/', '\u0001'), StringComparer.CurrentCultureIgnoreCase))
@@ -249,6 +276,16 @@ public sealed class VaultLibrary
             var depth = path.Count(character => character == '/');
             var label = path[(path.LastIndexOf('/') + 1)..];
             items.Add(new FolderItem(label, path, depth, count, FolderItem.FolderGlyph));
+        }
+        var archived = _all.Count(note => note.Archived && !NoteOperations.IsTrashed(note.Path));
+        if (archived > 0)
+        {
+            items.Add(new FolderItem("Archive", null, 0, archived, FolderItem.ArchiveGlyph, CollectionKind.Archive));
+        }
+        var trashed = _all.Count(note => NoteOperations.IsTrashed(note.Path));
+        if (trashed > 0)
+        {
+            items.Add(new FolderItem("Trash", null, 0, trashed, FolderItem.TrashGlyph, CollectionKind.Trash));
         }
         return items;
     }

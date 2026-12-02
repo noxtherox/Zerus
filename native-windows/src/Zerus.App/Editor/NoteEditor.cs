@@ -56,6 +56,19 @@ public sealed partial class NoteEditor : UserControl
         _scroller.ChangeView(null, 0, null, disableAnimation: true);
     }
 
+    /// <summary>Starts editing the note's first heading with its text
+    /// selected, so a new note's title can be typed over.</summary>
+    public void EditTitle()
+    {
+        var row = _rows.Children.OfType<BlockRow>().FirstOrDefault(row => row.Block.Kind == BlockKind.Heading);
+        if (row is null)
+        {
+            return;
+        }
+        row.BeginEdit(0);
+        row.SelectAllText();
+    }
+
     /// <summary>Re-reads the session's document (after a reload).</summary>
     public void Reload() => Load(_session);
 

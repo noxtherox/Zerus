@@ -32,6 +32,10 @@ public sealed class AppSettings
 
     public void Save()
     {
+        if (App.Automation)
+        {
+            return;
+        }
         try
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(FilePath)!);

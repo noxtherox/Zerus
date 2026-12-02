@@ -71,11 +71,41 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
   never opened automatically.
 - Per-device preferences live in `%LOCALAPPDATA%\Zerus\WinUI\settings.json`.
   The app writes into the vault only when you edit a note (no manifest is created).
-- Sidebar: All notes, Pinned, and the folder tree with counts. Note list:
-  pinned first, then most recently edited, with search across title, path and
-  content. Archived notes and `.trash` are hidden.
+- Sidebar: All notes, Pinned, the folder tree with counts, then Archive and
+  Trash when they have notes. Note list: pinned first, then most recently
+  edited, with search across title, path and content. Archived and trashed
+  notes appear only in their own collections.
 - Notes that are not valid UTF-8 are skipped and reported, never modified.
 - Diagnostics: unexpected errors are appended to `%TEMP%\Zerus-WinUI.log`.
+- UI tests: with `ZERUS_AUTOMATION=1` the window opens without activating,
+  never takes text focus programmatically, and does not save settings. Drive
+  it with UI Automation patterns (Invoke, Selection) rather than synthesized
+  input, so a test can't type into whatever the user is using.
+
+## Note operations
+
+`Zerus.Core/NoteOperations` reproduces the Apple apps' file results
+(`native-ios/Sources`, which the macOS app also compiles):
+
+- **New note** (button or Ctrl+N): created in the selected folder, else
+  `defaultFolder` from `.zerus/note-defaults.json`, else an existing top-level
+  `Inbox` folder, else `Notes`. The file is `Untitled.md` (`Untitled 2.md`…
+  when taken, never overwriting) containing a `zerus-id` header and `# Untitled`
+  (LF line endings); the title is then selected for typing.
+- **Pin / Archive** (note context menu, or the ⋯ menu above the note) write
+  `zerus-pinned` / `zerus-archived` in place: an existing line keeps its key
+  spelling and comment, a new one goes before the closing `---`, and undoing
+  writes `false` instead of removing the key. Line endings and BOM are kept.
+- **Move to Trash** (Delete in the note list) moves the file to
+  `.trash/<original path>`; **Restore** moves it back. Both add ` 2`, ` 3`…
+  when the destination is taken and write nothing into the note.
+- Each operation saves the open note first and refuses if the file changed on
+  disk since it was read.
+
+Not yet: rename/move with link rewriting, folder operations, permanent delete
+(the Apple apps also clean history and attachments), duplicate, and undo for
+these operations. The Apple apps' `.zerus/` journals and bulk-history records
+are not written.
 
 ## Editor
 
@@ -161,8 +191,8 @@ cannot reveal these failures.
 1. **Editor, next steps**: partial-block selections, rich inline editing,
    table editing.
 2. File watching and external-change reconciliation (`FileSystemWatcher`).
-3. Note operations: create, rename/move, Trash, pin/archive, properties panel,
-   tabs, quick open.
+3. Note operations, next steps: rename/move with link rewriting, folders,
+   permanent delete, properties panel, tabs, quick open.
 4. Settings and themes (Light/Dark/custom palettes), CLI registration review.
 5. Packaging: MSIX with the Store identity in `docs/WINDOWS.md`, signing and
    updates. Then decide replacement of the Tauri Windows release.

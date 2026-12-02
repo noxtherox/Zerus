@@ -400,6 +400,8 @@ internal sealed partial class BlockRow : Grid
         _editor.NoteEditing(this);
     }
 
+    public void SelectAllText() => _textBox?.SelectAll();
+
     public void EndEdit()
     {
         if (_textBox is null)
