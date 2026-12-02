@@ -107,8 +107,22 @@ internal sealed partial class ExternalNotesView : UserControl
         layout.Children.Add(_detail);
         Content = layout;
         RenderDetail();
-        Loaded += (_, _) => Reload();
+        Loaded += (_, _) =>
+        {
+            MovesChanged += OnMovesChanged;
+            Reload();
+        };
+        Unloaded += (_, _) => MovesChanged -= OnMovesChanged;
     }
+
+    /// <summary>Raised after a pending move changed, so every external notes
+    /// view (including the one of a vault opened from the move sheet) re-reads
+    /// its pending rows.</summary>
+    private static event Action? MovesChanged;
+
+    private void OnMovesChanged() => Reload();
+
+    private static void NotifyMovesChanged() => MovesChanged?.Invoke();
 
     /// <summary>Re-reads the tracked files and pending moves.</summary>
     public void Reload(Guid? select = null)
@@ -705,6 +719,7 @@ internal sealed partial class ExternalNotesView : UserControl
             RenderDetail();
         }
         Reload();
+        NotifyMovesChanged();
         if (outcome.Message is { } message)
         {
             _issue.Text = message;
@@ -715,50 +730,135 @@ internal sealed partial class ExternalNotesView : UserControl
         }
     }
 
-    /// <summary>Pending moves (<c>MacExternalMoveRecovery</c>): remove the
-    /// unchanged original, or keep both and close the move.</summary>
+    /// <summary>Opens a pending move's destination vault (set by the window).</summary>
+    public Func<string, Task>? OpenVault { get; set; }
+
+    private enum PendingChoice { None, Open, Review, Finish, Discard }
+
+    /// <summary>The pending move sheet (MacExternalMoveRecoveryView): open the
+    /// destination vault, review the original's removal, keep the vault copy
+    /// and close the connection, save the retained original, view it, or
+    /// discard the private recovery record.</summary>
     private async Task ReviewPendingAsync(ExternalMoveRecord record)
     {
-        if (_vaultRoot() is not { } root)
+        string? problem = null;
+        while (XamlRoot is not null)
         {
-            _issue.Text = "Open this move’s destination vault before continuing.";
-            return;
+            var choice = await ShowPendingAsync(record, problem);
+            problem = null;
+            try
+            {
+                switch (choice)
+                {
+                    case PendingChoice.Open:
+                        if (OpenVault is null) throw new NoteOperationException("The destination vault could not be opened.");
+                        await OpenVault(record.DestinationRoot);
+                        if (_vaultRoot() is not { } opened || !string.Equals(FileMappings.CanonicalPath(opened), FileMappings.CanonicalPath(record.DestinationRoot), StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new NoteOperationException("The destination vault could not be opened.");
+                        }
+                        continue;
+                    case PendingChoice.Review:
+                    {
+                        var root = _vaultRoot() ?? throw new NoteOperationException("Open this move’s destination vault before continuing.");
+                        var source = await Task.Run(() => _store.Reopen(record.SourceId));
+                        var review = await Task.Run(() => ExternalTransfer.PreparePendingMove(root, record, source));
+                        if (_snapshot?.Entry.Id == record.SourceId) await CloseAsync();
+                        await CommitAsync(root, review);
+                        return;
+                    }
+                    case PendingChoice.Finish:
+                    {
+                        var root = _vaultRoot() ?? throw new NoteOperationException("Open this move’s destination vault before continuing.");
+                        await Task.Run(() => ExternalTransfer.FinishPendingMove(root, record, _store, _moves));
+                        if (_snapshot?.Entry.Id == record.SourceId) await CloseAsync();
+                        RenderDetail();
+                        Reload();
+                        NotifyMovesChanged();
+                        return;
+                    }
+                    case PendingChoice.Discard:
+                        if (!await LinkUi.ConfirmAsync(XamlRoot, "Discard the retained original?", "This permanently removes the private move record and its retained original bytes. The original project files, saved connection and vault copy stay in place. Export the recovery copy first if needed.", "Discard recovery record")) continue;
+                        await Task.Run(() => ExternalMoveRecovery.Discard(record, _moves));
+                        Reload();
+                        NotifyMovesChanged();
+                        return;
+                    default:
+                        return;
+                }
+            }
+            catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+            {
+                problem = error.Message;
+            }
         }
-        var panel = new StackPanel { Spacing = 8, MaxWidth = 520 };
+    }
+
+    private async Task<PendingChoice> ShowPendingAsync(ExternalMoveRecord record, string? problem)
+    {
+        var choice = PendingChoice.None;
+        var removed = record.Phase == ExternalMovePhase.Removed;
+        var panel = new StackPanel { Spacing = 10, MaxWidth = 520 };
         panel.Children.Add(new TextBlock { Text = record.SourceName, Style = LinkUi.Style("BodyStrongTextBlockStyle") });
-        panel.Children.Add(LinkUi.Caption("Vault copy: " + record.DestinationPath));
-        panel.Children.Add(LinkUi.Caption("The verified copy is in the vault. Remove the unchanged original to finish the move, or keep both and close the move. A recreated or changed original is never removed."));
-        var dialog = new ContentDialog
+        panel.Children.Add(new TextBlock { Text = "Vault copy: " + record.DestinationPath, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(LinkUi.Caption(removed
+            ? "The original was removed. Finish the saved connection after checking the vault copy."
+            : "Original recovery bytes are kept on this PC. Review the current original before removing it, or keep both files and close the connection."));
+        var issue = new TextBlock { Name = "PendingMoveStatus", Text = problem ?? string.Empty, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Foreground = LinkUi.Brush("SystemFillColorCriticalBrush"), Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible };
+        var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "Pending move", Content = new ScrollViewer { Content = panel, MaxHeight = 560 }, CloseButtonText = "Done" };
+        void Pick(PendingChoice value)
         {
-            XamlRoot = XamlRoot,
-            Title = "Pending move",
-            Content = panel,
-            PrimaryButtonText = record.Phase == ExternalMovePhase.Removed ? string.Empty : "Remove original",
-            SecondaryButtonText = "Keep both and finish",
-            CloseButtonText = "Later",
+            choice = value;
+            dialog.Hide();
+        }
+        panel.Children.Add(LinkUi.Button("Open destination vault", () => Pick(PendingChoice.Open)));
+        if (!removed && _entries.Any(entry => entry.Id == record.SourceId))
+        {
+            panel.Children.Add(LinkUi.Button("Review original removal…", () => Pick(PendingChoice.Review)));
+        }
+        panel.Children.Add(LinkUi.Button(removed ? "Finish saved connection" : "Keep vault copy and close connection", () => Pick(PendingChoice.Finish)));
+        panel.Children.Add(LinkUi.Caption("The vault note and every copied attachment are checked before the connection is closed. Any remaining original file stays in place."));
+        panel.Children.Add(LinkUi.Button("Save original recovery copy…", () => LinkUi.Fire(ExportPendingAsync())));
+        var original = new TextBlock
+        {
+            Text = ExternalMoveRecovery.RetainedMarkdown(record),
+            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"),
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.Wrap,
         };
-        var choice = await dialog.ShowAsync();
-        try
+        panel.Children.Add(new Expander
         {
-            if (choice == ContentDialogResult.Primary)
-            {
-                var source = await Task.Run(() => _store.Reopen(record.SourceId));
-                var review = await Task.Run(() => ExternalTransfer.PreparePendingMove(root, record, source));
-                if (_snapshot?.Entry.Id == record.SourceId) await CloseAsync();
-                await CommitAsync(root, review);
-            }
-            else if (choice == ContentDialogResult.Secondary)
-            {
-                await Task.Run(() => ExternalTransfer.FinishPendingMove(root, record, _store, _moves));
-                if (_snapshot?.Entry.Id == record.SourceId) await CloseAsync();
-                RenderDetail();
-                Reload();
-            }
-        }
-        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+            Header = "Retained original Markdown",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = new ScrollViewer { Content = original, MaxHeight = 160 },
+        });
+        var discard = LinkUi.Button("Discard recovery record…", () => Pick(PendingChoice.Discard));
+        discard.Foreground = LinkUi.Brush("SystemFillColorCriticalBrush");
+        panel.Children.Add(discard);
+        panel.Children.Add(issue);
+
+        async Task ExportPendingAsync()
         {
-            _issue.Text = error.Message;
+            // The save picker is not a dialog, so the sheet stays open.
+            var target = await LinkUi.PickSaveFileAsync(_window, ExternalMoveRecovery.SuggestedName(record), "Markdown", ".md");
+            if (target is null) return;
+            try
+            {
+                await Task.Run(() => ExternalMoveRecovery.ExportOriginal(record, target, _store, _moves));
+                issue.Text = "Recovery copy saved to " + target;
+                issue.Foreground = LinkUi.Brush("TextFillColorSecondaryBrush");
+            }
+            catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+            {
+                issue.Text = error.Message;
+                issue.Foreground = LinkUi.Brush("SystemFillColorCriticalBrush");
+            }
+            issue.Visibility = Visibility.Visible;
         }
+
+        await dialog.ShowAsync();
+        return choice;
     }
 
     /// <summary>UI tests: connect a file without a picker.</summary>

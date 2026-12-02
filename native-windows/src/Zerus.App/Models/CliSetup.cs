@@ -5,6 +5,14 @@ namespace Zerus.App.Models;
 /// <summary>An agent whose skill folder can receive the Zerus skill (MacCLIAgent).</summary>
 internal sealed record CliAgent(string Label, string Directory);
 
+/// <summary>An installed copy compared with the bundled bytes (MacCLIStatus matches/installed).</summary>
+internal enum CliInstallState
+{
+    Missing,
+    Matches,
+    Differs,
+}
+
 /// <summary>
 /// The "CLI &amp; agents" settings (macOS MacCLIInstaller / MacCLISetup):
 /// install the bundled <c>zerus.exe</c> for the current user, install the
@@ -22,10 +30,37 @@ internal static class CliSetup
 
     private static string Bundled(string name) => Path.Combine(AppContext.BaseDirectory, "Assets", "CLI", name);
 
-    private static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    /// <summary>UI tests (<c>ZERUS_TEST_CLI_HOME</c>) install into a scratch
+    /// folder and never change the user PATH.</summary>
+    private static string? TestHome => App.Automation ? Environment.GetEnvironmentVariable("ZERUS_TEST_CLI_HOME") is { Length: > 0 } home ? home : Path.Combine(Path.GetTempPath(), "zerus-test-cli-home") : null;
+
+    private static string Home => TestHome ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     /// <summary>Where the CLI is installed for this user (on the user PATH).</summary>
-    public static string InstallDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Zerus", "bin");
+    public static string InstallDirectory => TestHome is { } home ? Path.Combine(home, "bin")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Zerus", "bin");
+
+    public static string ExecutablePath => Path.Combine(InstallDirectory, "zerus.exe");
+
+    public static CliInstallState ExecutableState() => State(ExecutablePath, Bundled("zerus.exe"));
+
+    public static CliInstallState SkillState(CliAgent agent) => State(SkillPath(agent), Bundled("SKILL.md"));
+
+    private static CliInstallState State(string installed, string bundled)
+    {
+        if (!File.Exists(installed)) return CliInstallState.Missing;
+        try
+        {
+            return File.ReadAllBytes(installed).AsSpan().SequenceEqual(File.ReadAllBytes(bundled)) ? CliInstallState.Matches : CliInstallState.Differs;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return CliInstallState.Differs;
+        }
+    }
+
+    /// <summary>"Export skill…" (MacCLIInstaller .export): the bundled SKILL.md saved where the user chose.</summary>
+    public static void ExportSkill(string path) => File.Copy(Bundled("SKILL.md"), path, overwrite: true);
 
     public static bool ExecutableBundled => File.Exists(Bundled("zerus.exe"));
 
@@ -66,8 +101,8 @@ internal static class CliSetup
     public static void InstallExecutable()
     {
         Directory.CreateDirectory(InstallDirectory);
-        File.Copy(Bundled("zerus.exe"), Path.Combine(InstallDirectory, "zerus.exe"), overwrite: true);
-        if (!OnUserPath())
+        File.Copy(Bundled("zerus.exe"), ExecutablePath, overwrite: true);
+        if (TestHome is null && !OnUserPath())
         {
             var current = Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) ?? string.Empty;
             var updated = current.Length == 0 ? InstallDirectory : current.TrimEnd(';') + ";" + InstallDirectory;

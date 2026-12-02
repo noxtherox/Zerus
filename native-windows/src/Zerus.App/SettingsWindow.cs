@@ -34,12 +34,13 @@ internal sealed partial class SettingsWindow : Window
             IsPaneToggleButtonVisible = false,
             Content = _scroller,
         };
-        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", ""), ("New notes", ""), ("Properties pane", ""), ("Maintenance", ""), ("Version history", ""), ("CLI & agents", "") })
+        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", ""), ("New notes", ""), ("Properties pane", ""), ("Maintenance", ""), ("Version history", ""), ("On-device AI", ""), ("CLI & agents", "") })
         {
             navigation.MenuItems.Add(new NavigationViewItem { Content = name, Tag = name, Icon = new FontIcon { Glyph = glyph } });
         }
         navigation.SelectionChanged += (_, args) => Show((args.SelectedItem as NavigationViewItem)?.Tag as string ?? "General");
         navigation.SelectedItem = navigation.MenuItems[0];
+        _navigation = navigation;
         // Interface zoom scales the whole settings window (no drawn title bar here).
         Content = InterfaceScale.Host(navigation);
         ApplyTheme();
@@ -96,7 +97,8 @@ internal sealed partial class SettingsWindow : Window
                 case "Properties pane": BuildPropertiesPane(panel); break;
                 case "Maintenance": BuildMaintenance(panel); break;
                 case "Version history": BuildVersionHistory(panel); break;
-            case "CLI & agents": BuildCli(panel); break;
+                case "On-device AI": BuildOnDeviceAI(panel); break;
+                case "CLI & agents": BuildCli(panel); break;
                 default: BuildGeneral(panel); break;
             }
         }
@@ -298,20 +300,93 @@ internal sealed partial class SettingsWindow : Window
             }
         };
         Row(panel, "Default folder", "Where New Note puts notes when no folder is selected. Automatic uses an Inbox folder if there is one, else Notes.", box);
+
+        // MacNewNoteSettingsView: type a folder that may not exist yet.
+        var typed = new TextBox { PlaceholderText = "Folder name, such as Notes or Work/Projects", MinWidth = 260 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(typed, "New folder");
+        var use = new Button { Content = "Use Folder", IsEnabled = false };
+        typed.TextChanged += (_, _) => use.IsEnabled = typed.Text.Trim().Length > 0;
+        void UseTyped()
+        {
+            try
+            {
+                var folder = Zerus.Core.NoteOperations.CleanDefaultFolder(typed.Text);
+                Zerus.Core.NoteOperations.SetDefaultNoteFolder(vault.Root, folder);
+                var existing = box.Items.OfType<ComboBoxItem>().FirstOrDefault(item => item.Tag as string == folder);
+                if (existing is null)
+                {
+                    existing = new ComboBoxItem { Content = folder + " (new folder)", Tag = folder };
+                    box.Items.Add(existing);
+                }
+                box.SelectedItem = existing;
+                typed.Text = string.Empty;
+                issue.Text = "Saved in this vault (.zerus/note-defaults.json), shared with your other devices.";
+            }
+            catch (Exception error) when (error is Zerus.Core.NoteOperationException or IOException or UnauthorizedAccessException or Zerus.Core.EditException)
+            {
+                issue.Text = error.Message;
+            }
+        }
+        use.Click += (_, _) => UseTyped();
+        typed.KeyDown += (_, args) =>
+        {
+            if (args.Key != Windows.System.VirtualKey.Enter || typed.Text.Trim().Length == 0) return;
+            args.Handled = true;
+            UseTyped();
+        };
+        var custom = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        custom.Children.Add(typed);
+        custom.Children.Add(use);
+        Row(panel, "New folder", "Saved in this vault and shared by all your devices. A folder that does not exist yet is created when a note is first saved there. When you are browsing a folder, new notes stay in that folder. Explicit destinations such as Create linked note take precedence.", custom);
         panel.Children.Add(issue);
+    }
+
+    /// <summary>MacCLISettingsView's button titles: Install…, Update… (different bytes) or Reinstall… (same bytes).</summary>
+    private static string CliButton(Models.CliInstallState state, string? noun)
+    {
+        var verb = state switch { Models.CliInstallState.Matches => "Reinstall", Models.CliInstallState.Differs => "Update", _ => "Install" };
+        return noun is null ? verb + "…" : verb + " " + noun + "…";
+    }
+
+    /// <summary>The install review (MacCLIInstallReview): the destination, and
+    /// whether it creates the file or replaces an existing one.</summary>
+    private static async Task<bool> ReviewInstallAsync(XamlRoot root, string label, string destination, bool replaces, string? note)
+    {
+        var text = destination + (replaces ? "\nReplaces the existing file. Any custom changes to that file will be replaced." : "\nCreates this file on this PC.")
+            + (note is null ? string.Empty : "\n" + note);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = "Install " + label + "?",
+            Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            PrimaryButtonText = replaces ? "Replace existing file" : "Install",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        try
+        {
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            return false;
+        }
     }
 
     private static void BuildCli(StackPanel panel)
     {
         Header(panel, "Zerus CLI");
         var status = Caption(Models.CliSetup.ExecutableStatus());
-        var install = new Button { Content = "Install for this user", IsEnabled = Models.CliSetup.ExecutableBundled };
-        install.Click += (_, _) =>
+        var install = new Button { Content = CliButton(Models.CliSetup.ExecutableState(), "CLI"), IsEnabled = Models.CliSetup.ExecutableBundled };
+        install.Click += async (_, _) =>
         {
+            var existing = Models.CliSetup.ExecutableState() != Models.CliInstallState.Missing;
+            if (!await ReviewInstallAsync(install.XamlRoot, "Zerus CLI", Models.CliSetup.ExecutablePath, existing, "Adds its folder to your user PATH if needed.")) return;
             try
             {
                 Models.CliSetup.InstallExecutable();
-                status.Text = Models.CliSetup.ExecutableStatus() + " · open a new terminal to use `zerus`.";
+                status.Text = "Zerus CLI installed at " + Models.CliSetup.ExecutablePath + " · open a new terminal to use `zerus`.";
+                install.Content = CliButton(Models.CliSetup.ExecutableState(), "CLI");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -326,13 +401,17 @@ internal sealed partial class SettingsWindow : Window
         foreach (var agent in Models.CliSetup.Agents)
         {
             var state = Caption(Models.CliSetup.SkillStatus(agent));
-            var button = new Button { Content = "Install skill" };
-            button.Click += (_, _) =>
+            var button = new Button { Content = CliButton(Models.CliSetup.SkillState(agent), null) };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "Install " + agent.Label + " skill");
+            button.Click += async (_, _) =>
             {
+                var path = Models.CliSetup.SkillPath(agent);
+                if (!await ReviewInstallAsync(button.XamlRoot, agent.Label + " skill", path, File.Exists(path), null)) return;
                 try
                 {
                     Models.CliSetup.InstallSkill(agent);
-                    state.Text = Models.CliSetup.SkillStatus(agent);
+                    state.Text = agent.Label + " skill installed at " + path;
+                    button.Content = CliButton(Models.CliSetup.SkillState(agent), null);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
@@ -344,6 +423,25 @@ internal sealed partial class SettingsWindow : Window
             controls.Children.Add(button);
             Row(panel, agent.Label, Models.CliSetup.SkillPath(agent), controls);
         }
+        var exported = Caption(string.Empty);
+        var export = new Button { Content = "Export skill…" };
+        export.Click += async (_, _) =>
+        {
+            if (export.XamlRoot?.ContentIslandEnvironment?.AppWindowId is not { } window) return;
+            var path = await Links.LinkUi.PickSaveFileAsync(window, "zerus-skill", "Markdown", ".md");
+            if (path is null) return;
+            try
+            {
+                Models.CliSetup.ExportSkill(path);
+                exported.Text = "Skill exported to " + path;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                exported.Text = error.Message;
+            }
+        };
+        Row(panel, "Export skill", "Saves the Zerus skill as a Markdown file for another agent.", export);
+        panel.Children.Add(exported);
 
         Header(panel, "This vault");
         if (Vault?.Invoke() is not { } vault)

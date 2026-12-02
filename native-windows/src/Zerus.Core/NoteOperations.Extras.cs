@@ -70,6 +70,12 @@ public static partial class NoteOperations
     /// <c>.zerus/note-defaults.json</c> keeping unknown keys, <c>version</c> 1,
     /// written pretty-printed with sorted keys like JSONSerialization; null
     /// removes the saved folder.</summary>
+    /// <summary>NativeDefaultNoteFolder.clean: a typed folder path, trimmed;
+    /// the folder need not exist yet (it is created when a note is first saved there).</summary>
+    public static string CleanDefaultFolder(string input) =>
+        ValidFolder(AppleText.TrimWhitespaceAndNewlines(input ?? string.Empty))
+        ?? throw new NoteOperationException("Use a folder path such as Work/Projects, with up to eight folder names. Hidden folders, assets, empty names, colons and backslashes are unavailable.");
+
     public static void SetDefaultNoteFolder(string root, string? folder)
     {
         if (folder is not null && ValidFolder(folder) is null)
@@ -272,11 +278,15 @@ public static partial class NoteOperations
     /// <summary>The link the editor inserts for a chosen note: a stable
     /// <c>[[zerus:id|Title]]</c> (or the path without ".md" when the note has
     /// no id), as NoteReference.markdown with an explicit label.</summary>
-    public static string LinkMarkdown(ScannedNote note)
+    public static string LinkMarkdown(ScannedNote note) => LinkMarkdown(note, null);
+
+    /// <summary><see cref="LinkMarkdown(ScannedNote)"/> with other display
+    /// text (the link sheet's "Display text"); empty uses the title.</summary>
+    public static string LinkMarkdown(ScannedNote note, string? label)
     {
         var apple = new AppleNote(note.Path, note.Content);
         var target = apple.StableId is { } id ? "zerus:" + id : (note.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? note.Path[..^3] : note.Path);
-        var title = apple.Title;
+        var title = string.IsNullOrEmpty(label) ? apple.Title : label;
         if (target.IndexOfAny(['[', ']', '|', '\\', '\r', '\n']) >= 0 || title.IndexOfAny(['[', ']', '|', '\\', '\r', '\n', '<', '>', '&']) >= 0)
         {
             return "[" + LinkLabelEscape().Replace(title, @"\$1") + "](" + new AppleReference(target, title, true).FragmentDestination(title) + ")";

@@ -266,6 +266,29 @@ public sealed partial class NoteEditor
         ReplaceBlockText(row, text.Remove(literal.Start, literal.Length).Insert(literal.Start, edited.Markdown));
     }
 
+    /// <summary>Remove image… (MacMarkdown imageAction "remove"): confirms,
+    /// then removes the image's Markdown; the image file itself is kept.</summary>
+    internal async Task RemoveImageAsync(BlockRow row, int sourceStart)
+    {
+        if (_session is not { } session || XamlRoot is null) return;
+        var text = row.Block.Text;
+        var literal = ImageMarkup.Find(text).FirstOrDefault(found => found.Start == sourceStart);
+        if (literal.Image is null) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            RequestedTheme = EditorStyle.Dark ? ElementTheme.Dark : ElementTheme.Light,
+            Title = "Remove image from note?",
+            Content = new TextBlock { Text = "The original image file is kept. You can undo this change in the editor.", TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = "Remove Image",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (!ReferenceEquals(session, _session) || row.Block.Text != text || IndexOf(row) < 0) return;
+        ReplaceBlockText(row, text.Remove(literal.Start, literal.Length));
+    }
+
     // ---- Clipboard ----
 
     /// <summary>Adds the Zerus fragment (Markdown plus the local images it

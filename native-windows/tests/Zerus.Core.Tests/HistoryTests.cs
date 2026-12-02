@@ -127,6 +127,42 @@ public sealed class HistoryTests : IDisposable
     }
 
     [Fact]
+    public void SavedImagesPageEightAtATimeAndRevisionFilesListTheirConnectionAndAttachments()
+    {
+        const string before = "---\nzerus-id: paged-note\n---\n# Note\n";
+        var body = new StringBuilder(before);
+        var hashes = new List<string>();
+        for (var index = 0; index < 10; index++)
+        {
+            var image = new byte[] { 137, 80, 78, 71, (byte)index };
+            WriteBytes($"assets/{index}.png", image);
+            hashes.Add(Hash(image));
+            body.Append(CultureInfo.InvariantCulture, $"![I{index}](assets/{index}.png)\n");
+        }
+        // A repeated image counts once.
+        body.Append("![Again](assets/0.png)\n");
+        Write("Note.md", before);
+        Save("Note.md", body.ToString());
+        var latest = NoteHistory.List(_root, "Note.md").Versions[0];
+        var images = HistorySavedFiles.Images(latest);
+        Assert.Equal(hashes.Select(hash => ".zerus/history/blobs/" + hash), images);
+        Assert.Equal(2, HistorySavedFiles.Pages(images.Count));
+        Assert.Equal(8, HistorySavedFiles.Page(images, 0).Count);
+        Assert.Equal(images.Skip(8), HistorySavedFiles.Page(images, 1));
+        Assert.Equal(images.Skip(8), HistorySavedFiles.Page(images, 5));
+        Assert.Equal(1, HistorySavedFiles.Pages(0));
+
+        const string revision = "---\nzerus-file-id: hub\nzerus-file-name: Report.pdf\nzerus-file-kind: vault\nzerus-file-path: .zerus/revisions/notes/n/files/r-1/0-Report.pdf\nzerus-attachments:\n  - '{\"id\":\"a\",\"kind\":\"vault\",\"name\":\"Plot.png\",\"path\":\".zerus/revisions/notes/n/files/r-1/1-Plot.png\"}'\n  - '{\"id\":\"hub\",\"kind\":\"vault\",\"name\":\"Dup\",\"path\":\"x.pdf\"}'\n---\n# Note\n";
+        var files = HistorySavedFiles.Files(revision);
+        Assert.Equal(["Report.pdf", "Plot.png"], files.Select(file => file.Name));
+        WriteBytes(".zerus/revisions/notes/n/files/r-1/1-Plot.png", [1, 2]);
+        Assert.Equal([1, 2], HistorySavedFiles.Read(_root, files[1]));
+        Assert.Throws<HistoryException>(() => HistorySavedFiles.Read(_root, files[0]));
+        Assert.Throws<HistoryException>(() => HistorySavedFiles.Read(_root, new HistorySavedFile("x", "x", "../outside.txt")));
+        Assert.Throws<HistoryException>(() => HistorySavedFiles.Read(_root, new HistorySavedFile("x", "x", null)));
+    }
+
+    [Fact]
     public void ADeltaNeverSplitsASurrogatePair()
     {
         Assert.Equal((0, "😀", "😁"), HistoryText.Delta("😀", "😁"));
@@ -259,6 +295,69 @@ public sealed class HistoryTests : IDisposable
         var bytes = File.ReadAllBytes(Full(".zerus/history/notes/history-note/web-delta.json"));
         Assert.Contains("\"foreign\":{\"keep\":true}", Encoding.UTF8.GetString(bytes), StringComparison.Ordinal);
         Assert.Contains("\"kept\":true,\"kind\":\"delta\",\"label\":\"Milestone\"", Encoding.UTF8.GetString(bytes), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AReviewedRestoreWritesNothingUntilAppliedAndRefusesANoteChangedSinceTheReview()
+    {
+        const string path = "Note.md";
+        const string historical = "---\nzerus-id: history-note\n---\n# Old\n![Plot](assets/plot.png)\n";
+        const string current = "---\nzerus-id: history-note\nzerus-pinned: true\n---\n# Today\n";
+        var image = new byte[] { 137, 80, 78, 71, 1 };
+        var hash = Hash(image);
+        Write(path, current);
+        WriteBytes(".zerus/history/blobs/" + hash, image);
+        WriteWeb("web-base", WebEntry("web-base", historical, images: [new Dictionary<string, object?>(StringComparer.Ordinal) { ["path"] = "assets/plot.png", ["hash"] = hash, ["extension"] = "png" }]));
+        var version = NoteHistory.List(_root, path).Versions.Single();
+
+        // The preview shows the frozen bytes, never today's file.
+        var preview = NoteHistory.Preview(version);
+        Assert.Contains(".zerus/history/blobs/" + hash, preview, StringComparison.Ordinal);
+        Assert.Equal(image, NoteHistory.FrozenImage(_root, ".zerus/history/blobs/" + hash));
+        Assert.Null(NoteHistory.FrozenImage(_root, "assets/plot.png"));
+        Assert.Null(NoteHistory.FrozenImage(_root, "zerus-history-unavailable:assets/plot.png"));
+        Assert.Null(NoteHistory.FrozenImage(_root, ".zerus/history/blobs/" + Hash("other")));
+
+        var revision = Metadata.ContentRevision(current);
+        var plan = NoteHistory.PrepareRestore(_root, path, version, revision);
+        Assert.Equal(current, plan.Current);
+        Assert.Contains("# Old", plan.Content, StringComparison.Ordinal);
+        Assert.Contains("zerus-pinned: true", plan.Content, StringComparison.Ordinal);
+        var file = Assert.Single(plan.Files);
+        Assert.Matches(@"^assets/restored-[0-9a-f-]{36}\.png$", file.Path);
+        Assert.Equal(image, file.Bytes);
+        Assert.Contains("![Plot](" + file.Path + ")", plan.Content, StringComparison.Ordinal);
+        Assert.Equal(current, Read(path));
+        Assert.False(Directory.Exists(Full("assets")));
+
+        Write(path, current + "Typed after the review\n");
+        Assert.Throws<EditException>(() => NoteHistory.ApplyRestore(_root, plan, Origin));
+        Assert.False(Directory.Exists(Full("assets")));
+        Write(path, current);
+        NoteHistory.ApplyRestore(_root, plan, Origin);
+        Assert.Equal(plan.Content, Read(path));
+        Assert.Equal(image, File.ReadAllBytes(Full(file.Path)));
+    }
+
+    [Fact]
+    public void SaveLabelAndKeepCanUnkeepAVersionAndClearItsLabel()
+    {
+        const string path = "Note.md";
+        Write(path, "---\nzerus-id: history-note\n---\n# Note\nBefore\n");
+        Save(path, "---\nzerus-id: history-note\n---\n# Note\nAfter\n");
+        var version = NoteHistory.List(_root, path).Versions[^1];
+        NoteHistory.Annotate(_root, path, version, kept: true, "  Milestone \n");
+        var kept = NoteHistory.List(_root, path).Versions.Single(entry => entry.Id == version.Id);
+        Assert.True(kept.Kept);
+        Assert.Equal("Milestone", kept.Label);
+        NoteHistory.Annotate(_root, path, kept, kept: false, "Milestone");
+        var unkept = NoteHistory.List(_root, path).Versions.Single(entry => entry.Id == version.Id);
+        Assert.False(unkept.Kept);
+        Assert.Equal("Milestone", unkept.Label);
+        NoteHistory.Annotate(_root, path, unkept, kept: false, "   ");
+        var cleared = NoteHistory.List(_root, path).Versions.Single(entry => entry.Id == version.Id);
+        Assert.Null(cleared.Label);
+        Assert.Contains("\"kept\":false", Encoding.UTF8.GetString(File.ReadAllBytes(Full(cleared.RecordPath!))), StringComparison.Ordinal);
     }
 
     [Fact]

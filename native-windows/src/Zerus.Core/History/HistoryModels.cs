@@ -86,6 +86,28 @@ public sealed class HistoryListing
 
 /// <summary><c>.zerus/history-settings.json</c>: automatic capture and how
 /// many unkept checkpoint families each note keeps (null: unlimited).</summary>
+/// <summary>An image snapshot a reviewed restore copies into the vault.</summary>
+public sealed record HistoryRestoreFile(string Path, byte[] Bytes);
+
+/// <summary>A reviewed restore of an automatic version
+/// (<see cref="NoteHistory.PrepareRestore"/>): nothing is written until
+/// <see cref="NoteHistory.ApplyRestore"/>.</summary>
+public sealed class HistoryRestorePlan
+{
+    public required string NotePath { get; init; }
+    public required HistoryEntry Entry { get; init; }
+    public required string ExpectedRevision { get; init; }
+
+    /// <summary>The note as it is now.</summary>
+    public required string Current { get; init; }
+
+    /// <summary>The note after confirmation.</summary>
+    public required string Content { get; init; }
+
+    /// <summary>New <c>assets/restored-…</c> copies of the version's frozen images.</summary>
+    public required IReadOnlyList<HistoryRestoreFile> Files { get; init; }
+}
+
 public sealed record HistorySettings(bool Enabled, int? CheckpointLimit)
 {
     public static readonly HistorySettings Default = new(true, 10);

@@ -1,0 +1,200 @@
+using System.Runtime.InteropServices;
+using Microsoft.Windows.AI;
+using Microsoft.Windows.AI.Text;
+using Zerus.Core.LocalAI;
+
+namespace Zerus.App.LocalAI;
+
+/// <summary>Where on-device AI stands on this PC.</summary>
+internal enum OnDeviceAIState
+{
+    /// <summary>Ask, summaries and edits are available.</summary>
+    Ready,
+    /// <summary>The PC supports the Windows language model but it isn't installed yet.</summary>
+    NotInstalled,
+    /// <summary>This copy of Zerus has no package identity (the sparse package isn't registered).</summary>
+    NotRegistered,
+    /// <summary>Turned off in Windows Settings.</summary>
+    DisabledByUser,
+    /// <summary>The PC can't run the model (no NPU or supported GPU, policy, region, OS).</summary>
+    Unsupported,
+}
+
+/// <summary>
+/// On-device AI on Windows (macOS <c>NativeLocalAI</c>). The Mac runs
+/// downloaded MLX models; Windows uses the system language model from the
+/// Windows AI APIs (<c>Microsoft.Windows.AI.Text.LanguageModel</c>, Phi
+/// Silica), which runs on a Copilot+ PC's NPU or a supported GPU. Those APIs
+/// need package identity with the <c>systemAIModels</c> capability, which
+/// this unpackaged app gets only from its registered sparse package
+/// (<c>native-windows/packaging/sparse</c>). Everything is gated on
+/// <see cref="Check"/>, like the Mac gates on <c>canGenerate</c>.
+/// UI tests set <c>ZERUS_TEST_LOCAL_AI</c> to <c>ready</c> (a scripted
+/// model, see <see cref="TestModel"/>) or to a state name.
+/// </summary>
+internal static class OnDeviceAI
+{
+    private static LanguageModel? _model;
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+
+    public static (OnDeviceAIState State, string? Limitation) Check()
+    {
+        if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_LOCAL_AI") is { Length: > 0 } test)
+        {
+            var state = Enum.TryParse<OnDeviceAIState>(test, ignoreCase: true, out var parsed) ? parsed : OnDeviceAIState.NotRegistered;
+            return (state, Limitation(state));
+        }
+        if (!HasPackageIdentity()) return (OnDeviceAIState.NotRegistered, Limitation(OnDeviceAIState.NotRegistered));
+        try
+        {
+            var state = LanguageModel.GetReadyState() switch
+            {
+                AIFeatureReadyState.Ready => OnDeviceAIState.Ready,
+                AIFeatureReadyState.NotReady => OnDeviceAIState.NotInstalled,
+                AIFeatureReadyState.DisabledByUser => OnDeviceAIState.DisabledByUser,
+                AIFeatureReadyState.CapabilityMissing => OnDeviceAIState.NotRegistered,
+                _ => OnDeviceAIState.Unsupported,
+            };
+            return (state, Limitation(state));
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or UnauthorizedAccessException or TypeLoadException or NotSupportedException or ArgumentException)
+        {
+            App.Log(error);
+            return (OnDeviceAIState.Unsupported, Limitation(OnDeviceAIState.Unsupported));
+        }
+    }
+
+    public static bool CanGenerate => Check().State == OnDeviceAIState.Ready;
+
+    private static (DateTime At, bool Ready) _cached;
+
+    /// <summary><see cref="CanGenerate"/>, re-checked at most every 10 seconds (search runs it per keystroke).</summary>
+    public static bool CanGenerateCached
+    {
+        get
+        {
+            if (DateTime.UtcNow - _cached.At > TimeSpan.FromSeconds(10)) _cached = (DateTime.UtcNow, CanGenerate);
+            return _cached.Ready;
+        }
+    }
+
+    /// <summary>The Mac's limitation wording, adapted to Windows' model.</summary>
+    public static string? Limitation(OnDeviceAIState state) => state switch
+    {
+        OnDeviceAIState.Ready => null,
+        OnDeviceAIState.NotInstalled => "On-device AI isn't set up. Download the Windows language model in On-device AI settings.",
+        OnDeviceAIState.NotRegistered => "On-device AI isn't available in this copy of Zerus. It uses the Windows language model, which needs Zerus to be registered with Windows. Keyword search stays available.",
+        OnDeviceAIState.DisabledByUser => "On-device AI is turned off in Windows Settings (Privacy & security › Text and image generation). Keyword search stays available.",
+        _ => "On-device AI isn't supported on this device. Keyword search stays available.",
+    };
+
+    /// <summary>Installs the language model through Windows Update (after the user agreed).</summary>
+    public static async Task<string?> InstallAsync()
+    {
+        try
+        {
+            var result = await LanguageModel.EnsureReadyAsync();
+            return result.Status == AIFeatureReadyResultState.Success ? null
+                : result.ErrorDisplayText is { Length: > 0 } text ? text : "The language model couldn't be installed. Try again later.";
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return error.Message;
+        }
+    }
+
+    /// <summary>The model for the pipelines (a scripted one under UI tests).</summary>
+    public static ILocalLanguageModel Model() =>
+        App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_LOCAL_AI") is { Length: > 0 } ? new TestModel() : new WindowsModel();
+
+    private sealed class WindowsModel : ILocalLanguageModel
+    {
+        public async Task<string> GenerateAsync(string system, string user, string? schema, CancellationToken cancellation)
+        {
+            await Gate.WaitAsync(cancellation);
+            try
+            {
+                _model ??= await LanguageModel.CreateAsync();
+                var prompt = system + "\n\n" + user;
+                if (schema is null)
+                {
+                    var operation = _model.GenerateResponseAsync(prompt);
+                    using var registration = cancellation.Register(operation.Cancel);
+                    var result = await operation;
+                    cancellation.ThrowIfCancellationRequested();
+                    return result.Status == LanguageModelResponseStatus.Complete ? result.Text : throw Failure(result.Status.ToString());
+                }
+                else
+                {
+                    // Constrained to the schema, like the Mac's grammar-constrained MLX decoding.
+                    var operation = _model.GenerateStructuredJsonResponseAsync(prompt, schema);
+                    using var registration = cancellation.Register(operation.Cancel);
+                    var result = await operation;
+                    cancellation.ThrowIfCancellationRequested();
+                    return result.Status == GenerateStructuredJsonResponseStatus.Complete ? result.Text
+                        : result.Status == GenerateStructuredJsonResponseStatus.CompleteWithInvalidStructure ? throw LocalAIException.InvalidOutput()
+                        : throw Failure(result.Status.ToString());
+                }
+            }
+            catch (Exception error) when (error is COMException or InvalidOperationException)
+            {
+                throw new LocalAIException("The on-device model couldn't answer: " + error.Message);
+            }
+            finally
+            {
+                Gate.Release();
+            }
+        }
+
+        private static LocalAIException Failure(string status) => new(status switch
+        {
+            "PromptLargerThanContext" => "The note is too long for the on-device model. Try a shorter note or selection.",
+            "BlockedByPolicy" or "PromptBlockedByContentModeration" or "ResponseBlockedByContentModeration" => "The on-device model declined this request. Try rephrasing.",
+            "UnsupportedLanguage" or "LanguageMismatch" => "The on-device model doesn't support this language yet.",
+            _ => "The on-device model couldn't answer (" + status + "). Try again.",
+        });
+    }
+
+    /// <summary>UI tests: deterministic replies chosen from the prompt.</summary>
+    private sealed class TestModel : ILocalLanguageModel
+    {
+        public async Task<string> GenerateAsync(string system, string user, string? schema, CancellationToken cancellation)
+        {
+            await Task.Delay(300, cancellation);
+            if (schema is null) return "Test summary of the note.";
+            if (schema.Contains("\"intent\"", StringComparison.Ordinal))
+            {
+                return user.StartsWith("Summarize", StringComparison.OrdinalIgnoreCase) ? "{\"intent\":\"summarize\"}"
+                    : user.StartsWith("Change", StringComparison.OrdinalIgnoreCase) ? "{\"intent\":\"edit\"}"
+                    : "{\"intent\":\"ask\"}";
+            }
+            if (schema.Contains("\"evidence\"", StringComparison.Ordinal))
+            {
+                var id = user.Split("<note id=\"", 2) is [_, var rest] ? rest[..rest.IndexOf('"', StringComparison.Ordinal)] : "n1";
+                var line = user.Split('\n').FirstOrDefault(text => text.StartsWith("Launch", StringComparison.Ordinal)) ?? string.Empty;
+                return "{\"evidence\":[" + Json(line) + "],\"answer\":\"Test answer.\",\"found\":" + (line.Length > 0 ? "true" : "false") + ",\"sources\":[" + Json(id) + "]}";
+            }
+            if (schema.Contains("\"edits\"", StringComparison.Ordinal))
+            {
+                var first = user.Split('\n').FirstOrDefault(text => text.StartsWith("# ", StringComparison.Ordinal)) ?? "# ";
+                first = first.TrimEnd((char)13);
+                return "{\"edits\":[{\"find\":" + Json(first) + ",\"replace\":" + Json(first + " (edited)") + "}]}";
+            }
+            if (schema.Contains("\"ops\"", StringComparison.Ordinal)) return "{\"ops\":[{\"op\":\"set\",\"key\":\"status\",\"value\":[\"done\"]}]}";
+            if (schema.Contains("\"title\"", StringComparison.Ordinal)) return "{\"title\":\"AI test note\",\"body\":\"- First point\"}";
+            return "{\"text\":\"Test text from the model.\"}";
+        }
+
+        private static string Json(string value) => System.Text.Json.JsonEncodedText.Encode(value.TrimEnd('\r')).ToString() is var encoded ? "\"" + encoded + "\"" : string.Empty;
+    }
+
+    private static unsafe bool HasPackageIdentity()
+    {
+        uint length = 0;
+        // APPMODEL_ERROR_NO_PACKAGE (15700): the process has no package identity.
+        return GetCurrentPackageFullName(ref length, null) != 15700;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern unsafe int GetCurrentPackageFullName(ref uint length, char* name);
+}

@@ -20,6 +20,7 @@ public sealed class SearchEngine
     private readonly Dictionary<string, int> _stableCounts = new(StringComparer.Ordinal);
     private List<Indexed> _tasks = [];
     private List<Indexed> _files = [];
+    private List<Indexed> _external = [];
     private bool _identitiesChanged;
 
     /// <summary>The number of indexed (non-Trash) items.</summary>
@@ -29,7 +30,7 @@ public sealed class SearchEngine
         {
             lock (_gate)
             {
-                return _notes.Values.Count(entry => entry.Index is not null) + _tasks.Count + _files.Count;
+                return _notes.Values.Count(entry => entry.Index is not null) + _tasks.Count + _files.Count + _external.Count;
             }
         }
     }
@@ -110,6 +111,17 @@ public sealed class SearchEngine
         }
     }
 
+    /// <summary>Replaces the indexed external notes (<c>replaceExternal</c>).</summary>
+    public void ReplaceExternal(IReadOnlyList<SearchExternalSource> notes)
+    {
+        ArgumentNullException.ThrowIfNull(notes);
+        var next = notes.Select(note => new Indexed(ExternalItem(note))).ToList();
+        lock (_gate)
+        {
+            _external = next;
+        }
+    }
+
     /// <summary>
     /// <c>NativeSearchEngine.search</c>. With an empty query and no filters it
     /// lists <paramref name="recent"/> visits (most recent first) instead of
@@ -178,6 +190,7 @@ public sealed class SearchEngine
         }
         foreach (var task in _tasks) yield return task;
         foreach (var file in _files) yield return file;
+        foreach (var note in _external) yield return note;
     }
 
     private static bool Passes(SearchItem item, SearchFilters filters, long cutoff, string normalizedValue)
@@ -364,6 +377,31 @@ public sealed class SearchEngine
         return new string(chars);
     }
 
+    /// <summary><c>NativeSearch.externalItems</c>.</summary>
+    private static SearchItem ExternalItem(SearchExternalSource source)
+    {
+        var note = new AppleNote(source.Name, source.Content ?? string.Empty);
+        var (properties, excerpts) = NoteEntry.Fields(note);
+        return new SearchItem
+        {
+            Id = "external:" + source.Id.ToString("D").ToUpperInvariant(),
+            Kind = SearchKind.External,
+            Target = SearchTarget.External,
+            TargetId = source.Id.ToString("D"),
+            Title = note.Title,
+            Text = (source.Content ?? string.Empty) + "\n" + source.Name + "\n" + source.Path,
+            Location = "External notes · " + source.Parent,
+            Folder = source.Parent,
+            ModifiedMs = source.ModifiedMs,
+            Archived = string.Equals(note.Property("zerus-archived")?.ToLowerInvariant(), "true", StringComparison.Ordinal),
+            Draft = source.Draft,
+            Properties = properties,
+            PropertyExcerpts = excerpts,
+            Preview = source.Content is null ? source.Issue ?? "Checking the selected file…" : SearchPreview.Text(note.Body, null),
+            Issue = source.Issue,
+        };
+    }
+
     private static SearchItem FileItem(SearchFileSource file)
     {
         var slash = file.Path.LastIndexOf('/');
@@ -443,7 +481,7 @@ public sealed class SearchEngine
         }
 
         /// <summary><c>NativeSearch.fields</c>.</summary>
-        private static (Dictionary<string, IReadOnlyList<string>>, List<string>) Fields(AppleNote note)
+        internal static (Dictionary<string, IReadOnlyList<string>>, List<string>) Fields(AppleNote note)
         {
             var properties = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
             var excerpts = new List<string>();

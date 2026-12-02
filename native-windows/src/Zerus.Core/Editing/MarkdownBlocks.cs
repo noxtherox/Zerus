@@ -163,6 +163,11 @@ public sealed class Block
 
     internal void MarkDirty() => Original = null;
 
+    /// <summary>This code block's Markdown with other body text (part of it
+    /// selected): same fence, language, indentation and quote.</summary>
+    internal string CodeSource(string text) =>
+        new Block(Kind, Prefix, text, Ending, null) { ClosingFence = ClosingFence, CodeIndent = CodeIndent, InnerNewline = InnerNewline, Quote = Quote }.Source;
+
     internal static Block Code(string openingLine, string openingEnding, string text, string? closing, string ending, string innerNewline, string? original) =>
         new(BlockKind.Code, openingLine + openingEnding, text, ending, original) { ClosingFence = closing, InnerNewline = innerNewline };
 

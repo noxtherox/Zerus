@@ -338,7 +338,7 @@ as features land. Highlights so far: tabs and back/forward, Search Everything,
 the inspector (typed properties, outline, backlinks), Tasks, version history
 (shared with Mac and iPhone), folder operations, rename/move with link and
 relation maintenance, settings (appearance, palettes, typography, default
-folder, CLI and agent skills), note link completion, find and replace, code
+folder, CLI and agent skills, on-device AI), note link completion, find and replace, code
 highlighting, image paste/attach/zoom, and live updates from sync.
 
 Shared vault data is written byte-for-byte like the Apple apps (JSON through
@@ -356,7 +356,9 @@ with UI Automation patterns (Invoke, Selection, Toggle, Value), and capture
 with `PrintWindow`. Layout of content made visible after startup may not run
 in a window that was never activated; check state through UI Automation and
 the files on disk, or open views at startup for screenshots
-(`ZERUS_TEST_SEARCH=<query>` opens Search Everything). Under automation the
+(`ZERUS_TEST_SEARCH=<query>` opens Search Everything; adding
+`ZERUS_TEST_SEARCH_OPEN=<target or title>`, such as `External`, then opens
+the first matching result through the click path). Under automation the
 app is multi-instance unless `ZERUS_SINGLE_INSTANCE_KEY` names a test-only
 instance key, and the file association writes only below
 `HKCU\<ZERUS_TEST_REGISTRY_ROOT>`, which must start with
@@ -366,6 +368,41 @@ Settings, `ZERUS_TEST_GOOGLE_DRIVE` stands in for Google Drive for
 desktop's folder, and `ZERUS_TEST_HTML_DOWNLOAD="<data: URL>|<name>"`
 starts that download from a loaded Full HTML preview (its web content is
 not reachable through UIA; http(s) URLs load in a child frame).
+`ZERUS_TEST_LOCAL_AI=ready` swaps the Windows language model for a scripted
+one (any other state name, such as `NotInstalled`, forces that state), and
+`ZERUS_TEST_CLI_HOME` (default `%TEMP%\zerus-test-cli-home`) receives CLI and
+agent-skill installs; the user PATH is never changed under automation.
+
+## On-device AI and the sparse package
+
+On-device AI (Ask Your Notes with Ctrl+J or Ctrl+Enter in Search Everything,
+Summarize, Rewrite, Edit, Add to Note, Change Properties, New Note with AI)
+ports the Mac's prompts and pipelines (`Zerus.Core/LocalAI`). The Mac runs
+downloaded MLX models; Windows uses the system language model from the Windows
+AI APIs (`Microsoft.Windows.AI.Text.LanguageModel`, in Windows App SDK 2.7;
+no Limited Access Feature token is needed with this SDK). Everything is gated
+on `OnDeviceAI.Check()`; when it isn't Ready, the toolbar menu and Settings ›
+On-device AI show the reason instead.
+
+The model needs all of:
+
+- package identity with the `systemAIModels` capability. This app is
+  unpackaged, so it needs the sparse package in
+  `native-windows/packaging/sparse/AppxManifest.xml`, registered with
+  `Add-AppxPackage -Path <signed .msix> -ExternalLocation <folder with Zerus.exe>`,
+  plus a matching `<msix xmlns="urn:schemas-microsoft-com:msix.v1"
+  publisher="CN=..." packageName="Zerus.Notes.Native" applicationId="Zerus" />`
+  element in `src/Zerus.App/app.manifest`. The sparse package must be signed
+  with a certificate the PC trusts. Neither step has been taken on the
+  development PC: registering it needs the user's approval;
+- a Copilot+ PC (NPU), or a supported GPU with the IHV driver (GPU support
+  currently needs Developer Mode and an Insider build); not offered in China;
+- the model installed (Settings › On-device AI › Download Model, through
+  Windows Update) and not turned off in Windows privacy settings.
+
+Without identity the app reports "On-device AI isn't available in this copy
+of Zerus…" and keyword search keeps working. Generation through the real model
+has not been verified yet; UI flows are verified with the scripted model.
 
 ## Roadmap
 

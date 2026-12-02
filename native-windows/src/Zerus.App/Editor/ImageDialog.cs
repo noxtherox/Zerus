@@ -28,14 +28,29 @@ internal static class ImageDialog
         addressRow.Children.Add(address);
         Grid.SetColumn(choose, 1);
         addressRow.Children.Add(choose);
+        // Keep aspect ratio (MacImageEditView keepRatio): on unless a height
+        // was set; the height is then disabled and saved as automatic.
+        var keepRatio = new CheckBox { Content = "Keep aspect ratio", IsChecked = current?.Height is null };
+        height.IsEnabled = keepRatio.IsChecked != true;
+        keepRatio.Checked += (_, _) => height.IsEnabled = false;
+        keepRatio.Unchecked += (_, _) => height.IsEnabled = true;
+        var automatic = new Button { Content = "Automatic size", VerticalAlignment = VerticalAlignment.Bottom };
+        automatic.Click += (_, _) =>
+        {
+            width.Text = string.Empty;
+            height.Text = string.Empty;
+            keepRatio.IsChecked = true;
+        };
         var size = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         size.Children.Add(width);
         size.Children.Add(height);
+        size.Children.Add(automatic);
         var panel = new StackPanel { Spacing = 10, MinWidth = 380 };
         panel.Children.Add(addressRow);
         panel.Children.Add(caption);
         panel.Children.Add(title);
         panel.Children.Add(size);
+        panel.Children.Add(keepRatio);
         panel.Children.Add(new TextBlock { Text = "Leave size blank for automatic sizing. The original image file is kept.", FontSize = 12, Opacity = 0.7, TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(issue);
         choose.Click += async (_, _) =>
@@ -59,6 +74,7 @@ internal static class ImageDialog
         var dialog = new ContentDialog
         {
             XamlRoot = owner.XamlRoot,
+            RequestedTheme = EditorStyle.Dark ? ElementTheme.Dark : ElementTheme.Light,
             Title = current is null ? "Insert image" : "Edit image",
             Content = panel,
             PrimaryButtonText = current is null ? "Insert" : "Save",
@@ -78,7 +94,8 @@ internal static class ImageDialog
                 return null;
             }
             var w = Dimension(width.Text, out var widthValid);
-            var h = Dimension(height.Text, out var heightValid);
+            var heightValid = true;
+            var h = keepRatio.IsChecked == true ? null : Dimension(height.Text, out heightValid);
             var image = new ImageMarkup(address.Text.Trim(), caption.Text, title.Text, w, h);
             var problem = !widthValid || !heightValid ? "Enter a whole-number size from 1 to 8192, or leave it blank for automatic sizing." : image.Problem();
             if (problem is not null)

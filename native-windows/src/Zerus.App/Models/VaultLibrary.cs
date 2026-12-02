@@ -292,6 +292,11 @@ public sealed class VaultLibrary
     {
         target = target.Split('#')[0].Trim().Replace('\\', '/');
         if (target.Length == 0) return null;
+        // A stable link (NoteReference "zerus:<id>") names the note's id.
+        if (target.StartsWith("zerus:", StringComparison.Ordinal))
+        {
+            return Guid.TryParse(target[6..], out var id) ? Notes.FirstOrDefault(note => note.Id == id) : null;
+        }
         var withExtension = target.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? target : target + ".md";
         return Notes.FirstOrDefault(note => note.Path.Equals(withExtension, StringComparison.OrdinalIgnoreCase))
             ?? Notes.FirstOrDefault(note => note.Path.EndsWith("/" + withExtension, StringComparison.OrdinalIgnoreCase))

@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.System;
+using Zerus.App.Links;
 using Zerus.App.Models;
 using Zerus.Core;
 using Zerus.Core.Search;
@@ -47,6 +48,7 @@ public sealed partial class MainWindow
         {
             _search.Rebuild(library.All);
             IndexLinksAndFiles(library);
+            IndexExternalNotes();
             try
             {
                 // Tasks are searchable like on the Mac (NativeSearchTaskSource).
@@ -68,12 +70,12 @@ public sealed partial class MainWindow
         if (SearchKind.Items.Count == 0)
         {
             SearchKind.Items.Add(new ComboBoxItem { Content = "Everything", Tag = null });
-            foreach (var kind in new[] { Zerus.Core.Search.SearchKind.Notes, Zerus.Core.Search.SearchKind.Files, Zerus.Core.Search.SearchKind.Links, Zerus.Core.Search.SearchKind.Tasks })
+            foreach (var kind in new[] { Zerus.Core.Search.SearchKind.Notes, Zerus.Core.Search.SearchKind.External, Zerus.Core.Search.SearchKind.Files, Zerus.Core.Search.SearchKind.Links, Zerus.Core.Search.SearchKind.Tasks })
             {
                 SearchKind.Items.Add(new ComboBoxItem { Content = SearchKinds.DisplayName(kind), Tag = kind });
             }
             SearchKind.SelectedIndex = 0;
-            foreach (var (days, label) in new[] { (0, "Any time"), (1, "Today"), (7, "Last 7 days"), (30, "Last 30 days") })
+            foreach (var (days, label) in new[] { (0, "Any time"), (7, "Last 7 days"), (30, "Last 30 days"), (365, "Last year") })
             {
                 SearchDays.Items.Add(new ComboBoxItem { Content = label, Tag = days });
             }
@@ -125,9 +127,15 @@ public sealed partial class MainWindow
                 SearchResults.SelectedIndex = Math.Max(0, SearchResults.SelectedIndex - 1);
                 SearchResults.ScrollIntoView(SearchResults.SelectedItem);
                 break;
+            case VirtualKey.Enter when (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0:
+                // Ctrl+Enter: Ask your notes (MacSearchView localAsk).
+                e.Handled = true;
+                AskFromSearch();
+                break;
             case VirtualKey.Enter:
                 e.Handled = true;
                 if ((SearchResults.SelectedItem as ListViewItem)?.Tag is SearchHit hit) OpenHit(hit);
+                else if ((SearchResults.SelectedItem as ListViewItem)?.Tag is AskRow) AskFromSearch();
                 break;
             case VirtualKey.Escape:
                 e.Handled = true;
@@ -182,8 +190,10 @@ public sealed partial class MainWindow
             row.Children.Add(subtitle);
             SearchResults.Items.Add(new ListViewItem { Content = row, Tag = hit });
         }
+        AddAskRow(SearchQuery.Text);
         if (SearchResults.Items.Count > 0) SearchResults.SelectedIndex = 0;
         else ShowSearchPreview(null);
+        OpenTestSearchResult();
     }
 
     private static TextBlock Highlighted(string text, IReadOnlyList<Zerus.Core.Search.TextRange> ranges, bool bold)
@@ -205,9 +215,13 @@ public sealed partial class MainWindow
     private void SearchResults_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
         ShowSearchPreview((SearchResults.SelectedItem as ListViewItem)?.Tag as SearchHit);
 
-    private void SearchResults_ItemClick(object sender, ItemClickEventArgs e)
+    private void SearchResults_ItemClick(object sender, ItemClickEventArgs e) => OpenSearchRow(e.ClickedItem);
+
+    /// <summary>A clicked result row (also the <c>ZERUS_TEST_SEARCH_OPEN</c> hook).</summary>
+    private void OpenSearchRow(object? item)
     {
-        if ((e.ClickedItem as ListViewItem)?.Tag is SearchHit hit) OpenHit(hit);
+        if ((item as ListViewItem)?.Tag is SearchHit hit) OpenHit(hit);
+        else if ((item as ListViewItem)?.Tag is AskRow) AskFromSearch();
     }
 
     private void ShowSearchPreview(SearchHit? hit)
@@ -230,6 +244,9 @@ public sealed partial class MainWindow
         {
             case SearchTarget.Note:
                 ActivateNotePath(hit.Item.TargetId);
+                break;
+            case SearchTarget.External:
+                LinkUi.Fire(ShowExternalHitAsync(hit.Item.TargetId));
                 break;
             case SearchTarget.Task:
                 if (FolderList.ItemsSource is BindableItems folders && folders.OfType<FolderItem>().FirstOrDefault(item => item.Kind == CollectionKind.Tasks) is { } tasks)

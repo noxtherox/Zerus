@@ -27,7 +27,7 @@ internal sealed partial class ImageViewerWindow : Window
         {
             Content = picture,
             ZoomMode = ZoomMode.Enabled,
-            MinZoomFactor = 0.05f,
+            MinZoomFactor = 0.1f, // ScrollViewer rejects less than 0.1 (E_INVALIDARG)
             MaxZoomFactor = 8,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,

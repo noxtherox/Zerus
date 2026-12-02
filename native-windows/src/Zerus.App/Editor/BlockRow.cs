@@ -293,15 +293,28 @@ internal sealed partial class BlockRow : Grid
         }
         var start = run.SourceOffsets.Length > 0 ? run.SourceOffsets[0] : -1;
         var markup = ImageMarkup.Find(Block.Text).FirstOrDefault(found => found.Start == start).Image;
+        // The Mac's image menu (MacMarkdown menu(for:)): Expand image, then
+        // Edit image… and Remove image… in an editable note.
+        var menu = new MenuFlyout();
+        var expand = new MenuFlyoutItem { Text = "Expand Image", IsEnabled = false };
+        expand.Click += (_, _) =>
+        {
+            // Opened after the menu closes (a window can't be created inside its click).
+            if (host.Tag is NoteImage loaded) DispatcherQueue.TryEnqueue(() => new ImageViewerWindow(loaded, caption is "image" or "" ? "Image" : caption).Show());
+        };
+        menu.Items.Add(expand);
+        menu.Opening += (_, _) => expand.IsEnabled = host.Tag is NoteImage;
         if (markup is not null && Block.IsEditable)
         {
             // Edit image… (MacImageEditView): address, description, title, size.
-            var menu = new MenuFlyout();
             var edit = new MenuFlyoutItem { Text = "Edit Image…" };
             edit.Click += async (_, _) => await _editor.EditImageAsync(this, start);
             menu.Items.Add(edit);
-            host.ContextFlyout = menu;
+            var remove = new MenuFlyoutItem { Text = "Remove Image…" };
+            remove.Click += async (_, _) => await _editor.RemoveImageAsync(this, start);
+            menu.Items.Add(remove);
         }
+        host.ContextFlyout = menu;
         _ = LoadImageAsync(host, run.Target!, caption, session, markup, start);
         return host;
     }
@@ -328,6 +341,7 @@ internal sealed partial class BlockRow : Grid
             return;
         }
         var scale = host.XamlRoot?.RasterizationScale ?? 1;
+        host.Tag = image;
         host.CornerRadius = new CornerRadius(6);
         var picture = new Image
         {
@@ -439,7 +453,7 @@ internal sealed partial class BlockRow : Grid
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (_textBox is null && IsDown(VirtualKey.Shift) && _editor.ExtendSelectionTo(this))
+        if (_textBox is null && IsDown(VirtualKey.Shift) && _editor.ExtendSelectionTo(this, SourceOffsetAt(e)))
         {
             e.Handled = true;
             return;
@@ -460,6 +474,16 @@ internal sealed partial class BlockRow : Grid
                 if (display >= 0)
                 {
                     var link = LinkAt(display);
+                    if (link is not null && e.GetCurrentPoint(this).Properties.IsRightButtonPressed)
+                    {
+                        // The link menu instead of following the link.
+                        e.Handled = true;
+                        if (Block.Kind != BlockKind.Code && LinkMenu(InlineMarkdown.SourceOffset(_runs, display)) is { } menu)
+                        {
+                            menu.ShowAt(_display, point);
+                        }
+                        return;
+                    }
                     if (link is not null)
                     {
                         e.Handled = true;
@@ -547,6 +571,8 @@ internal sealed partial class BlockRow : Grid
             _textBox.Control.LostFocus += OnLostFocus;
             _textBox.Paste += OnPaste;
             _textBox.SelectionChanged += OnSelectionChanged;
+            _textBox.SelectionChanged += (_, _) => _editor.RememberSelection(_textBox?.SelectedText ?? string.Empty);
+            AddLinkCommands(_textBox);
             _content.Child = _textBox.Control;
         }
         var target = Math.Clamp(caret, 0, _textBox.Text.Length);
@@ -683,6 +709,137 @@ internal sealed partial class BlockRow : Grid
 
     /// <summary>The caret within the block's text, or 0 when not editing.</summary>
     public int Caret => _textBox?.SelectionStart ?? 0;
+
+    /// <summary>The length of the text box's selection, or 0 when not editing.</summary>
+    public int SelectionLength => _textBox?.SelectionLength ?? 0;
+
+    /// <summary>Highlights source text <paramref name="from"/>..<paramref name="to"/>
+    /// in the displayed block (a text range spanning blocks); empty clears it.</summary>
+    internal void HighlightText(int from, int to)
+    {
+        _display.TextHighlighters.Clear();
+        if (to <= from || _textBox is not null) return;
+        var start = DisplayIndex(from);
+        var end = DisplayIndex(to);
+        if (end <= start) return;
+        var accent = Application.Current.Resources.TryGetValue("SystemAccentColor", out var value) && value is Windows.UI.Color color
+            ? color
+            : Microsoft.UI.Colors.SteelBlue;
+        var highlighter = new TextHighlighter
+        {
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x60, accent.R, accent.G, accent.B)),
+            Foreground = _display.Foreground,
+        };
+        highlighter.Ranges.Add(new TextRange { StartIndex = start, Length = end - start });
+        _display.TextHighlighters.Add(highlighter);
+    }
+
+    /// <summary>The displayed character for a source offset: the first one
+    /// whose source is at or after it.</summary>
+    private int DisplayIndex(int source)
+    {
+        var display = 0;
+        foreach (var run in _runs)
+        {
+            for (var k = 0; k < run.SourceOffsets.Length && k < run.Text.Length; k++)
+            {
+                if (run.SourceOffsets[k] >= source) return display + k;
+            }
+            display += run.Text.Length;
+        }
+        return display;
+    }
+
+    /// <summary>The source offset under the pointer in a text block (the text
+    /// box's when editing), or null.</summary>
+    internal int? SourceOffsetAt(PointerRoutedEventArgs e)
+    {
+        if (!IsRangeEnd) return null;
+        if (_textBox is { } box)
+        {
+            var inBox = e.GetCurrentPoint(box.Control).Position;
+            var range = box.Control.Document.GetRangeFromPoint(inBox, Microsoft.UI.Text.PointOptions.ClientCoordinates);
+            return Math.Clamp(range.StartPosition, 0, Block.Text.Length);
+        }
+        return _display.Parent is null ? null : OffsetAtPoint(e.GetCurrentPoint(_display).Position, _display, strict: false);
+    }
+
+    /// <summary>Whether a text range can end inside this block (text or code).</summary>
+    private bool IsRangeEnd => Block.IsEditable && Block.Kind is not (BlockKind.Table or BlockKind.Rule or BlockKind.Blank);
+
+    /// <summary>The source offset at <paramref name="point"/> (in
+    /// <paramref name="relativeTo"/>'s coordinates) in the displayed text.
+    /// Outside the text: null when <paramref name="strict"/>, else the
+    /// nearest position (above is the start, below the end).</summary>
+    internal int? OffsetAtPoint(Windows.Foundation.Point point, UIElement relativeTo, bool strict)
+    {
+        if (!IsRangeEnd || _textBox is not null || _display.Parent is null || _display.ActualHeight <= 0) return null;
+        var local = ReferenceEquals(relativeTo, _display) ? point : relativeTo.TransformToVisual(_display).TransformPoint(point);
+        if (local.Y < 0 || local.Y > _display.ActualHeight)
+        {
+            if (strict) return null;
+            return local.Y < 0 ? 0 : Block.Text.Length;
+        }
+        var x = Math.Clamp(local.X, 0, Math.Max(0, _display.ActualWidth - 1));
+        var display = DisplayOffset(_display.GetPositionFromPoint(new Windows.Foundation.Point(x, local.Y)));
+        if (display < 0) return null;
+        var source = Block.Kind == BlockKind.Code ? display : InlineMarkdown.SourceOffset(_runs, display);
+        return Math.Clamp(source, 0, Block.Text.Length);
+    }
+
+    /// <summary>The caret box at a source offset, in <paramref name="relativeTo"/>'s
+    /// coordinates: from the text box while editing, else the displayed text.</summary>
+    internal Windows.Foundation.Rect? OffsetRect(int offset, UIElement relativeTo)
+    {
+        if (!IsRangeEnd) return null;
+        offset = Math.Clamp(offset, 0, Block.Text.Length);
+        if (_textBox is { } box)
+        {
+            var length = box.Text.Length;
+            var rect = box.GetRectFromCharacterIndex(Math.Min(offset, Math.Max(0, length - 1)), offset >= length && length > 0);
+            var origin = box.Control.TransformToVisual(relativeTo).TransformPoint(new Windows.Foundation.Point(rect.X, rect.Y));
+            return new Windows.Foundation.Rect(origin.X, origin.Y, 0, rect.Height);
+        }
+        if (_display.Parent is null) return null;
+        var index = Block.Kind == BlockKind.Code ? offset : DisplayIndex(offset);
+        var start = 0;
+        foreach (var run in _displayRuns)
+        {
+            var length = run.Text.Length;
+            if (index <= start + length)
+            {
+                var pointer = run.ContentStart.GetPositionAtOffset(index - start, Microsoft.UI.Xaml.Documents.LogicalDirection.Forward);
+                var rect = pointer.GetCharacterRect(Microsoft.UI.Xaml.Documents.LogicalDirection.Forward);
+                var origin = _display.TransformToVisual(relativeTo).TransformPoint(new Windows.Foundation.Point(rect.X, rect.Y));
+                return new Windows.Foundation.Rect(origin.X, origin.Y, 0, Math.Max(rect.Height, 1));
+            }
+            start += length;
+        }
+        var top = _display.TransformToVisual(relativeTo).TransformPoint(default);
+        return new Windows.Foundation.Rect(top.X, top.Y, 0, Math.Max(_display.ActualHeight, 1));
+    }
+
+    /// <summary>The moving end of the text box's selection (Shift+arrows extend it).</summary>
+    internal int ActiveEnd => _textBox is { } box
+        ? box.Control.Document.Selection.Options.HasFlag(Microsoft.UI.Text.SelectionOptions.StartActive) ? box.SelectionStart : box.SelectionStart + box.SelectionLength
+        : 0;
+
+    /// <summary>The fixed end of the text box's selection.</summary>
+    internal int AnchorEnd => _textBox is { } box
+        ? ActiveEnd == box.SelectionStart ? box.SelectionStart + box.SelectionLength : box.SelectionStart
+        : 0;
+
+    /// <summary>Whether <paramref name="offset"/> is on the text box's first
+    /// (<paramref name="direction"/> &lt; 0) or last line.</summary>
+    private bool OnEdgeLine(int offset, int direction)
+    {
+        var box = _textBox!;
+        var length = box.Text.Length;
+        if (length == 0) return true;
+        var at = box.GetRectFromCharacterIndex(Math.Min(offset, length - 1), offset >= length);
+        var edge = direction < 0 ? box.GetRectFromCharacterIndex(0, false) : box.GetRectFromCharacterIndex(length - 1, true);
+        return direction < 0 ? at.Top <= edge.Top + 1 : at.Top >= edge.Top - 1;
+    }
 
     public void SetSelected(bool selected)
     {
@@ -827,6 +984,12 @@ internal sealed partial class BlockRow : Grid
                 e.Handled = true;
                 _editor.SelectAll();
                 break;
+            // Shift+Up/Down on the first/last line carries the selection into the
+            // next block by visual line (NoteEditor.TextRange); otherwise whole blocks.
+            case VirtualKey.Up when shift && OnEdgeLine(ActiveEnd, -1) && _editor.ExtendTextFrom(this, -1):
+            case VirtualKey.Down when shift && OnEdgeLine(ActiveEnd, 1) && _editor.ExtendTextFrom(this, 1):
+                e.Handled = true;
+                break;
             case VirtualKey.Up when shift && caret == 0 && OnFirstLine():
                 e.Handled = true;
                 _editor.SelectFrom(this, -1);
@@ -902,6 +1065,7 @@ internal sealed partial class BlockRow : Grid
                 Wrap("<u>", "</u>");
                 break;
             case VirtualKey.K when ctrl && !multiline:
+                // Insert or Edit Link… (the Mac's link sheet).
                 e.Handled = true;
                 InsertLink();
                 break;
@@ -974,47 +1138,89 @@ internal sealed partial class BlockRow : Grid
         box.Select(start + marker.Length, selected.Length);
     }
 
-    /// <summary>Ctrl+K: wraps the selection as <c>[text](url)</c>, using a
-    /// URL on the clipboard when there is one, and selects the part to type.</summary>
-    private async void InsertLink()
+    /// <summary>Ctrl+K: the Insert/Edit link sheet for the link at the caret
+    /// or the selection (NoteEditor.EditLinkAsync).</summary>
+    private void InsertLink()
     {
-        var box = _textBox!;
-        var start = box.SelectionStart;
-        var selected = box.SelectedText;
-        var url = string.Empty;
-        try
+        if (_textBox is not { } box) return;
+        _ = _editor.EditLinkAsync(this, box.SelectionStart, box.SelectionLength);
+    }
+
+    /// <summary>The link menu (MacMarkdown menu(for:)): Edit link…, Remove
+    /// link and Copy link for the link at <paramref name="sourceOffset"/>.</summary>
+    private MenuFlyout? LinkMenu(int sourceOffset)
+    {
+        if (InlineLinks.At(Block.Text, sourceOffset, 0) is null) return null;
+        var menu = new MenuFlyout();
+        if (Block.IsEditable && _editor.Session is not null)
         {
-            var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
-            if (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
+            var edit = new MenuFlyoutItem { Text = "Edit Link…" };
+            edit.Click += async (_, _) => await _editor.EditLinkAsync(this, sourceOffset, 0);
+            menu.Items.Add(edit);
+            var remove = new MenuFlyoutItem { Text = "Remove Link" };
+            remove.Click += (_, _) => _editor.RemoveLink(this, sourceOffset);
+            menu.Items.Add(remove);
+        }
+        var copy = new MenuFlyoutItem { Text = "Copy Link" };
+        copy.Click += (_, _) => _editor.CopyLink(this, sourceOffset);
+        menu.Items.Add(copy);
+        return menu;
+    }
+
+    /// <summary>Test hook: the link menu for the displayed link at a source offset.</summary>
+    internal void ShowLinkMenuForTest(int sourceOffset)
+    {
+        EndEdit();
+        LinkMenu(sourceOffset)?.ShowAt(_display);
+    }
+
+    /// <summary>Test hook: the first image preview's context menu.</summary>
+    internal void ShowImageMenuForTest()
+    {
+        static Border? Host(DependencyObject parent)
+        {
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
             {
-                var text = (await content.GetTextAsync()).Trim();
-                if (Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto" && !text.Contains(' ', StringComparison.Ordinal))
-                {
-                    url = text;
-                }
+                var child = VisualTreeHelper.GetChild(parent, i);
+                if (child is Border { ContextFlyout: MenuFlyout } border) return border;
+                if (Host(child) is { } found) return found;
             }
+            return null;
         }
-        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        if (Host(_content) is { } host) host.ContextFlyout.ShowAt(host);
+    }
+
+    /// <summary>Adds the link commands to the text menu while the caret is in a link.</summary>
+    private void AddLinkCommands(EditBox box)
+    {
+        if (box.Control.ContextFlyout is not TextCommandBarFlyout commands) return;
+        commands.Opening += (_, _) =>
         {
-        }
-        if (_textBox != box)
-        {
-            return;
-        }
-        var link = $"[{selected}]({url})";
-        box.Text = box.Text.Remove(start, box.SelectionLength).Insert(start, link);
-        if (selected.Length == 0)
-        {
-            box.Select(start + 1, 0);
-        }
-        else if (url.Length == 0)
-        {
-            box.Select(start + selected.Length + 3, 0);
-        }
-        else
-        {
-            box.Select(start + link.Length, 0);
-        }
+            for (var index = commands.SecondaryCommands.Count - 1; index >= 0; index--)
+            {
+                if (commands.SecondaryCommands[index] is FrameworkElement { Tag: "zerus-link" }) commands.SecondaryCommands.RemoveAt(index);
+            }
+            if (_textBox != box || Block.Kind is BlockKind.Code or BlockKind.Table) return;
+            var start = box.SelectionStart;
+            var length = box.SelectionLength;
+            var inLink = InlineLinks.At(Block.Text, start, length) is not null;
+            var items = new List<AppBarButton>();
+            var edit = new AppBarButton { Label = inLink ? "Edit Link…" : "Insert Link…", Tag = "zerus-link" };
+            edit.Click += async (_, _) => await _editor.EditLinkAsync(this, start, length);
+            items.Add(edit);
+            if (inLink)
+            {
+                var remove = new AppBarButton { Label = "Remove Link", Tag = "zerus-link" };
+                remove.Click += (_, _) => _editor.RemoveLink(this, start);
+                items.Add(remove);
+                var copy = new AppBarButton { Label = "Copy Link", Tag = "zerus-link" };
+                copy.Click += (_, _) => _editor.CopyLink(this, start);
+                items.Add(copy);
+            }
+            var separator = new AppBarSeparator { Tag = "zerus-link" };
+            commands.SecondaryCommands.Insert(0, separator);
+            for (var index = items.Count - 1; index >= 0; index--) commands.SecondaryCommands.Insert(0, items[index]);
+        };
     }
 
     internal static Brush Brush(string key) =>

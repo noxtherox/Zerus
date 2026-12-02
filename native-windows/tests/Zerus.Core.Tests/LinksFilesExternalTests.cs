@@ -667,6 +667,39 @@ public sealed class LinksFilesExternalTests : IDisposable
     }
 
     [Fact]
+    public void PendingMoveRecoveryExportsTheRetainedOriginalAndDiscardsOnlyItsRecord()
+    {
+        var (notes, moves, project, source, bytes) = External("# Source\n\nOriginal writing.\n", bom: true);
+        var snapshot = notes.Open(source);
+        var review = ExternalTransfer.Prepare(Root, snapshot, null, "", ExternalTransferMode.Move, NextId);
+        File.SetAttributes(source, FileAttributes.ReadOnly);
+        Assert.True(ExternalTransfer.Commit(Root, review, notes, moves).RecoveryPending);
+        File.SetAttributes(source, FileAttributes.Normal);
+        var record = Assert.Single(moves.Pending());
+        Assert.Equal("\uFEFF# Source\n\nOriginal writing.\n", ExternalMoveRecovery.RetainedMarkdown(record));
+        Assert.Equal("Recovered Original source.markdown", ExternalMoveRecovery.SuggestedName(record));
+
+        // The original, the vault copy and the private folders are refused.
+        Assert.Throws<NoteOperationException>(() => ExternalMoveRecovery.ExportOriginal(record, source, notes, moves));
+        Assert.Throws<NoteOperationException>(() => ExternalMoveRecovery.ExportOriginal(record, Full(review.Path), notes, moves));
+        Assert.Throws<NoteOperationException>(() => ExternalMoveRecovery.ExportOriginal(record, Path.Combine(moves.Directory, "copy.md"), notes, moves));
+        Assert.Throws<NoteOperationException>(() => ExternalMoveRecovery.ExportOriginal(record, Path.Combine(notes.Directory, "copy.md"), notes, moves));
+        File.WriteAllText(source, "# Edited original\n");
+        var target = Path.Combine(_temporary, "Recovered.md");
+        ExternalMoveRecovery.ExportOriginal(record, target, notes, moves);
+        Assert.Equal(bytes, File.ReadAllBytes(target));
+        Assert.Equal(review.Content, Read(review.Path));
+
+        ExternalMoveRecovery.Discard(record, moves);
+        Assert.Empty(moves.Pending());
+        Assert.Throws<NoteOperationException>(() => ExternalMoveRecovery.ExportOriginal(record, target, notes, moves));
+        Assert.Throws<NoteOperationException>(() => ExternalMoveRecovery.Discard(record, moves));
+        Assert.Equal("# Edited original\n", File.ReadAllText(source));
+        Assert.Single(notes.Entries());
+        Assert.True(Directory.Exists(project));
+    }
+
+    [Fact]
     public void FinishingAPendingMoveNeverRemovesARecreatedOriginal()
     {
         var (notes, moves, _, source, _) = External("# Source\n\nOriginal writing.\n");

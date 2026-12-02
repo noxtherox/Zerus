@@ -179,11 +179,19 @@ public static class NoteHistory
     /// frozen images copied to <c>assets/restored-&lt;uuid&gt;.&lt;ext&gt;</c>, and
     /// a <c>restore</c> history version recorded even when automatic history
     /// is off (keeping the displaced text). Returns the note's new revision.</summary>
-    public static string Restore(string root, string notePath, HistoryEntry entry, string expectedRevision, string? originId = null)
+    public static string Restore(string root, string notePath, HistoryEntry entry, string expectedRevision, string? originId = null) =>
+        ApplyRestore(root, PrepareRestore(root, notePath, entry, expectedRevision), originId);
+
+    /// <summary><c>prepareHistory(.restore)</c>: the reviewed result of a
+    /// restore (the Mac's “Review restore…”) without writing anything: the
+    /// current note, the text after confirmation and the image snapshots it
+    /// will copy into <c>assets/</c>.</summary>
+    public static HistoryRestorePlan PrepareRestore(string root, string notePath, HistoryEntry entry, string expectedRevision)
     {
+        ArgumentNullException.ThrowIfNull(entry);
         if (entry.Kind != HistoryEntryKind.Automatic)
         {
-            throw new HistoryException("Revisions are restored with “Make current” in Zerus on Mac or iPhone; Windows can't change revisions yet.");
+            throw new HistoryException("Revisions are restored with “Make current”.");
         }
         var state = HistoryFiles.State(root, notePath);
         Expect(state, expectedRevision);
@@ -197,7 +205,7 @@ public static class NoteHistory
             throw new HistoryException("This version has missing text or image data and cannot be restored. Its records are preserved.");
         }
         RequireUniqueIdentity(root, state);
-        var copies = new List<(string Path, byte[] Bytes)>();
+        var copies = new List<HistoryRestoreFile>();
         var replacements = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var image in version.Images)
         {
@@ -211,19 +219,60 @@ public static class NoteHistory
             }
             var extension = image.GetValueOrDefault("extension") is string ext && HistoryText.Extension("x." + ext) == ext ? ext : "bin";
             var target = "assets/restored-" + Guid.NewGuid().ToString("D") + "." + extension;
-            copies.Add((target, bytes));
+            copies.Add(new HistoryRestoreFile(target, bytes));
             replacements[path] = target;
         }
         var historical = new AppleNote(notePath, restored);
         restored = historical.Header + MoveMarkdown.Replacing(historical.Body, HistoryText.ImageLinks(historical.Body)
             .Where(link => replacements.ContainsKey(link.Value)).Select(link => (link, replacements[link.Value])));
-        var content = HistoryText.PreservingMetadata(restored, state.Note.Content);
-        foreach (var (path, bytes) in copies)
+        return new HistoryRestorePlan
         {
-            HistoryFiles.Replace(root, path, null, bytes);
+            NotePath = notePath, Entry = entry, ExpectedRevision = expectedRevision, Current = state.Note.Content,
+            Content = HistoryText.PreservingMetadata(restored, state.Note.Content), Files = copies,
+        };
+    }
+
+    /// <summary><c>applyHistory</c> for a reviewed restore. Refuses with
+    /// <see cref="EditException"/> when the note changed since the review and
+    /// with <see cref="HistoryException"/> when the version's record did.
+    /// Returns the note's new revision.</summary>
+    public static string ApplyRestore(string root, HistoryRestorePlan plan, string? originId = null)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        var state = HistoryFiles.State(root, plan.NotePath);
+        Expect(state, plan.ExpectedRevision);
+        if (state.Unreadable.Count > 0)
+        {
+            throw new HistoryException("Some history files for this note could not be read and may still be downloading. Try again once they finish syncing.");
         }
-        Record(root, notePath, state.Note.Content, content, RestoreSource, null, originId ?? HistoryOrigin.Id, acceptWritten: false);
-        return NoteEdit.AtomicWrite(HistoryFiles.Full(root, notePath), content, expectedRevision);
+        _ = Single(state, plan.Entry);
+        RequireUniqueIdentity(root, state);
+        foreach (var file in plan.Files)
+        {
+            HistoryFiles.Replace(root, file.Path, null, file.Bytes);
+        }
+        Record(root, plan.NotePath, state.Note.Content, plan.Content, RestoreSource, null, originId ?? HistoryOrigin.Id, acceptWritten: false);
+        return NoteEdit.AtomicWrite(HistoryFiles.Full(root, plan.NotePath), plan.Content, plan.ExpectedRevision);
+    }
+
+    /// <summary>The frozen bytes a <see cref="Preview"/> image points at
+    /// (<c>.zerus/history/blobs/&lt;sha256&gt;</c>), only while they still
+    /// match their hash; null for anything else, including
+    /// <c>zerus-history-unavailable:</c> references.</summary>
+    public static byte[]? FrozenImage(string root, string reference)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+        if (!reference.StartsWith(HistoryText.BlobsFolder, StringComparison.Ordinal)) return null;
+        var hash = reference[HistoryText.BlobsFolder.Length..];
+        if (!HistoryText.IsHash(hash)) return null;
+        try
+        {
+            return HistoryFiles.Read(root, reference) is { } bytes && HistoryText.Hash(bytes) == hash ? bytes : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or HistoryException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Keeps a version (exempt from retention) under an optional
@@ -231,8 +280,10 @@ public static class NoteHistory
     public static void KeepVersion(string root, string notePath, HistoryEntry entry, string? label) =>
         Annotate(root, notePath, entry, kept: true, label ?? string.Empty);
 
-    /// <summary>Sets a version's Keep flag and label, preserving every other
-    /// field of its record (including fields from newer apps).</summary>
+    /// <summary>“Save label &amp; keep”: sets a version's Keep flag (clearing
+    /// it un-keeps the version, so retention may remove it again) and its
+    /// label (blank removes it), preserving every other field of its record
+    /// (including fields from newer apps).</summary>
     public static void Annotate(string root, string notePath, HistoryEntry entry, bool kept, string label)
     {
         if (entry.Kind != HistoryEntryKind.Automatic)

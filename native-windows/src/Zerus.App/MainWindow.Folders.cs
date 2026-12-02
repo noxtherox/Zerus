@@ -108,6 +108,70 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>Clicking a note link whose title names no note
+    /// (MacMissingNoteLinkView): "Create linked note?" in the current note's
+    /// folder (else the default note folder), then opens it. Problems stay in
+    /// the dialog.</summary>
+    private async Task OfferMissingNoteAsync(string title)
+    {
+        if (_library is not { } library || Content.XamlRoot is null) return;
+        var folder = _session?.RelativePath is { } open && open.Contains('/', StringComparison.Ordinal) ? open[..open.LastIndexOf('/')] : string.Empty;
+        var shown = folder.Length == 0 || folder.StartsWith('.') ? NoteOperations.DefaultNoteFolder(library.Root) : folder;
+        var issue = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Zerus.App.Editor.BlockRow.Brush("SystemFillColorCriticalBrush"), Visibility = Visibility.Collapsed, IsTextSelectionEnabled = true };
+        var panel = new StackPanel { Spacing = 10, MaxWidth = 420 };
+        panel.Children.Add(new TextBlock { Text = $"“{title}” does not exist. Create it in {shown}?", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(issue);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "Create linked note?",
+            Content = panel,
+            PrimaryButtonText = "Create and open",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+        };
+        string? created = null;
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            dialog.IsPrimaryButtonEnabled = false;
+            try
+            {
+                var notes = library.All;
+                var path = await Task.Run(() => NoteOperations.CreateLinkTarget(library.Root, notes, title, folder));
+                var note = library.Find(path) ?? await Task.Run(() => Vault.ReadNote(library.Root, path));
+                if (!ReferenceEquals(library, _library))
+                {
+                    throw new NoteOperationException("The vault changed. The new note is kept.");
+                }
+                library.Replace(note);
+                created = path;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
+            {
+                args.Cancel = true;
+                issue.Text = error.Message;
+                issue.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                dialog.IsPrimaryButtonEnabled = true;
+                deferral.Complete();
+            }
+        };
+        await dialog.ShowAsync();
+        if (created is null || !ReferenceEquals(library, _library)) return;
+        RefreshSidebar(selectKey: null);
+        SearchBox.Text = string.Empty;
+        FolderList.SelectedIndex = 0;
+        await SelectAndOpenAsync(created);
+        if (_session?.RelativePath != created)
+        {
+            ShowStatus(InfoBarSeverity.Warning, "The new note is kept", "Save or recover the current note before opening it.");
+        }
+    }
+
     private async Task NewNoteInAsync(string folder)
     {
         if (_library is not { } library) return;

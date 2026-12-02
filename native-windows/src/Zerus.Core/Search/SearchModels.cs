@@ -1,10 +1,12 @@
 namespace Zerus.Core.Search;
 
-/// <summary><c>NativeSearchCollection</c> without external notes and AI
-/// conversations (not offered on Windows).</summary>
+/// <summary><c>NativeSearchCollection</c> without AI conversations (cloud
+/// AI chat is disabled in shipping builds).</summary>
 public enum SearchKind
 {
     Notes,
+    /// <summary>Markdown files outside the vault edited in place (<c>NativeExternalSearch</c>).</summary>
+    External,
     Files,
     Links,
     Tasks,
@@ -19,6 +21,8 @@ public enum SearchTarget
     File,
     /// <summary>A task with id <see cref="SearchItem.TargetId"/>.</summary>
     Task,
+    /// <summary>An external note whose entry id is <see cref="SearchItem.TargetId"/>.</summary>
+    External,
 }
 
 public static class SearchKinds
@@ -27,6 +31,7 @@ public static class SearchKinds
     public static string DisplayName(SearchKind kind) => kind switch
     {
         SearchKind.Notes => "Notes",
+        SearchKind.External => "External notes",
         SearchKind.Files => "Files",
         SearchKind.Links => "Saved links",
         SearchKind.Tasks => "Tasks",
@@ -71,6 +76,11 @@ public sealed record SearchTaskSource(
 /// <summary><c>NativeSearchFile</c>: a non-Markdown vault file. Leave
 /// <see cref="Content"/> empty to index the file name and path only.</summary>
 public sealed record SearchFileSource(string Path, long ModifiedMs, string Content = "", string? Issue = null);
+
+/// <summary><c>NativeExternalSearchRecord</c>: an external note to index.
+/// <see cref="Content"/> is null when neither the file nor a kept draft could
+/// be read; <see cref="Issue"/> then says why.</summary>
+public sealed record SearchExternalSource(Guid Id, string Name, string Parent, string Path, string? Content, long ModifiedMs, bool Draft, string? Issue);
 
 /// <summary><c>NativeSearchItem</c>: one indexed document.</summary>
 public sealed record SearchItem

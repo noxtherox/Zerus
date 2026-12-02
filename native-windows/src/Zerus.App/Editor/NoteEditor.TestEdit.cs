@@ -1,3 +1,4 @@
+using Zerus.Core.Editing;
 namespace Zerus.App.Editor;
 
 public sealed partial class NoteEditor
@@ -26,6 +27,19 @@ public sealed partial class NoteEditor
                 }
             };
             start.Start();
+            return;
+        }
+        // ZERUS_TEST_EDITOR_NOTE names the note (path) the action waits for.
+        if (Environment.GetEnvironmentVariable("ZERUS_TEST_EDITOR") is { Length: > 0 } action
+            && (Environment.GetEnvironmentVariable("ZERUS_TEST_EDITOR_NOTE") is not { Length: > 0 } note || _session.RelativePath == note))
+        {
+            _editHookRan = true;
+            var later = DispatcherQueue.CreateTimer();
+            // ZERUS_TEST_EDITOR_DELAY: seconds before the action (default 1.5).
+            later.Interval = TimeSpan.FromSeconds(double.TryParse(Environment.GetEnvironmentVariable("ZERUS_TEST_EDITOR_DELAY"), System.Globalization.CultureInfo.InvariantCulture, out var delay) ? delay : 1.5);
+            later.IsRepeating = false;
+            later.Tick += async (_, _) => await RunEditorActionAsync(action.Split('|'));
+            later.Start();
             return;
         }
         var value = Environment.GetEnvironmentVariable("ZERUS_TEST_EDIT");
@@ -59,5 +73,101 @@ public sealed partial class NoteEditor
             }
         };
         timer.Start();
+    }
+
+    /// <summary>Test hooks report through the status file (ZERUS_TEST_EDITOR_REPORT).</summary>
+    private static void Report(string line)
+    {
+        if (Environment.GetEnvironmentVariable("ZERUS_TEST_EDITOR_REPORT") is { Length: > 0 } path) File.AppendAllText(path, line + Environment.NewLine);
+    }
+
+    /// <summary><c>ZERUS_TEST_EDITOR=verb|args</c>: linksheet|needle (Edit link at
+    /// the needle), insertlink|needle (link the selected needle), linkmenu|needle,
+    /// follow|target, imagemenu, editimage, removeimage, and
+    /// range|from|to[|copy|cut|delete|type:x] (a text range from the start of
+    /// <c>from</c> to the end of <c>to</c>).</summary>
+    private async Task RunEditorActionAsync(string[] parts)
+    {
+        BlockRow? RowWith(string needle) => _rows.Children.OfType<BlockRow>().FirstOrDefault(row => row.Block.Text.Contains(needle, StringComparison.Ordinal));
+        BlockRow? ImageRow() => _rows.Children.OfType<BlockRow>().FirstOrDefault(row => ImageMarkup.Find(row.Block.Text).Count > 0);
+        switch (parts)
+        {
+            case ["linksheet", var needle] when RowWith(needle) is { } row:
+                row.BeginEdit(row.Block.Text.IndexOf(needle, StringComparison.Ordinal) + 1);
+                await EditLinkAsync(row, row.Caret, 0);
+                break;
+            case ["insertlink", var needle] when RowWith(needle) is { } row:
+                var at = row.Block.Text.IndexOf(needle, StringComparison.Ordinal);
+                row.BeginEdit(at);
+                row.SelectRange(at, needle.Length);
+                await EditLinkAsync(row, at, needle.Length);
+                break;
+            case ["linkmenu", var needle] when RowWith(needle) is { } row:
+                row.ShowLinkMenuForTest(row.Block.Text.IndexOf(needle, StringComparison.Ordinal) + 1);
+                break;
+            case ["follow", var target]:
+                FollowLink(target, isWiki: true);
+                break;
+            case ["imagemenu"] when ImageRow() is { } row:
+                row.ShowImageMenuForTest();
+                break;
+            case ["editimage"] when ImageRow() is { } row:
+                await EditImageAsync(row, ImageMarkup.Find(row.Block.Text).First().Start);
+                break;
+            case ["removeimage"] when ImageRow() is { } row:
+                await RemoveImageAsync(row, ImageMarkup.Find(row.Block.Text).First().Start);
+                break;
+            case ["lines", var needle, var direction, var count] when RowWith(needle) is { } row:
+                // Shift+Up/Down from the needle's start: the edge step, then line steps.
+                var dir = direction == "up" ? -1 : 1;
+                row.BeginEdit(row.Block.Text.IndexOf(needle, StringComparison.Ordinal));
+                await Task.Delay(300);
+                if (!ExtendTextFrom(row, dir)) break;
+                for (var step = 1; step < int.Parse(count, System.Globalization.CultureInfo.InvariantCulture); step++)
+                {
+                    await Task.Delay(300);
+                    ShiftLine(dir);
+                }
+                if (_text is { } lines) Report($"range {lines.Anchor.Block}:{lines.Anchor.Offset} -> {lines.Focus.Block}:{lines.Focus.Offset}");
+                break;
+            case ["autoscroll", var needle] when RowWith(needle) is { } row:
+                // A drag held below the editor: scrolls and extends the range.
+                row.BeginEdit(row.Block.Text.IndexOf(needle, StringComparison.Ordinal));
+                _drag = new TextEnd(IndexOf(row), row.Caret);
+                var below = _scroller.TransformToVisual(_rows).TransformPoint(new Windows.Foundation.Point(60, _scroller.ActualHeight - 2));
+                DragTo(below);
+                _dragPoint = new Windows.Foundation.Point(60, _scroller.ActualHeight + 120);
+                StartAutoscroll();
+                await Task.Delay(2500);
+                if (_text is { } scrolled) Report($"scrolled {_scroller.VerticalOffset:0} range {scrolled.Anchor.Block}:{scrolled.Anchor.Offset} -> {scrolled.Focus.Block}:{scrolled.Focus.Offset}");
+                EndDrag();
+                break;
+            case ["range", var from, var to, ..] when RowWith(from) is { } first && RowWith(to) is { } last:
+                SelectText(new TextEnd(IndexOf(first), first.Block.Text.IndexOf(from, StringComparison.Ordinal)),
+                    new TextEnd(IndexOf(last), last.Block.Text.IndexOf(to, StringComparison.Ordinal) + to.Length));
+                if (parts.Length > 3)
+                {
+                    await Task.Delay(800);
+                    var (start, end) = TextRange;
+                    switch (parts[3])
+                    {
+                        case "copy" or "cut":
+                            var markdown = Document.CopyText(start.Block, start.Offset, end.Block, end.Offset);
+                            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                            package.SetText(markdown);
+                            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                            if (parts[3] == "cut") DeleteTextRange();
+                            break;
+                        case "delete":
+                            DeleteTextRange();
+                            break;
+                        case var typed when typed.StartsWith("type:", StringComparison.Ordinal):
+                            var caret = DeleteTextRange();
+                            RowAt(caret.Block)?.InsertAt(caret.Offset, 0, typed[5..]);
+                            break;
+                    }
+                }
+                break;
+        }
     }
 }

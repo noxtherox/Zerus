@@ -81,6 +81,7 @@ public sealed partial class NoteEditor : UserControl
         IsTabStop = true;
         UseSystemFocusVisuals = false;
         KeyDown += OnKeyDown;
+        InitializeTextRange();
     }
 
     /// <summary>A link in the note was clicked: target and whether it is a [[wiki link]].</summary>
@@ -95,6 +96,8 @@ public sealed partial class NoteEditor : UserControl
     {
         _session = session;
         _selection = null;
+        _text = null;
+        _drag = null;
         _lastCaret = null;
         _preview.Hide();
         _rows.Children.Clear();
@@ -432,6 +435,8 @@ public sealed partial class NoteEditor : UserControl
     /// <paramref name="direction"/> (Shift+Up/Down past a block edge).</summary>
     internal void SelectFrom(BlockRow row, int direction)
     {
+        // From a text block this selects text across blocks (NoteEditor.TextRange).
+        if (ExtendTextFrom(row, direction)) return;
         var index = IndexOf(row);
         SetSelection(index, Step(index, direction));
     }
@@ -440,8 +445,9 @@ public sealed partial class NoteEditor : UserControl
 
     /// <summary>Shift+click: from the block being edited (or the current
     /// selection's anchor) to <paramref name="row"/>.</summary>
-    internal bool ExtendSelectionTo(BlockRow row)
+    internal bool ExtendSelectionTo(BlockRow row, int? offset = null)
     {
+        if (ExtendTextTo(row, offset)) return true;
         var anchor = _selection?.Anchor ?? (EditingRow is { } editing ? IndexOf(editing) : -1);
         if (anchor < 0) return false;
         SetSelection(anchor, IndexOf(row));
@@ -458,6 +464,7 @@ public sealed partial class NoteEditor : UserControl
     private void SetSelection(int anchor, int focus)
     {
         foreach (var row in _rows.Children.OfType<BlockRow>()) row.EndEdit();
+        _text = null;
         _selection = (anchor, focus);
         Paint();
         Focus(FocusState.Programmatic);
@@ -466,8 +473,9 @@ public sealed partial class NoteEditor : UserControl
 
     private void ClearSelection()
     {
-        if (_selection is null) return;
+        if (_selection is null && _text is null) return;
         _selection = null;
+        _text = null;
         Paint();
     }
 
@@ -475,6 +483,12 @@ public sealed partial class NoteEditor : UserControl
 
     private void Paint()
     {
+        if (_text is not null)
+        {
+            PaintText();
+            return;
+        }
+        foreach (var row in _rows.Children.OfType<BlockRow>()) row.HighlightText(0, 0);
         var (from, to) = _selection is null ? (-1, -2) : Range;
         for (var i = 0; i < _rows.Children.Count; i++)
         {
@@ -497,6 +511,11 @@ public sealed partial class NoteEditor : UserControl
         {
             e.Handled = true;
             Undo(null);
+            return;
+        }
+        if (TextRangeKey(e, ctrl, shift))
+        {
+            e.Handled = true;
             return;
         }
         if (_selection is not { } selection) return;

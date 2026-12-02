@@ -60,6 +60,7 @@ public sealed partial class MainWindow : Window
         AddFindShortcuts();
         InitializeInspector();
         AddSearchShortcuts();
+        InitializeLocalAI();
         InitializeSidebar();
         InitializeLayout();
         InitializeVaults();
@@ -480,6 +481,14 @@ public sealed partial class MainWindow : Window
         var target = link.IsWiki ? link.Target : Uri.UnescapeDataString(link.Target);
         if (_library?.FindLinkTarget(target) is not { } note)
         {
+            // MacWorkspace.openLink: a plain title that names no note offers to
+            // create it (MacMissingNoteLinkView); anything else only reports.
+            if (!target.StartsWith("zerus:", StringComparison.Ordinal) && target.IndexOfAny(['/', '\\', '#']) < 0
+                && NoteOperations.CleanTitle(target) is not null && _library is not null)
+            {
+                await OfferMissingNoteAsync(target);
+                return;
+            }
             ShowStatus(InfoBarSeverity.Informational, "Note not found", $"No note matches “{target}”.");
             return;
         }

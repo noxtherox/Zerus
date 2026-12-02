@@ -18,7 +18,18 @@ internal sealed partial class SettingsWindow
     internal static void ShowSinglePage(string page)
     {
         ShowSingle();
-        _open?.Show(page);
+        // Select the page's sidebar item (which shows it); a sub-page without
+        // one (e.g. Repair relations) is shown directly.
+        if (_open?._navigation is { } navigation
+            && navigation.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(item => string.Equals(item.Tag as string, page, StringComparison.OrdinalIgnoreCase)) is { } item)
+        {
+            navigation.SelectedItem = item;
+            if (_currentPage != (string)item.Tag) _open.Show((string)item.Tag);
+        }
+        else
+        {
+            _open?.Show(page);
+        }
     }
 
     private static void BuildPropertiesPane(StackPanel panel)

@@ -57,14 +57,6 @@ internal sealed partial class TasksView
     private TaskDraftSession DraftSession(VaultTask task, VaultTask? canonical, TaskDraft? recovered) =>
         new(task, Drafts(), canonical, recovered, _draftIssue);
 
-    /// <summary>Closing the editor without saving keeps its edits as a draft.</summary>
-    private void KeepDraft(TaskDraftSession session, Action<VaultTask> fields)
-    {
-        session.Edit(fields);
-        if (session.Issue is { } issue) _status.Text = issue;
-        UpdateDraftsButton();
-    }
-
     // ---- Supporting notes picker (MacTaskNotes) ----
 
     /// <summary>Adds the supporting-notes editor to the task sheet and

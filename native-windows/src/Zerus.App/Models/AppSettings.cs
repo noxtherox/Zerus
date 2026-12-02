@@ -46,6 +46,10 @@ public sealed partial class AppSettings
     /// toolbar or by typing ``` + Enter. Existing code blocks stay editable.</summary>
     public bool CodeBlocks { get; set; }
 
+    /// <summary>The link sheet's last destination, "note" or "web"
+    /// (MacInlineLinkEditView "zerus.mac.editor.linkOption").</summary>
+    public string LinkOption { get; set; } = "note";
+
     public static readonly string[] NoteSorts = ["Recently updated", "Least recently updated", "Newest", "Oldest", "Title: A–Z", "Title: Z–A"];
     public static readonly string[] DateFormats = ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD", "DD.MM.YYYY"];
     public static readonly double[] LineHeights = [1.2, 1.3, 1.4, 1.5, 1.6, 1.8, 2.0];

@@ -118,6 +118,108 @@ public sealed class BlockDocument
         return text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2] : text.EndsWith('\n') ? text[..^1] : text;
     }
 
+    /// <summary>Whether a text range can end inside this block's text (a line
+    /// block). See <see cref="IsRangeEnd"/> for code.</summary>
+    public bool IsTextBlock(int index) =>
+        _blocks[index] is { IsEditable: true, Kind: not (BlockKind.Code or BlockKind.Table or BlockKind.Rule or BlockKind.Blank) };
+
+    /// <summary>Whether a text range can end at an offset in this block: line
+    /// blocks and code (whose lines are text in the Mac's single text view).
+    /// Tables, rules and blank lines are taken whole.</summary>
+    public bool IsRangeEnd(int index) => IsTextBlock(index) || _blocks[index].Kind == BlockKind.Code;
+
+    /// <summary>
+    /// The Markdown of a text range from (<paramref name="from"/>,
+    /// <paramref name="fromOffset"/>) to (<paramref name="to"/>,
+    /// <paramref name="toOffset"/>), offsets in each block's text: the first
+    /// block's text from the offset (with its marker when it starts at 0), the
+    /// blocks between as they are, and the last block's marker and text up to
+    /// the offset. A partly selected code block is copied as a code block of
+    /// the selected lines, keeping its fence and language (MacMarkdown
+    /// serializedMarkdown over a partial MacRichCode). Other blocks are whole.
+    /// </summary>
+    public string CopyText(int from, int fromOffset, int to, int toOffset)
+    {
+        var first = _blocks[from];
+        if (from == to)
+        {
+            return IsRangeEnd(from) ? first.Text[Math.Clamp(fromOffset, 0, first.Text.Length)..Math.Clamp(toOffset, Math.Clamp(fromOffset, 0, first.Text.Length), first.Text.Length)] : CopySource(from, to);
+        }
+        var builder = new System.Text.StringBuilder();
+        fromOffset = Math.Clamp(fromOffset, 0, first.Text.Length);
+        if (IsTextBlock(from) && fromOffset > 0)
+        {
+            builder.Append(first.Text[fromOffset..]);
+        }
+        else if (first.Kind == BlockKind.Code && fromOffset > 0)
+        {
+            builder.Append(Trimmed(first.CodeSource(first.Text[fromOffset..])));
+        }
+        else
+        {
+            builder.Append(CopySource(from, from));
+        }
+        builder.Append(first.Ending.Length > 0 ? first.Ending : Newline);
+        if (to > from + 1)
+        {
+            builder.Append(string.Concat(_blocks.Skip(from + 1).Take(to - from - 1).Select(block => block.Source)));
+        }
+        var last = _blocks[to];
+        toOffset = Math.Clamp(toOffset, 0, last.Text.Length);
+        builder.Append(IsTextBlock(to) ? last.Quote + last.Prefix + last.Text[..toOffset]
+            : last.Kind == BlockKind.Code && toOffset < last.Text.Length ? Trimmed(last.CodeSource(last.Text[..toOffset]))
+            : CopySource(to, to));
+        return builder.ToString();
+    }
+
+    private static string Trimmed(string text) =>
+        text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2] : text.EndsWith('\n') ? text[..^1] : text;
+
+    /// <summary>Deletes a text range (see <see cref="CopyText"/>): two line
+    /// blocks are joined (the first keeps its text before the range and gains
+    /// the last's text after it); a code block at an end keeps its unselected
+    /// lines as code; blocks wholly inside are removed. Returns the caret.</summary>
+    public CaretTarget DeleteText(int from, int fromOffset, int to, int toOffset)
+    {
+        var first = _blocks[from];
+        var last = _blocks[to];
+        bool firstText = IsTextBlock(from), lastText = IsTextBlock(to);
+        fromOffset = IsRangeEnd(from) ? Math.Clamp(fromOffset, 0, first.Text.Length) : 0;
+        toOffset = IsRangeEnd(to) ? Math.Clamp(toOffset, 0, last.Text.Length) : last.Text.Length;
+        if (from == to)
+        {
+            if (!IsRangeEnd(from)) return DeleteRange(from, to);
+            first.SetText(first.Text.Remove(fromOffset, Math.Max(0, toOffset - fromOffset)));
+            return new CaretTarget(from, fromOffset);
+        }
+        if (firstText && lastText)
+        {
+            first.SetText(first.Text[..fromOffset] + last.Text[toOffset..]);
+            RemoveJoined(from, to);
+            return new CaretTarget(from, fromOffset);
+        }
+        var keepFirst = firstText || (first.Kind == BlockKind.Code && fromOffset > 0);
+        var keepLast = lastText || (last.Kind == BlockKind.Code && toOffset < last.Text.Length);
+        // A code line break at the edge of the range goes with it.
+        if (keepFirst) first.SetText(firstText ? first.Text[..fromOffset] : first.Text[..fromOffset].TrimEnd('\n'));
+        if (keepLast) last.SetText(lastText ? last.Text[toOffset..] : last.Text[toOffset..].TrimStart('\n'));
+        if (keepLast)
+        {
+            var start = keepFirst ? from + 1 : from;
+            _blocks.RemoveRange(start, to - start);
+            EnsureTrailingParagraph();
+        }
+        else if (keepFirst)
+        {
+            RemoveJoined(from, to);
+        }
+        else
+        {
+            return DeleteRange(from, to);
+        }
+        return keepFirst ? new CaretTarget(from, fromOffset) : new CaretTarget(from, 0);
+    }
+
     /// <summary>Removes blocks <paramref name="from"/>..<paramref name="to"/> (inclusive).</summary>
     public CaretTarget DeleteRange(int from, int to)
     {

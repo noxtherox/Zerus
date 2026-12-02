@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     {
         CollectionKind.Links => new LinksView(library.Root, AppWindow.Id, LinkVaultChanged),
         CollectionKind.Files => new FilesView(library.Root, AppWindow.Id, LinkVaultChanged, library.FolderPaths),
-        _ => new ExternalNotesView(AppWindow.Id, () => _library?.Root, () => _library?.FolderPaths() ?? [], OpenVaultNoteFromView, LinkVaultChanged),
+        _ => new ExternalNotesView(AppWindow.Id, () => _library?.Root, () => _library?.FolderPaths() ?? [], OpenVaultNoteFromView, LinkVaultChanged) { OpenVault = OpenRecentVaultAsync },
     };
 
     /// <summary>A view changed vault files (saved link, file note, import):
