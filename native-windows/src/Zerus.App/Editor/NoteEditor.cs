@@ -301,6 +301,16 @@ public sealed partial class NoteEditor : UserControl
         }
     }
 
+    /// <summary>Replaces a block's text as one undoable step (table grid edits).</summary>
+    internal void ReplaceBlockText(BlockRow row, string text)
+    {
+        var index = IndexOf(row);
+        Record(ChangeKind.Structure, new CaretTarget(index, 0));
+        Document.SetText(index, text, out _);
+        _session!.MarkChanged();
+        row.Refresh();
+    }
+
     /// <summary>Paragraph style (Ctrl+Alt+0, Ctrl+Alt+1–6): plain paragraph or heading level.</summary>
     internal void SetParagraphStyle(BlockRow row, int headingLevel, int caret)
     {

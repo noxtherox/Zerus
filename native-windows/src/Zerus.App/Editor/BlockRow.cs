@@ -152,7 +152,9 @@ internal sealed partial class BlockRow : Grid
         }
         if (block.Kind is BlockKind.Table)
         {
-            _content.Child = TableView.Create(block.Text);
+            var start = _pendingCell;
+            _pendingCell = null;
+            _content.Child = TableView.Create(block.Text, this, start);
             return;
         }
 
@@ -358,8 +360,9 @@ internal sealed partial class BlockRow : Grid
             e.Handled = true;
             return;
         }
-        if (_textBox is not null || !Block.IsEditable)
+        if (_textBox is not null || !Block.IsEditable || Block.Kind == BlockKind.Table)
         {
+            // Table cells handle their own clicks (TableView).
             return;
         }
         var caret = Block.Text.Length;
@@ -461,6 +464,21 @@ internal sealed partial class BlockRow : Grid
     }
 
     public void SelectAllText() => _textBox?.SelectAll();
+
+    private (int Row, int Column)? _pendingCell;
+
+    /// <summary>Replaces this table's Markdown (one undo step) and optionally
+    /// starts editing a cell of the re-rendered grid.</summary>
+    internal void ReplaceTable(string markdown, (int Row, int Column)? editCell)
+    {
+        _pendingCell = editCell;
+        if (markdown == Block.Text)
+        {
+            Refresh();
+            return;
+        }
+        _editor.ReplaceBlockText(this, markdown);
+    }
 
     // ---- Find in note ----
 

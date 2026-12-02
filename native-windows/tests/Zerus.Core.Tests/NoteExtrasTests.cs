@@ -106,6 +106,27 @@ public sealed class NoteExtrasTests : IDisposable
         Assert.Equal(expected, NoteOperations.TitleFileSync(path, title, opened));
 
     [Fact]
+    public void TablesRoundTripAndEditLikeTheMac()
+    {
+        var source = "| Name | Notes |\r\n|:--|--:|\r\n|Ana|a \\| b|\r\n";
+        var table = MarkdownTable.Parse(source)!;
+        Assert.Equal(["Name", "Notes"], table.Rows[0]);
+        Assert.Equal("a | b", table.Rows[1][1]);
+        Assert.Equal([TableAlignment.Left, TableAlignment.Right], table.Alignments);
+        Assert.Equal("| Name | Notes |\r\n|:--|--:|\r\n|Ana|a \\| b|", table.Markdown);
+        table.Rows[1][0] = "Rui";
+        table.InsertColumn(1);
+        table.Alignments[1] = TableAlignment.Center;
+        table.InsertRow(2);
+        Assert.Equal("| Name |  | Notes |\r\n| :--- | :---: | ---: |\r\n| Rui |  | a \\| b |\r\n|  |  |  |", table.Markdown);
+        table.RemoveRow(0);
+        Assert.Equal(["Rui", "", "a | b"], table.Rows[0]);
+        Assert.Null(MarkdownTable.Parse("| a |\n| b |\n"));
+        var sheet = MarkdownTable.Spreadsheet("A\tB\n1\t\"x\ty\"\n")!;
+        Assert.Equal([["A", "B"], ["1", "x\ty"]], sheet.Rows);
+    }
+
+    [Fact]
     public void CodeHighlightTokenizesLikeTheMac()
     {
         var code = "let x = 42 // answer\nprint(\"hi\")";

@@ -1,78 +1,183 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 using Zerus.Core.Editing;
 
 namespace Zerus.App.Editor;
 
-/// <summary>Read-only grid for a pipe table; clicking it edits the source.</summary>
+/// <summary>
+/// A pipe table edited as a grid (macOS MacRichTable): click a cell to edit
+/// it, Tab / Shift+Tab move between cells (Tab past the last cell adds a
+/// row), Enter commits, Esc cancels; the context menu inserts or removes
+/// rows and columns, sets column alignment, or edits the Markdown source.
+/// Every change goes through the editor as one undoable step; an unedited
+/// table keeps its original bytes.
+/// </summary>
 internal static class TableView
 {
-    public static FrameworkElement Create(string source)
+    public static FrameworkElement Create(string source) => Create(source, null, null);
+
+    public static FrameworkElement Create(string source, BlockRow? owner, (int Row, int Column)? startEditing)
     {
-        var rows = source.Split('\n')
-            .Where((_, index) => index != 1)
-            .Select(Cells)
-            .ToList();
-        var columns = rows.Count == 0 ? 0 : rows.Max(row => row.Count);
+        if (MarkdownTable.Parse(source) is not { } table)
+        {
+            return new TextBlock { Text = source, TextWrapping = TextWrapping.Wrap };
+        }
         var grid = new Grid { ColumnSpacing = 0, RowSpacing = 0, HorizontalAlignment = HorizontalAlignment.Left };
-        for (var column = 0; column < columns; column++)
+        for (var column = 0; column < table.Columns; column++)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         }
-        for (var row = 0; row < rows.Count; row++)
+        for (var row = 0; row < table.Rows.Count; row++)
         {
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            for (var column = 0; column < columns; column++)
+            for (var column = 0; column < table.Columns; column++)
             {
-                var text = column < rows[row].Count ? rows[row][column] : string.Empty;
                 var cell = new Border
                 {
                     BorderBrush = BlockRow.Brush("DividerStrokeColorDefaultBrush"),
-                    BorderThickness = new Thickness(0, 0, column < columns - 1 ? 1 : 0, row < rows.Count - 1 ? 1 : 0),
+                    BorderThickness = new Thickness(0, 0, column < table.Columns - 1 ? 1 : 0, row < table.Rows.Count - 1 ? 1 : 0),
                     Padding = new Thickness(10, 6, 10, 6),
-                    Child = new TextBlock
-                    {
-                        Text = string.Concat(InlineMarkdown.Parse(text).Select(run => run.Text)),
-                        FontSize = BlockRow.BodySize - 1,
-                        FontWeight = row == 0 ? FontWeights.SemiBold : FontWeights.Normal,
-                        TextWrapping = TextWrapping.Wrap,
-                        MaxWidth = 320,
-                    },
+                    MinWidth = 60,
+                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                    Child = Display(table, row, column),
                 };
                 Grid.SetRow(cell, row);
                 Grid.SetColumn(cell, column);
                 grid.Children.Add(cell);
+                if (owner is not null)
+                {
+                    var (r, c) = (row, column);
+                    cell.Tapped += (_, e) =>
+                    {
+                        e.Handled = true;
+                        Edit(owner, grid, table, r, c);
+                    };
+                    cell.ContextFlyout = Menu(owner, table, r, c);
+                }
             }
+        }
+        if (owner is not null && startEditing is { } start && start.Row < table.Rows.Count && start.Column < table.Columns)
+        {
+            Edit(owner, grid, table, start.Row, start.Column);
         }
         return grid;
     }
 
-    private static List<string> Cells(string line)
+    private static TextBlock Display(MarkdownTable table, int row, int column) => new()
     {
-        var trimmed = line.Trim();
-        if (trimmed.StartsWith('|')) trimmed = trimmed[1..];
-        if (trimmed.EndsWith('|') && !trimmed.EndsWith("\\|", StringComparison.Ordinal)) trimmed = trimmed[..^1];
-        var cells = new List<string>();
-        var current = new System.Text.StringBuilder();
-        for (var i = 0; i < trimmed.Length; i++)
+        Text = string.Concat(InlineMarkdown.Parse(table.Rows[row][column]).Select(run => run.Text)),
+        FontSize = BlockRow.BodySize - 1,
+        FontWeight = row == 0 ? FontWeights.SemiBold : FontWeights.Normal,
+        TextWrapping = TextWrapping.Wrap,
+        MaxWidth = 320,
+        Foreground = BlockRow.Brush("TextFillColorPrimaryBrush"),
+        TextAlignment = table.Alignments[column] switch
         {
-            if (trimmed[i] == '\\' && i + 1 < trimmed.Length && trimmed[i + 1] == '|')
+            TableAlignment.Center => TextAlignment.Center,
+            TableAlignment.Right => TextAlignment.Right,
+            _ => TextAlignment.Left,
+        },
+    };
+
+    /// <summary>Edits one cell in place with its Markdown source.</summary>
+    private static void Edit(BlockRow owner, Grid grid, MarkdownTable table, int row, int column)
+    {
+        if (grid.Children.OfType<Border>().FirstOrDefault(cell => Grid.GetRow(cell) == row && Grid.GetColumn(cell) == column) is not { } host) return;
+        var box = new TextBox
+        {
+            Text = table.Rows[row][column],
+            MinWidth = 120,
+            FontSize = BlockRow.BodySize - 1,
+            AcceptsReturn = false,
+        };
+        host.Child = box;
+        var finished = false;
+        void Finish(bool commit, int nextRow, int nextColumn)
+        {
+            if (finished) return;
+            finished = true;
+            if (commit && box.Text != table.Rows[row][column])
             {
-                current.Append('|');
-                i++;
+                // Cells are one line; pipes are escaped when written.
+                table.Rows[row][column] = box.Text.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
             }
-            else if (trimmed[i] == '|')
+            if (nextRow >= table.Rows.Count)
             {
-                cells.Add(current.ToString().Trim());
-                current.Clear();
+                table.InsertRow(table.Rows.Count);
             }
-            else
-            {
-                current.Append(trimmed[i]);
-            }
+            owner.ReplaceTable(table.Markdown, nextRow >= 0 ? (nextRow, nextColumn) : null);
         }
-        cells.Add(current.ToString().Trim());
-        return cells;
+        box.KeyDown += (_, e) =>
+        {
+            switch (e.Key)
+            {
+                case VirtualKey.Tab:
+                    e.Handled = true;
+                    var shift = BlockRow.IsDown(VirtualKey.Shift);
+                    var index = row * table.Columns + column + (shift ? -1 : 1);
+                    if (index < 0) index = 0;
+                    Finish(true, index / table.Columns, index % table.Columns);
+                    break;
+                case VirtualKey.Enter:
+                    e.Handled = true;
+                    Finish(true, -1, -1);
+                    break;
+                case VirtualKey.Escape:
+                    e.Handled = true;
+                    Finish(false, -1, -1);
+                    break;
+            }
+        };
+        box.LostFocus += (_, _) => Finish(true, -1, -1);
+        box.Loaded += (_, _) =>
+        {
+            box.Focus(FocusState.Programmatic);
+            box.SelectAll();
+        };
+    }
+
+    private static MenuFlyout Menu(BlockRow owner, MarkdownTable table, int row, int column)
+    {
+        var menu = new MenuFlyout();
+        void Add(string text, Action<MarkdownTable> change)
+        {
+            var item = new MenuFlyoutItem { Text = text };
+            item.Click += (_, _) =>
+            {
+                var copy = MarkdownTable.Parse(table.Markdown)!;
+                change(copy);
+                owner.ReplaceTable(copy.Markdown, null);
+            };
+            menu.Items.Add(item);
+        }
+        Add("Insert Row Above", t => t.InsertRow(Math.Max(1, row)));
+        Add("Insert Row Below", t => t.InsertRow(row + 1));
+        if (table.Rows.Count > 1) Add("Delete Row", t => t.RemoveRow(row));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add("Insert Column Left", t => t.InsertColumn(column));
+        Add("Insert Column Right", t => t.InsertColumn(column + 1));
+        if (table.Columns > 1) Add("Delete Column", t => t.RemoveColumn(column));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var align = new MenuFlyoutSubItem { Text = "Align Column" };
+        foreach (var alignment in Enum.GetValues<TableAlignment>())
+        {
+            var item = new MenuFlyoutItem { Text = alignment.ToString() };
+            item.Click += (_, _) =>
+            {
+                var copy = MarkdownTable.Parse(table.Markdown)!;
+                copy.Alignments[column] = alignment;
+                owner.ReplaceTable(copy.Markdown, null);
+            };
+            align.Items.Add(item);
+        }
+        menu.Items.Add(align);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var source = new MenuFlyoutItem { Text = "Edit as Markdown" };
+        source.Click += (_, _) => owner.BeginEdit(0);
+        menu.Items.Add(source);
+        return menu;
     }
 }

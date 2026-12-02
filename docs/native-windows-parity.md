@@ -56,7 +56,7 @@ ships there. There is no telemetry.
 - 🟡 Horizontal rule (renders) — ⬜ toolbar insert
 - 🟡 Fenced code: syntax colours (MacCodeHighlight languages), language label, edit as text (Ctrl+Enter exits) — ⬜ code sheet, "Turn code block into text"
 - ⬜ Indented code blocks as code
-- 🟡 Tables (render; edit as text) — ⬜ cell editing, Tab navigation, row/column ops, alignment
+- 🟡 Tables: grid editing (click a cell, Tab/Shift+Tab, Tab past the end adds a row), insert/delete rows and columns, column alignment, Edit as Markdown; unedited tables keep their bytes (MarkdownTable port) — ⬜ column widths, table sheet, spreadsheet paste UI
 - ⬜ Tables and code toolbar menu
 - ⬜ Table clipboard (spreadsheet paste)
 - 🟡 Paste: multi-line Markdown → blocks — ⬜ HTML/RTF paste, images, Paste and Match Style
