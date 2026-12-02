@@ -105,6 +105,34 @@ internal sealed partial class SettingsWindow : Window
         Header(panel, "Notes");
         Row(panel, "Default sort", "Used by note lists that have no sort of their own.",
             Choice(AppSettings.NoteSorts.Select(sort => (sort, sort)), Settings.DefaultSort, value => Settings.DefaultSort = value));
+        Header(panel, "Import");
+        var importResult = Caption(string.Empty);
+        var import = new Button { Content = "Import Desktop Settings…" };
+        import.Click += async (_, _) =>
+        {
+            if (_open is null) return;
+            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(_open.AppWindow.Id);
+            picker.FileTypeFilter.Add(".json");
+            var file = await picker.PickSingleFileAsync();
+            if (file is null) return;
+            try
+            {
+                var result = Models.DesktopSettingsImport.Apply(await File.ReadAllBytesAsync(file.Path), Settings);
+                var text = "Applied: " + string.Join(", ", result.Applied) + ". Not available here yet: " + string.Join(", ", result.Skipped) + ".";
+                if (result.DefaultFolder is { } folder && Vault?.Invoke() is { } vault)
+                {
+                    Zerus.Core.NoteOperations.SetDefaultNoteFolder(vault.Root, folder);
+                    text += $" New notes now go to {folder}.";
+                }
+                importResult.Text = text;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or Zerus.Core.NoteOperationException or Zerus.Core.EditException)
+            {
+                importResult.Text = error.Message;
+            }
+        };
+        Row(panel, "Desktop settings", "Apply an export from the Zerus desktop (Tauri) app: date format, writing width, appearance, colours and the vault's new-note folder.", import);
+        panel.Children.Add(importResult);
         Header(panel, "Storage");
         Row(panel, "Notes", null, Caption("Markdown files in your vault"));
         Row(panel, "Preferences", null, Caption(@"%LOCALAPPDATA%\Zerus\WinUI on this PC"));

@@ -22,7 +22,7 @@ ships there. There is no telemetry.
 - ✅ Live vault watching (FileSystemWatcher + poll + activation; `Vault.Reconcile`)
 - ✅ Interrupted-operation recovery on vault open (`.zerus/native-transactions/`, folder rename receipts, folder Trash records)
 - ➖ Identity migration (macOS bundle rename)
-- ⬜ Import desktop (Tauri) settings
+- 🟡 Import desktop (Tauri) settings (Settings › General; `zerus-desktop-settings` v1: date format, width/alignment, link shortcuts, appearance, palettes, vault default folder) — ⬜ interface zoom, saved themes, folder order/kept-open
 
 ## Sidebar & navigation
 - 🟡 Shortcut rows: All notes, Pinned, Tasks — ⬜ Search, Links, Files, External Notes, hiding
