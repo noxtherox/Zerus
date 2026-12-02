@@ -1,0 +1,116 @@
+using Zerus.Core;
+
+namespace Zerus.App.Models;
+
+/// <summary>An agent whose skill folder can receive the Zerus skill (MacCLIAgent).</summary>
+internal sealed record CliAgent(string Label, string Directory);
+
+/// <summary>
+/// The "CLI &amp; agents" settings (macOS MacCLIInstaller / MacCLISetup):
+/// install the bundled <c>zerus.exe</c> for the current user, install the
+/// Zerus skill for Codex, Claude and Hermes, and register the open vault in
+/// the CLI's <c>%APPDATA%\zerus\vaults.json</c>.
+/// </summary>
+internal static class CliSetup
+{
+    public static readonly CliAgent[] Agents =
+    [
+        new("Codex / Agent Skills", Path.Combine(".agents", "skills", "zerus")),
+        new("Claude", Path.Combine(".claude", "skills", "zerus")),
+        new("Hermes", Path.Combine(".hermes", "skills", "note-taking", "zerus")),
+    ];
+
+    private static string Bundled(string name) => Path.Combine(AppContext.BaseDirectory, "Assets", "CLI", name);
+
+    private static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    /// <summary>Where the CLI is installed for this user (on the user PATH).</summary>
+    public static string InstallDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Zerus", "bin");
+
+    public static bool ExecutableBundled => File.Exists(Bundled("zerus.exe"));
+
+    public static string SkillPath(CliAgent agent) => Path.Combine(Home, agent.Directory, "SKILL.md");
+
+    /// <summary>Installed, up to date (same bytes as bundled), or missing.</summary>
+    public static string SkillStatus(CliAgent agent)
+    {
+        var path = SkillPath(agent);
+        if (!File.Exists(path)) return "Not installed";
+        try
+        {
+            return File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(Bundled("SKILL.md"))) ? "Installed" : "Installed (different version)";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return error.Message;
+        }
+    }
+
+    public static void InstallSkill(CliAgent agent)
+    {
+        var path = SkillPath(agent);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.Copy(Bundled("SKILL.md"), path, overwrite: true);
+    }
+
+    public static string ExecutableStatus()
+    {
+        var installed = Path.Combine(InstallDirectory, "zerus.exe");
+        if (!ExecutableBundled) return "This build doesn't include the Windows CLI.";
+        if (!File.Exists(installed)) return "Not installed";
+        var same = File.ReadAllBytes(installed).AsSpan().SequenceEqual(File.ReadAllBytes(Bundled("zerus.exe")));
+        return (same ? "Installed" : "Installed (different version)") + (OnUserPath() ? string.Empty : " · not on PATH");
+    }
+
+    /// <summary>Copies zerus.exe to the per-user folder and adds it to the user PATH.</summary>
+    public static void InstallExecutable()
+    {
+        Directory.CreateDirectory(InstallDirectory);
+        File.Copy(Bundled("zerus.exe"), Path.Combine(InstallDirectory, "zerus.exe"), overwrite: true);
+        if (!OnUserPath())
+        {
+            var current = Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) ?? string.Empty;
+            var updated = current.Length == 0 ? InstallDirectory : current.TrimEnd(';') + ";" + InstallDirectory;
+            Environment.SetEnvironmentVariable("Path", updated, EnvironmentVariableTarget.User);
+        }
+    }
+
+    private static bool OnUserPath() =>
+        (Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) ?? string.Empty)
+            .Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Any(entry => string.Equals(Path.TrimEndingDirectorySeparator(entry), InstallDirectory, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The vault's CLI registration: (registered, is default, name).</summary>
+    public static (bool Registered, bool Default, string? Name) VaultStatus(string root)
+    {
+        try
+        {
+            var registry = Registry.Load(Registry.DefaultPath());
+            var manifest = Vault.ReadManifest(root);
+            var full = Path.GetFullPath(root);
+            var record = registry.Vaults.FirstOrDefault(vault => (manifest is not null && vault.Id == manifest.VaultId)
+                || string.Equals(Path.GetFullPath(vault.Path.StartsWith(@"\\?\", StringComparison.Ordinal) ? vault.Path[4..] : vault.Path), full, StringComparison.OrdinalIgnoreCase));
+            return record is null ? (false, false, null) : (true, registry.DefaultVaultId == record.Id, record.Name);
+        }
+        catch (Exception error) when (error is RegistryException or VaultException or IOException or UnauthorizedAccessException)
+        {
+            return (false, false, null);
+        }
+    }
+
+    /// <summary>Registers (or renames) the vault in vaults.json, creating its
+    /// <c>.zerus/vault.json</c> identity if needed, optionally as the default.</summary>
+    public static void RegisterVault(string root, string name, bool makeDefault)
+    {
+        name = name.Trim();
+        if (name.Length == 0) throw new NoteOperationException("Enter a name for this vault.");
+        var manifest = Vault.LoadOrCreateManifest(root);
+        var path = Registry.DefaultPath();
+        var registry = Registry.Load(path);
+        var full = Path.GetFullPath(root);
+        registry.Vaults.RemoveAll(vault => vault.Id == manifest.VaultId);
+        registry.Vaults.Add(new VaultRecord { Id = manifest.VaultId, Name = name, Path = full });
+        if (makeDefault || registry.DefaultVaultId is null) registry.DefaultVaultId = manifest.VaultId;
+        Registry.Save(path, registry);
+    }
+}

@@ -32,7 +32,7 @@ internal sealed partial class SettingsWindow : Window
             IsPaneToggleButtonVisible = false,
             Content = _scroller,
         };
-        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", ""), ("New notes", "") })
+        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", ""), ("New notes", ""), ("CLI & agents", "") })
         {
             navigation.MenuItems.Add(new NavigationViewItem { Content = name, Tag = name, Icon = new FontIcon { Glyph = glyph } });
         }
@@ -83,6 +83,7 @@ internal sealed partial class SettingsWindow : Window
                 case "Appearance": BuildAppearance(panel); break;
                 case "Editor": BuildEditor(panel); break;
                 case "New notes": BuildNewNotes(panel); break;
+            case "CLI & agents": BuildCli(panel); break;
                 default: BuildGeneral(panel); break;
             }
         }
@@ -218,6 +219,83 @@ internal sealed partial class SettingsWindow : Window
         };
         Row(panel, "Default folder", "Where New Note puts notes when no folder is selected. Automatic uses an Inbox folder if there is one, else Notes.", box);
         panel.Children.Add(issue);
+    }
+
+    private static void BuildCli(StackPanel panel)
+    {
+        Header(panel, "Zerus CLI");
+        var status = Caption(Models.CliSetup.ExecutableStatus());
+        var install = new Button { Content = "Install for this user", IsEnabled = Models.CliSetup.ExecutableBundled };
+        install.Click += (_, _) =>
+        {
+            try
+            {
+                Models.CliSetup.InstallExecutable();
+                status.Text = Models.CliSetup.ExecutableStatus() + " · open a new terminal to use `zerus`.";
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                status.Text = error.Message;
+            }
+        };
+        Row(panel, "Command-line tool", @"Installs zerus.exe to %LOCALAPPDATA%\Programs\Zerusin and adds it to your PATH.", install);
+        panel.Children.Add(status);
+
+        Header(panel, "Agent skills");
+        panel.Children.Add(Caption("Teach coding agents to use your vault safely through the CLI."));
+        foreach (var agent in Models.CliSetup.Agents)
+        {
+            var state = Caption(Models.CliSetup.SkillStatus(agent));
+            var button = new Button { Content = "Install skill" };
+            button.Click += (_, _) =>
+            {
+                try
+                {
+                    Models.CliSetup.InstallSkill(agent);
+                    state.Text = Models.CliSetup.SkillStatus(agent);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    state.Text = error.Message;
+                }
+            };
+            var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            controls.Children.Add(state);
+            controls.Children.Add(button);
+            Row(panel, agent.Label, Models.CliSetup.SkillPath(agent), controls);
+        }
+
+        Header(panel, "This vault");
+        if (Vault?.Invoke() is not { } vault)
+        {
+            panel.Children.Add(Caption("Open a vault to register it for the CLI."));
+            return;
+        }
+        var (registered, isDefault, registeredName) = Models.CliSetup.VaultStatus(vault.Root);
+        var name = new TextBox { Text = registeredName ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(vault.Root)), MinWidth = 200 };
+        var makeDefault = new CheckBox { Content = "Default vault", IsChecked = isDefault || !registered };
+        var result = Caption(registered ? (isDefault ? "Registered as the default vault." : "Registered.") : "Not registered.");
+        var register = new Button { Content = registered ? "Update" : "Register" };
+        register.Click += (_, _) =>
+        {
+            try
+            {
+                Models.CliSetup.RegisterVault(vault.Root, name.Text, makeDefault.IsChecked == true);
+                var now = Models.CliSetup.VaultStatus(vault.Root);
+                result.Text = now.Default ? "Registered as the default vault." : "Registered.";
+                register.Content = "Update";
+            }
+            catch (Exception error) when (error is Zerus.Core.NoteOperationException or Zerus.Core.RegistryException or Zerus.Core.VaultException or IOException or UnauthorizedAccessException)
+            {
+                result.Text = error.Message;
+            }
+        };
+        var controls2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        controls2.Children.Add(name);
+        controls2.Children.Add(makeDefault);
+        controls2.Children.Add(register);
+        Row(panel, "Set up for CLI use", @"Adds this vault to %APPDATA%\zerusaults.json (shared with the CLI) and gives it a .zerus/vault.json identity.", controls2);
+        panel.Children.Add(result);
     }
 
     private static string Key(double value) => value.ToString(CultureInfo.InvariantCulture);

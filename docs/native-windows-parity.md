@@ -144,8 +144,8 @@ ships there. There is no telemetry.
 - ➖ Cloud AI chat, providers, agents — disabled in shipping macOS builds
 
 ## CLI
-- ⬜ Install/update the `zerus` CLI and agent skills
-- ⬜ Set up this vault for CLI use (`.zerus/vault.json`, registry)
+- 🟡 CLI & agents settings: install the Zerus skill for Codex, Claude and Hermes; install `zerus.exe` to `%LOCALAPPDATA%\Programs\Zerusin` + user PATH when bundled (publish bundles it if cargo is available — not in current builds)
+- ✅ Set up this vault for CLI use (`.zerus/vault.json` identity + `%APPDATA%\zerusaults.json`, default vault) — ⬜ metadata migration review
 
 ## Export
 - ⬜ Export note to PDF / Word / HTML

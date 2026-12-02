@@ -47,3 +47,6 @@ __pycache__/
 
 # Generated native CLI resources (staged from the existing Rust CLI and skill)
 /native-macos/Resources/CLI/
+
+# Built by windows:native:publish when cargo is available
+native-windows/src/Zerus.App/Assets/CLI/zerus.exe

@@ -7,7 +7,7 @@
 //   pnpm windows:native:run [vault-folder]    build, then launch (optionally on a vault)
 //   pnpm windows:native:publish               Release Native AOT publish (needs the MSVC linker)
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync } from 'node:fs';
 import { arch } from 'node:os';
 import { resolve } from 'node:path';
 
@@ -47,10 +47,23 @@ switch (action) {
     console.log(`Launched ${exe}${vault.length ? ` on ${vault[0]}` : ''}`);
     break;
   }
-  case 'publish':
+  case 'publish': {
+    // Bundle the Windows CLI (zerus.exe) when Rust is available, like the
+    // macOS app bundles its CLI; otherwise the CLI settings explain it's absent.
+    try {
+      execFileSync('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '-p', 'zerus-cli', '--release', '--locked'], { stdio: 'inherit', env });
+      const cli = resolve('src-tauri/target/release/zerus.exe');
+      if (existsSync(cli)) {
+        copyFileSync(cli, resolve(root, 'src/Zerus.App/Assets/CLI/zerus.exe'));
+        console.log('Bundled the Windows CLI (zerus.exe).');
+      }
+    } catch (error) {
+      console.warn(`Skipping the Windows CLI: ${error.code === 'ENOENT' ? 'cargo is not installed' : error.message}`);
+    }
     dotnet(['publish', app, '-c', 'Release', '-r', rid]);
     console.log(`Published: ${resolve(`artifacts/native-windows/publish/Zerus.App/release_${rid}`)}`);
     break;
+  }
   default:
     throw new Error('Use build, test, run or publish.');
 }

@@ -42,6 +42,9 @@
     <Content Include="Assets\Zerus.ico" CopyToOutputDirectory="PreserveNewest" />
     <!-- Tabler folder icons (MIT), the same catalogue the macOS app bundles. -->
     <Content Include="Assets\FolderIcons\catalog.json;Assets\FolderIcons\LICENSE" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The Zerus agent skill (src-tauri/skills/zerus-skill.md) and, when built, the Windows CLI. -->
+    <Content Include="Assets\CLI\SKILL.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\CLI\zerus.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\CLI\zerus.exe')" />
   </ItemGroup>
   <!--
     Unpackaged `dotnet publish` omits the compiled XAML (*.xbf) and the app's
