@@ -116,15 +116,22 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
   note are rebased. `Apply` checks every file first, creates the destination,
   rewrites other notes, and deletes the source last, so a failure can leave a
   duplicate but never lose a note.
+- Relation properties are maintained like the Apple apps
+  (`RelationMaintenance.cs`, port of `NativeRelationMaintenance`): incoming
+  relation values are retargeted, definitions in `.zerus/properties.json` are
+  created, paired or re-keyed when a note crosses a relation type folder, and
+  `.zerus/tasks.json` `linkedNoteIds` follow a file rename. JSON is written in
+  Apple's exact formats (`AppleJson.cs`).
 - Moves and renames are **refused** (with a message pointing to the Mac or
-  iPhone app) when relation properties in `.zerus/properties.json` involve the
-  note, when `.zerus/tasks.json` links it by path, for saved links, and for
-  link Markdown whose parsing could differ from swift-markdown
-  (`MoveMarkdown.cs` reimplements the CommonMark rules without a parser).
+  iPhone app) for saved links, for link Markdown whose parsing could differ
+  from swift-markdown (`MoveMarkdown.cs` reimplements the CommonMark rules
+  without a parser), and for JSON shapes whose Apple serialization cannot be
+  reproduced exactly (empty collections, fractional numbers, uncertain key
+  order).
 - Each operation saves the open note first and refuses if the file changed on
   disk since it was read.
 
-Not yet: relation-property maintenance for moves, folder operations,
+Not yet: folder operations,
 permanent delete (the Apple apps also clean history and attachments),
 duplicate, and undo for these operations. Moves skip the Apple apps' history,
 journal and saved-link index. The Apple apps' `.zerus/` journals and bulk-history records

@@ -144,7 +144,23 @@ internal sealed record AppleValue(AppleValueKind Kind, string Text, IReadOnlyLis
 {
     public static AppleValue FromText(string text) => new(AppleValueKind.Text, text, []);
 
+    public static AppleValue FromList(IReadOnlyList<string> items) => new(AppleValueKind.List, string.Empty, items.ToList());
+
     public string Display => Kind == AppleValueKind.List ? string.Join(", ", Items) : Text;
+
+    /// <summary><c>NativePropertyValue.yaml</c>: text is JSON-quoted (a JSON
+    /// string is also a YAML double-quoted string).</summary>
+    public string Yaml => Kind switch
+    {
+        AppleValueKind.Text => AppleFrontmatter.JsonQuote(Text),
+        AppleValueKind.List => "[" + string.Join(", ", Items.Select(AppleFrontmatter.JsonQuote)) + "]",
+        _ => Text,
+    };
+
+    /// <summary>Swift enum equality (the record's own equality compares the
+    /// list by reference).</summary>
+    public bool SameAs(AppleValue? other) =>
+        other is not null && other.Kind == Kind && other.Text == Text && other.Items.SequenceEqual(Items, StringComparer.Ordinal);
 }
 
 internal sealed record AppleEntry(string Key, AppleValue? Value, int Start, int Length, string Comment);
@@ -226,6 +242,59 @@ internal sealed partial class AppleFrontmatter
         return HasHeader
             ? Content.Insert(ClosingOffset, line)
             : Content[..BomLength] + "---" + Newline + line + "---" + Newline + Content[HeaderLength..];
+    }
+
+    /// <summary><c>setting(key, value:)</c>: replaces an existing entry's
+    /// lines (keeping its spelling and trailing comment), removes it when
+    /// <paramref name="value"/> is null, or inserts a new line before the
+    /// closing <c>---</c> (adding a header when there is none).</summary>
+    public string Setting(string key, AppleValue? value)
+    {
+        if (!PropertyKeyPattern().IsMatch(key))
+        {
+            throw new NoteOperationException("Use a property name of up to 60 letters, numbers, spaces, dots, hyphens or underscores.");
+        }
+        if (value is { Kind: AppleValueKind.Number } number
+            && (!NumberPattern().IsMatch(number.Text) || !double.TryParse(number.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) || !double.IsFinite(parsed)))
+        {
+            throw new NoteOperationException("Enter a valid finite number, using a dot for decimals.");
+        }
+        if (Entry(key) is { } existing)
+        {
+            if (existing.Value is null)
+            {
+                throw new NoteOperationException("This field uses complex or duplicate YAML. Its original contents are preserved; edit it with your desktop YAML editor.");
+            }
+            if (existing.Value.SameAs(value))
+            {
+                return Content;
+            }
+            var replacement = value is not null
+                ? PropertyLine(existing.Key, value, existing.Comment)
+                : existing.Comment.Length == 0 ? string.Empty : AppleText.TrimWhitespace(existing.Comment) + Newline;
+            return Content[..existing.Start] + replacement + Content[(existing.Start + existing.Length)..];
+        }
+        if (value is null)
+        {
+            return Content;
+        }
+        var line = PropertyLine(key, value, string.Empty);
+        return HasHeader
+            ? Content.Insert(ClosingOffset, line)
+            : Content[..BomLength] + "---" + Newline + line + "---" + Newline + Content[HeaderLength..];
+    }
+
+    /// <summary>Lists with a comma in any item use the block-list form older
+    /// desktop readers need.</summary>
+    private string PropertyLine(string key, AppleValue value, string comment)
+    {
+        if (value.Kind == AppleValueKind.List && value.Items.Any(item => item.Contains(',', StringComparison.Ordinal)))
+        {
+            var annotation = AppleText.TrimWhitespace(comment);
+            var prefix = annotation.Length == 0 ? string.Empty : annotation + Newline;
+            return prefix + key + ":" + Newline + string.Join(Newline, value.Items.Select(item => "  - " + JsonQuote(item))) + Newline;
+        }
+        return key + ": " + value.Yaml + comment + Newline;
     }
 
     /// <summary>Foundation <c>JSONEncoder</c> string output (slashes escaped).</summary>
@@ -516,6 +585,9 @@ internal sealed partial class AppleFrontmatter
 
     [GeneratedRegex(@"^([A-Za-z0-9_][A-Za-z0-9_ .-]*?)\s*:\s?(.*)$")]
     private static partial Regex KeyPattern();
+
+    [GeneratedRegex(@"^[A-Za-z0-9_][A-Za-z0-9_ .-]{0,59}$")]
+    private static partial Regex PropertyKeyPattern();
 
     [GeneratedRegex(@"^-?\d+(\.\d+)?$")]
     private static partial Regex NumberPattern();

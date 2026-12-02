@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Zerus.Core;
@@ -20,10 +19,14 @@ public sealed record MovePlan(string Source, string Destination, IReadOnlyList<V
 /// the moved note are rebased when its folder changes, and a rename replaces
 /// or inserts the title heading. The written bytes match the Apple apps for
 /// every case this port supports (new ids are random UUIDs in both).
+/// Relation properties are maintained as <c>NativeRelationMaintenance</c>
+/// does (see RelationMaintenance.cs), including <c>.zerus/properties.json</c>,
+/// and a file rename updates <c>.zerus/tasks.json</c> supporting-note links.
 /// <para>
 /// Anything the port does not reproduce is refused with a
-/// <see cref="NoteOperationException"/> instead: relation-property and task
-/// maintenance, saved links and other <c>.zerus</c> notes, and links whose
+/// <see cref="NoteOperationException"/> instead: saved links and other
+/// <c>.zerus</c> notes, JSON the port cannot write byte-for-byte like
+/// Foundation (see <see cref="AppleJson"/>), and links whose
 /// treatment depends on swift-markdown parsing details (see
 /// <see cref="MoveMarkdown"/>). The Apple apps also record automatic note
 /// history, the move journal and the saved-link index in the same
@@ -42,7 +45,7 @@ public static partial class NoteMoves
     {
         var planner = new Planner(root, Snapshot(root, notes), source, destination, renaming: false, newId);
         planner.Run();
-        return planner.Plan([]);
+        return planner.Plan([], []);
     }
 
     public static MovePlan PrepareRename(string root, IReadOnlyList<ScannedNote> notes, string source, string title, bool renameFile = true) =>
@@ -75,11 +78,14 @@ public static partial class NoteMoves
         var resulting = snapshot.Where(note => note.Path != source).Append(planner.Notes[destination]).ToList();
         var renamed = StableReference(planner.Notes[destination], resulting, newId).Note;
         planner.Notes[destination] = renamed.WithContent(TitledContent(renamed.Content, clean));
-        if (source != destination)
+        var taskCount = 0;
+        var tasks = source != destination ? TaskLinks(root, snapshot, source, renamed.StableId!, out taskCount) : null;
+        List<string> summaries = [$"Change the note title to “{clean}”. Existing link labels and local attachment files are kept."];
+        if (taskCount > 0)
         {
-            CheckTasks(root, source);
+            summaries.Add($"Keep {taskCount} task supporting-note links connected by stable note identity.");
         }
-        return planner.Plan([$"Change the note title to “{clean}”. Existing link labels and local attachment files are kept."]);
+        return planner.Plan(summaries, tasks is null ? [] : [tasks]);
     }
 
     /// <summary>
@@ -241,55 +247,6 @@ public static partial class NoteMoves
         return header + "# " + title + newline + newline + body;
     }
 
-    /// <summary>Renames update <c>.zerus/tasks.json</c> supporting-note links
-    /// in the Apple apps. This port refuses when any task links the note by
-    /// path, and reports a malformed file the same way.</summary>
-    private static void CheckTasks(string root, string source)
-    {
-        var file = Full(root, ".zerus/tasks.json");
-        if (!File.Exists(file))
-        {
-            return;
-        }
-        const string unsupported = "The tasks file uses an unsupported format. Keep the file name or resolve its format before renaming.";
-        JsonDocument json;
-        try
-        {
-            json = JsonDocument.Parse(File.ReadAllBytes(file));
-        }
-        catch (JsonException)
-        {
-            throw new NoteOperationException(unsupported);
-        }
-        using (json)
-        {
-            var rows = json.RootElement;
-            if (rows.ValueKind == JsonValueKind.Object && rows.TryGetProperty("tasks", out var tasks))
-            {
-                rows = tasks;
-            }
-            if (rows.ValueKind != JsonValueKind.Array)
-            {
-                throw new NoteOperationException(unsupported);
-            }
-            foreach (var row in rows.EnumerateArray())
-            {
-                if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("linkedNoteIds", out var links))
-                {
-                    continue;
-                }
-                if (links.ValueKind != JsonValueKind.Array || links.EnumerateArray().Any(link => link.ValueKind != JsonValueKind.String))
-                {
-                    throw new NoteOperationException("A task has unsupported supporting-note links. Keep the file name or resolve those links first.");
-                }
-                if (links.EnumerateArray().Any(link => link.GetString() == source))
-                {
-                    throw new NoteOperationException("A task uses this note as a supporting note, and Zerus on Windows can’t update task links yet. Keep the file name, or " + char.ToLowerInvariant(Elsewhere[0]) + Elsewhere[1..]);
-                }
-            }
-        }
-    }
-
     private static string Full(string root, string relative)
     {
         if (relative.Length == 0 || relative.StartsWith('/') || relative.Contains('\\', StringComparison.Ordinal)
@@ -311,6 +268,7 @@ public static partial class NoteMoves
     private sealed class Planner(string root, List<AppleNote> snapshot, string source, string destination, bool renaming, Func<string> newId)
     {
         private int _rewrites;
+        private RelationMaintenance? _relations;
 
         public Dictionary<string, AppleNote> Notes { get; } = [];
 
@@ -335,17 +293,16 @@ public static partial class NoteMoves
             {
                 throw new NoteOperationException("Choose a valid folder for this relation.");
             }
-            CheckRelations();
-            foreach (var note in snapshot)
+            _relations = new RelationMaintenance(root, snapshot, newId);
+            _relations.Move(source, destination);
+            foreach (var note in _relations.Notes)
             {
                 Notes[note.Path] = note;
             }
-            Notes.Remove(source);
-            Notes[destination] = new AppleNote(destination, original.Content);
             RewriteLinks();
         }
 
-        public MovePlan Plan(IEnumerable<string> summaries)
+        public MovePlan Plan(IEnumerable<string> summaries, IEnumerable<VaultFileChange> files)
         {
             var changes = new List<VaultFileChange>();
             if (source != destination)
@@ -364,161 +321,18 @@ public static partial class NoteMoves
             {
                 throw new NoteOperationException("This change would update a saved link, and Zerus on Windows can’t update the saved-link index yet. " + Elsewhere);
             }
-            var all = new List<string>();
+            if (_relations?.SchemaChange is { } schema)
+            {
+                changes.Add(schema);
+            }
+            changes.AddRange(files);
+            var all = new List<string>(_relations?.Summaries ?? []);
             if (_rewrites > 0)
             {
                 all.Add($"Update {_rewrites} note and attachment destinations. Labels, captions and attachment files are preserved.");
             }
             all.AddRange(summaries);
             return new MovePlan(source, destination, changes, all);
-        }
-
-        /// <summary>The Apple apps keep relation properties pointing at a
-        /// moved note (and reciprocal definitions) in sync. This port refuses
-        /// whenever that maintenance could change anything.</summary>
-        private void CheckRelations()
-        {
-            var file = Full(root, ".zerus/properties.json");
-            if (!File.Exists(file))
-            {
-                return;
-            }
-            var relations = new HashSet<string>(StringComparer.Ordinal);
-            JsonDocument json;
-            try
-            {
-                json = JsonDocument.Parse(File.ReadAllBytes(file));
-            }
-            catch (JsonException)
-            {
-                throw new NoteOperationException("The property definitions are not a valid JSON object.");
-            }
-            using (json)
-            {
-                var schema = json.RootElement;
-                if (schema.ValueKind != JsonValueKind.Object)
-                {
-                    throw new NoteOperationException("The property definitions are not a JSON object.");
-                }
-                foreach (var owner in Owners(source).Union(Owners(destination)))
-                {
-                    if (schema.TryGetProperty(owner, out var definitions))
-                    {
-                        ValidateDefinitions(owner, definitions);
-                    }
-                }
-                foreach (var owned in schema.EnumerateObject())
-                {
-                    if (owned.Value.ValueKind != JsonValueKind.Array)
-                    {
-                        continue;
-                    }
-                    foreach (var definition in owned.Value.EnumerateArray())
-                    {
-                        if (definition.ValueKind == JsonValueKind.Object
-                            && definition.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "relation"
-                            && definition.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String)
-                        {
-                            relations.Add(name.GetString()!.ToLowerInvariant());
-                        }
-                    }
-                }
-            }
-            if (relations.Count == 0)
-            {
-                return;
-            }
-            var verb = renaming ? "rename" : "move";
-            var refusal = $"This note uses relation properties, and Zerus on Windows can’t update them yet. {char.ToUpperInvariant(verb[0])}{verb[1..]} it in Zerus on Mac or iPhone for now.";
-            var moved = snapshot.Find(note => note.Path == source)!;
-            if (moved.Frontmatter.Entries.Any(entry => relations.Contains(entry.Key.ToLowerInvariant())))
-            {
-                throw new NoteOperationException(refusal);
-            }
-            foreach (var note in snapshot)
-            {
-                if (note.Trashed || note.Path.StartsWith(".zerus/", StringComparison.Ordinal) || note.Path == source)
-                {
-                    continue;
-                }
-                foreach (var entry in note.Frontmatter.Entries.Where(entry => relations.Contains(entry.Key.ToLowerInvariant())))
-                {
-                    var values = entry.Value switch
-                    {
-                        { Kind: AppleValueKind.Text } text => [text.Text],
-                        { Kind: AppleValueKind.List } list => list.Items,
-                        _ => (IReadOnlyList<string>)[],
-                    };
-                    if (values.Where(value => AppleText.TrimWhitespaceAndNewlines(value).Length > 0).Any(ReferencesSource))
-                    {
-                        throw new NoteOperationException(refusal);
-                    }
-                }
-            }
-        }
-
-        private static void ValidateDefinitions(string owner, JsonElement definitions)
-        {
-            var label = owner.Length == 0 ? "Vault root" : owner;
-            if (definitions.ValueKind != JsonValueKind.Array || definitions.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.Object))
-            {
-                throw new NoteOperationException($"The property definitions for {label} are invalid.");
-            }
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var definition in definitions.EnumerateArray())
-            {
-                if (!definition.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String
-                    || !definition.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
-                {
-                    throw new NoteOperationException("A property definition is missing its name or type.");
-                }
-                if (type.GetString() == "relation")
-                {
-                    foreach (var property in definition.EnumerateObject())
-                    {
-                        var expected = property.Name switch
-                        {
-                            "relationTypeKey" or "relationPairId" => JsonValueKind.String,
-                            "relationMultiple" or "relationHidden" or "relationInverseHidden" => JsonValueKind.True,
-                            _ => JsonValueKind.Undefined,
-                        };
-                        var actual = property.Value.ValueKind == JsonValueKind.False ? JsonValueKind.True : property.Value.ValueKind;
-                        if (expected != JsonValueKind.Undefined && actual != expected)
-                        {
-                            throw new NoteOperationException($"The {name.GetString()} relation has unsupported settings and is preserved without changes.");
-                        }
-                    }
-                }
-                if (!names.Add(name.GetString()!.ToLowerInvariant()))
-                {
-                    throw new NoteOperationException($"{label} has duplicate definitions. Resolve them before changing relations.");
-                }
-            }
-        }
-
-        private static List<string> Owners(string path)
-        {
-            var logical = path.StartsWith(".trash/", StringComparison.Ordinal) ? path[7..] : path;
-            var parts = logical.Split('/', StringSplitOptions.RemoveEmptyEntries).SkipLast(1).Take(8).ToList();
-            return parts.Count == 0 ? [string.Empty] : Enumerable.Range(1, parts.Count).Select(count => string.Join('/', parts.Take(count))).ToList();
-        }
-
-        /// <summary><c>NativeRelationSnapshot.matches</c> contains the source.</summary>
-        private bool ReferencesSource(string reference)
-        {
-            if (AppleReference.FromWikilink("[[" + reference + "]]") is not { } link)
-            {
-                return false;
-            }
-            if (link.Target.StartsWith("zerus:", StringComparison.Ordinal))
-            {
-                var id = link.Target[6..];
-                return snapshot.Any(note => note.Path == source && note.StableId == id);
-            }
-            var note = snapshot.Find(candidate => candidate.Path == source)!;
-            return AppleText.EqualsIgnoringCase(note.Title, link.Target)
-                || AppleText.EqualsIgnoringCase(note.Path, link.Target)
-                || AppleText.EqualsIgnoringCase(AppleText.DeletingPathExtension(note.Path), link.Target);
         }
 
         private void RewriteLinks()

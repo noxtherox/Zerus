@@ -261,28 +261,199 @@ public sealed class NoteMovesTests : IDisposable
         Assert.Equal("- item\n\n    [[Elsewhere]]\n", Read("Inbox/List.md"));
     }
 
+    private const string PairedSchema = """{"Epics":[{"name":"Stories","type":"relation","relationTypeKey":"Stories","relationMultiple":true,"relationPairId":"p1"}],"Stories":[{"name":"Epic","type":"relation","relationTypeKey":"Epics","relationMultiple":false,"relationPairId":"p1"}]}""";
+
     [Fact]
-    public void RelationPropertiesAndTaskLinksAreRefused()
+    public void MovingOutOfARelationFolderCopiesTheDefinitionAndBroadensTheInverse()
+    {
+        Write(".zerus/properties.json", PairedSchema);
+        const string story = "---\nzerus-id: s1\nEpic: \"zerus:e1|Epic One\"\n---\n# S1\n";
+        const string epic = "---\nzerus-id: e1\nStories: [\"zerus:s1|S1\"]\n---\n# Epic One\n";
+        Write("Stories/S1.md", story);
+        Write("Epics/E1.md", epic);
+
+        var plan = Move("Stories/S1.md", "Archive/S1.md");
+        Assert.Equal(["Archive/S1.md", "Stories/S1.md", ".zerus/properties.json"], plan.Changes.Select(change => change.Path));
+        Assert.Equal(["Keep Epic as a relation on Archive.", "Epics · Stories will accept any folder so these notes can be linked again."], plan.Summaries);
+        NoteMoves.Apply(_root, plan);
+
+        Assert.Equal(story, Read("Archive/S1.md"));
+        Assert.Equal(epic, Read("Epics/E1.md"));
+        Assert.Equal("""
+            {
+              "Archive" : [
+                {
+                  "name" : "Epic",
+                  "relationMultiple" : false,
+                  "relationPairId" : "p1",
+                  "relationTypeKey" : "Epics",
+                  "type" : "relation"
+                }
+              ],
+              "Epics" : [
+                {
+                  "name" : "Stories",
+                  "relationMultiple" : true,
+                  "relationPairId" : "p1",
+                  "relationTypeKey" : "",
+                  "type" : "relation"
+                }
+              ],
+              "Stories" : [
+                {
+                  "name" : "Epic",
+                  "relationMultiple" : false,
+                  "relationPairId" : "p1",
+                  "relationTypeKey" : "Epics",
+                  "type" : "relation"
+                }
+              ]
+            }
+            """, Read(".zerus/properties.json"));
+    }
+
+    [Fact]
+    public void MovingIntoARelationFolderSynchronizesTheInverse()
+    {
+        Write(".zerus/properties.json", PairedSchema);
+        Write("Stories/S1.md", "---\nzerus-id: s1\nEpic: \"zerus:e1|Epic One\"\n---\n# S1\n");
+        Write("Epics/E1.md", "---\nzerus-id: e1\nStories: [\"zerus:s1|S1\"]\n---\n# Epic One\n");
+        Write("Inbox/S2.md", "---\nzerus-id: s2\nEpic: Epic One # chosen\n---\n# S2\n");
+
+        var plan = Move("Inbox/S2.md", "Stories/S2.md");
+        Assert.Equal(["Stories/S2.md", "Epics/E1.md", "Inbox/S2.md"], plan.Changes.Select(change => change.Path));
+        Assert.Empty(plan.Summaries);
+        NoteMoves.Apply(_root, plan);
+
+        Assert.Equal("---\nzerus-id: s2\nEpic: \"zerus:e1|Epic One\" # chosen\n---\n# S2\n", Read("Stories/S2.md"));
+        Assert.Equal("---\nzerus-id: e1\nStories: [\"zerus:s1|S1\", \"zerus:s2|S2\"]\n---\n# Epic One\n", Read("Epics/E1.md"));
+        Assert.Equal(PairedSchema, Read(".zerus/properties.json"));
+    }
+
+    [Fact]
+    public void IncomingLegacyRelationsBecomeStableAndGainAPairedInverse()
+    {
+        Write(".zerus/properties.json", """{"Epics":[{"name":"Owner","type":"relation","relationMultiple":false}]}""");
+        Write("Work/Note.md", "# Note\n");
+        Write("Epics/E.md", "---\nOwner: Note\n---\n# E\n");
+
+        var plan = Move("Work/Note.md", "Archive/Note.md");
+        Assert.Equal(["Folder definitions are updated to keep both directions synchronized."], plan.Summaries);
+        NoteMoves.Apply(_root, plan);
+
+        Assert.Equal("---\nzerus-id: \"new-id-1\"\nEpics: [\"zerus:new-id-3|E\"]\n---\n# Note\n", Read("Archive/Note.md"));
+        Assert.Equal("---\nOwner: \"zerus:new-id-1|Note\"\nzerus-id: \"new-id-3\"\n---\n# E\n", Read("Epics/E.md"));
+        Assert.Equal("""
+            {
+              "Archive" : [
+                {
+                  "name" : "Epics",
+                  "relationHidden" : false,
+                  "relationMultiple" : true,
+                  "relationPairId" : "new-id-2",
+                  "relationTypeKey" : "Epics",
+                  "type" : "relation"
+                }
+              ],
+              "Epics" : [
+                {
+                  "name" : "Owner",
+                  "relationMultiple" : false,
+                  "relationPairId" : "new-id-2",
+                  "type" : "relation"
+                }
+              ]
+            }
+            """, Read(".zerus/properties.json"));
+    }
+
+    [Fact]
+    public void RenameUpdatesIncomingRelationsAndTaskLinks()
+    {
+        Write(".zerus/properties.json", PairedSchema);
+        Write("Stories/S1.md", "---\nEpic: Epic One\n---\n# Story one\n");
+        Write("Epics/E1.md", "---\nStories: [Story one]\n---\n# Epic One\n");
+        Write(".zerus/tasks.json", """
+            {
+              "tasks": [
+                { "id": "t1", "title": "Write it/now", "linkedNoteIds": ["Stories/S1.md", "other"], "done": false, "order": 3, "note": "line\nnext", "listId": null },
+                { "id": "t2", "linkedNoteIds": [] }
+              ],
+              "lists": []
+            }
+            """);
+
+        var plan = Rename("Stories/S1.md", "Story renamed");
+        Assert.Equal("Stories/Story renamed.md", plan.Destination);
+        Assert.Equal(["Stories/Story renamed.md", "Epics/E1.md", "Stories/S1.md", ".zerus/tasks.json"], plan.Changes.Select(change => change.Path));
+        Assert.Equal(["Change the note title to “Story renamed”. Existing link labels and local attachment files are kept.", "Keep 1 task supporting-note links connected by stable note identity."], plan.Summaries);
+        NoteMoves.Apply(_root, plan);
+
+        Assert.Equal("---\nEpic: \"zerus:new-id-2|Epic One\"\nzerus-id: \"new-id-1\"\n---\n# Story renamed\n", Read("Stories/Story renamed.md"));
+        Assert.Equal("---\nStories: [\"zerus:new-id-1|Story one\"]\nzerus-id: \"new-id-2\"\n---\n# Epic One\n", Read("Epics/E1.md"));
+        Assert.Equal(PairedSchema, Read(".zerus/properties.json"));
+        Assert.Equal("""{"lists":[],"tasks":[{"done":false,"id":"t1","linkedNoteIds":["new-id-1","other"],"listId":null,"note":"line\nnext","order":3,"title":"Write it/now"},{"id":"t2","linkedNoteIds":[]}]}""", Read(".zerus/tasks.json"));
+    }
+
+    [Fact]
+    public void RelationAndTaskCasesThePortCannotWriteExactlyAreRefused()
     {
         Write("Work/Note.md", "---\nzerus-id: n\n---\n# Note\n");
-        Write("Epics/E.md", "---\nEpic: Note\n---\n# E\n");
-        Write(".zerus/properties.json", """{"Epics":[{"name":"Epic","type":"relation","relationMultiple":true}]}""");
-        var error = Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", "Archive/Note.md"));
-        Assert.Contains("relation properties", error.Message, StringComparison.Ordinal);
+        Write("Epics/E.md", "---\nOwner: Note\n---\n# E\n");
+        Write("Other/Note.md", "# Note\n");
+        Write(".zerus/properties.json", """{"Epics":[{"name":"Owner","type":"relation"}],"Misc":[{"name":"Tags","type":"list","listOptions":[]}]}""");
+        Assert.Equal("Epics/E.md has an ambiguous incoming relation to this note. Resolve its target before moving.", Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", "Archive/Note.md")).Message);
 
-        // A relation that cannot reference the note does not block it.
-        Write("Epics/E.md", "---\nEpic: Something else\n---\n# E\n");
-        Assert.Equal("Archive/Note.md", Move("Work/Note.md", "Archive/Note.md").Destination);
+        // Pairing the relation rewrites properties.json, whose empty list
+        // Foundation pretty-prints in a way this port does not reproduce.
+        File.Delete(Full("Other/Note.md"));
+        Assert.Contains("can’t yet write it exactly", Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", "Archive/Note.md")).Message, StringComparison.Ordinal);
+        Assert.Equal("---\nOwner: Note\n---\n# E\n", Read("Epics/E.md"));
+
+        // A relation that cannot reference the note leaves everything alone.
+        Write("Epics/E.md", "---\nOwner: Something else\n---\n# E\n");
+        Assert.Equal(["Archive/Note.md", "Work/Note.md"], Move("Work/Note.md", "Archive/Note.md").Changes.Select(change => change.Path));
 
         Write(".zerus/properties.json", "[]");
         Assert.Equal("The property definitions are not a JSON object.", Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", "Archive/Note.md")).Message);
+        Write(".zerus/properties.json", """{"":[{"name":"Owner","type":"relation","relationMultiple":1}]}""");
+        Assert.Equal("The Owner relation has unsupported settings and is preserved without changes.", Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", "Archive/Note.md")).Message);
         File.Delete(Full(".zerus/properties.json"));
 
-        Write(".zerus/tasks.json", """{"tasks":[{"id":"t","linkedNoteIds":["Work/Note.md"]}]}""");
-        Assert.Contains("supporting note", Assert.Throws<NoteOperationException>(() => Rename("Work/Note.md", "Renamed")).Message, StringComparison.Ordinal);
+        Write(".zerus/tasks.json", """{"tasks":[{"id":"t","linkedNoteIds":["Work/Note.md"],"rank":1.5}]}""");
+        Assert.Contains("the number 1.5", Assert.Throws<NoteOperationException>(() => Rename("Work/Note.md", "Renamed")).Message, StringComparison.Ordinal);
+        Write(".zerus/tasks.json", """{"tasks":[{"id":"t","linkedNoteIds":"Work/Note.md"}]}""");
+        Assert.StartsWith("A task has unsupported supporting-note links.", Assert.Throws<NoteOperationException>(() => Rename("Work/Note.md", "Renamed")).Message, StringComparison.Ordinal);
         // Title-only renames and moves leave tasks alone, as on Apple devices.
         Assert.Equal("Work/Note.md", Rename("Work/Note.md", "Renamed", renameFile: false).Destination);
         Assert.Equal("Archive/Note.md", Move("Work/Note.md", "Archive/Note.md").Destination);
+    }
+
+    [Fact]
+    public void JsonOutputMatchesFoundation()
+    {
+        Assert.Equal(
+            ["Customer Feedback", "Documents", "Documents/TLDraw", "Item 2", "Item 10", "People", "Products", "Work", "Work Items", "Work/Epics", "Work/User Stories"],
+            AppleJson.SortedKeys(["Work/User Stories", "Work", "Products", "Item 10", "People", "Work/Epics", "Customer Feedback", "Work Items", "Documents/TLDraw", "Documents", "Item 2"]));
+        Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.SortedKeys(["a_b", "a-b"]));
+        Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.SortedKeys(["work", "Work"]));
+        Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.SortedKeys(["Ação", "Acao"]));
+        var value = AppleJson.Parse("""{"b":[1,true,null,"a/\"é\t"],"A":{"x":-2}}"""u8.ToArray());
+        Assert.Equal("""{"A":{"x":-2},"b":[1,true,null,"a/\"é\t"]}""", AppleJson.Write(value, pretty: false));
+        Assert.Equal("""
+            {
+              "A" : {
+                "x" : -2
+              },
+              "b" : [
+                1,
+                true,
+                null,
+                "a/\"é\t"
+              ]
+            }
+            """, AppleJson.Write(value, pretty: true));
+        Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.Write(AppleJson.Parse("""["\u0001"]"""u8.ToArray()), pretty: false));
     }
 
     [Fact]
