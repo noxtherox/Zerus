@@ -20,7 +20,7 @@ ships there. There is no telemetry.
 - ⬜ Vault icon (letters/emoji/image; device-local)
 - ⬜ Warm startup cache (snapshot + background reconcile)
 - ✅ Live vault watching (FileSystemWatcher + poll + activation; `Vault.Reconcile`)
-- ⬜ Interrupted-operation recovery (`.zerus/native-transactions/`, `native-recovery/`, `native-folder-renames/`)
+- 🟡 Interrupted-operation recovery (`.zerus/native-transactions/`, `native-folder-renames/`, folder Trash) — core `FolderOperations.Recover`, not yet called by the app; no conflict review UI (`native-recovery/`)
 - ➖ Identity migration (macOS bundle rename)
 - ⬜ Import desktop (Tauri) settings
 
@@ -120,9 +120,9 @@ ships there. There is no telemetry.
 - ✅ Move to Trash / Restore
 
 ## Folder operations
-- ⬜ Create folder, New note here, Change icon, Folder properties, Move up/down
-- ⬜ Rename folder (review; rewrites `.zerus/*` settings)
-- ⬜ Move folder to Trash (`.zerus/native-folder-trash/`)
+- 🟡 Create folder (core `FolderOperations.Create`) — ⬜ New note here, Change icon, Folder properties, Move up/down
+- 🟡 Rename folder (review; rewrites `.zerus/*` settings) — core only (`FolderOperations.PrepareRename`/`ApplyRename`)
+- 🟡 Move folder to Trash (`.zerus/native-folder-trash/`), restore, purge — core only (`FolderOperations.Trash`/`Restore`/`Purge`)
 - ⬜ Show folder in File Explorer
 
 ## Tabs & windows

@@ -131,7 +131,19 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
 - Each operation saves the open note first and refuses if the file changed on
   disk since it was read.
 
-Not yet: folder operations,
+**Folder operations (core only, not yet in the app):** `Zerus.Core/FolderOperations`
+ports `NativeFolders`, `NativeFolderRename` and `NativeFolderTrash` with the macOS
+`MacFolderMetadata` token editor: `Create`, `PrepareRename`/`ApplyRename`
+(stable `zerus:` links, rebased relative links, file notes, attachments,
+`.trash/<folder>` notes, re-keyed `.zerus/*.json`, tasks and default folder),
+`Trash`/`ListTrashed`/`Restore`/`Purge`, and `Recover`. Writes go through
+`VaultTransaction`, which uses the Apple `.zerus/native-transactions/` journal,
+rename receipts and pending Trash records, so either platform finishes an
+operation the other was interrupted in. No `NSFileCoordinator` equivalent
+exists: every file is compared with its reviewed bytes just before writing.
+The app should call `FolderOperations.Recover` when a vault opens.
+
+Not yet: folder operations in the app,
 permanent delete (the Apple apps also clean history and attachments),
 duplicate, and undo for these operations. Moves skip the Apple apps' history,
 journal and saved-link index. The Apple apps' `.zerus/` journals and bulk-history records

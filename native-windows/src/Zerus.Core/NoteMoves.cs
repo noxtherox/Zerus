@@ -203,7 +203,7 @@ public static partial class NoteMoves
 
     /// <summary><c>NativeRelationSnapshot.stableReference</c>: the note's
     /// <c>zerus-id</c>, adding one when it has none.</summary>
-    private static (AppleNote Note, string Id) StableReference(AppleNote note, IReadOnlyCollection<AppleNote> notes, Func<string> newId)
+    internal static (AppleNote Note, string Id) StableReference(AppleNote note, IReadOnlyCollection<AppleNote> notes, Func<string> newId)
     {
         if (note.Frontmatter.Entry("zerus-id") is { } entry)
         {
