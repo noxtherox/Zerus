@@ -111,7 +111,13 @@ public sealed partial class FolderItem(string label, string? path, int depth, in
 
     /// <summary>The row's icon (folder icon from type-icons.json, emoji, or glyph).</summary>
     public Microsoft.UI.Xaml.FrameworkElement IconElement { get; set; } = new Microsoft.UI.Xaml.Controls.FontIcon { Glyph = glyph, FontSize = 14 };
-    public Microsoft.UI.Xaml.Thickness Indent => new(12 + Depth * 16, 0, 0, 0);
+    public Microsoft.UI.Xaml.Thickness Indent => new(4 + Depth * 14, 0, 0, 0);
+
+    public bool HasChildren { get; set; }
+    public bool Collapsed { get; set; }
+    public Microsoft.UI.Xaml.Visibility ChevronVisibility => HasChildren ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+    public string ChevronGlyph => Collapsed ? "" : "";
+    public string ChevronName => (Collapsed ? "Expand " : "Collapse ") + Label;
 
     /// <summary>Identifies the row across rebuilds, to keep the selection.</summary>
     public string Key => Kind == CollectionKind.Folder ? "folder:" + Path : Kind.ToString();
@@ -320,9 +326,20 @@ public sealed class VaultLibrary
     }
 
     /// <summary>The sidebar: smart collections, then the folder tree.</summary>
-    public List<FolderItem> BuildFolders(Dictionary<string, string>? icons = null, Windows.UI.Color? foreground = null)
+    public List<FolderItem> BuildFolders(Dictionary<string, string>? icons = null, Windows.UI.Color? foreground = null, IReadOnlySet<string>? collapsed = null)
     {
         var items = BuildFolderItems();
+        // Mark parents, then hide the descendants of collapsed folders.
+        foreach (var item in items.Where(item => item.Kind == CollectionKind.Folder))
+        {
+            item.HasChildren = items.Any(other => other.Kind == CollectionKind.Folder && other.Path!.StartsWith(item.Path + "/", StringComparison.Ordinal));
+            item.Collapsed = item.HasChildren && collapsed?.Contains(item.Path!) == true;
+        }
+        if (collapsed is { Count: > 0 })
+        {
+            items = items.Where(item => item.Kind != CollectionKind.Folder
+                || !collapsed.Any(folder => item.Path!.StartsWith(folder + "/", StringComparison.Ordinal))).ToList();
+        }
         if (icons is not null && foreground is { } colour)
         {
             foreach (var item in items.Where(item => item.Kind == CollectionKind.Folder && item.Path is not null))

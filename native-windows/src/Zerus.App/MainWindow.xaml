@@ -61,15 +61,22 @@
                           SelectionChanged="FolderList_SelectionChanged">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="models:FolderItem">
-                            <Grid Padding="{x:Bind Indent}" ColumnSpacing="10" MinHeight="32">
+                            <Grid Padding="{x:Bind Indent}" ColumnSpacing="6" MinHeight="32">
                                 <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="16" />
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <ContentControl Content="{x:Bind IconElement}" Width="16" Height="16" VerticalAlignment="Center" IsTabStop="False" />
-                                <TextBlock Grid.Column="1" Text="{x:Bind Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Column="2" Text="{x:Bind Count}" VerticalAlignment="Center" Margin="0,0,8,0"
+                                <!-- Expand/collapse chevron for folders with subfolders (MacWorkspace collapsedFolders). -->
+                                <Button Tag="{x:Bind Path}" Visibility="{x:Bind ChevronVisibility}" Click="FolderChevron_Click"
+                                        Padding="0" MinWidth="0" Width="16" Height="20" Background="Transparent" BorderThickness="0"
+                                        AutomationProperties.Name="{x:Bind ChevronName}">
+                                    <FontIcon Glyph="{x:Bind ChevronGlyph}" FontSize="9" />
+                                </Button>
+                                <ContentControl Grid.Column="1" Content="{x:Bind IconElement}" Width="16" Height="16" VerticalAlignment="Center" IsTabStop="False" />
+                                <TextBlock Grid.Column="2" Text="{x:Bind Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="3" Text="{x:Bind Count}" VerticalAlignment="Center" Margin="0,0,8,0"
                                            Style="{StaticResource CaptionTextBlockStyle}"
                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                             </Grid>

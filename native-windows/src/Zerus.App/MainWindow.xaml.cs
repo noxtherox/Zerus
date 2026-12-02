@@ -186,7 +186,13 @@ public sealed partial class MainWindow : Window
         var palette = dark ? AppSettings.Current.DarkPalette : AppSettings.Current.LightPalette;
         var foreground = ThemePresets.Color(palette, "sidebarFg") ?? (dark ? Windows.UI.Color.FromArgb(255, 0xE4, 0xE4, 0xE7) : Windows.UI.Color.FromArgb(255, 0x26, 0x26, 0x26));
         _folderIcons ??= FolderIcons.Load(_library.Root);
-        var folders = _library.BuildFolders(_folderIcons, foreground);
+        var folders = _library.BuildFolders(_folderIcons, foreground, _tabs.CollapsedFolders);
+        // A collapsed parent stands in for a selected folder that is now hidden.
+        if (selectKey is not null && selectKey.StartsWith("folder:", StringComparison.Ordinal) && folders.All(folder => folder.Key != selectKey))
+        {
+            var hidden = selectKey[7..];
+            selectKey = _tabs.CollapsedFolders.Where(folder => hidden.StartsWith(folder + "/", StringComparison.Ordinal)).Select(folder => "folder:" + folder).FirstOrDefault() ?? selectKey;
+        }
         var index = Math.Max(folders.FindIndex(folder => folder.Key == selectKey), 0);
         _rebuildingSidebar = true;
         // A fresh collection per change resets the list once instead of per item.

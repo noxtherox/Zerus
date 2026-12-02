@@ -26,7 +26,7 @@ ships there. There is no telemetry.
 
 ## Sidebar & navigation
 - 🟡 Shortcut rows — All notes, Pinned; missing Search, Tasks, Links, Files, External Notes, hiding
-- 🟡 Folder tree with counts — no collapse/expand or "+" folder
+- 🟡 Folder tree with counts, collapse/expand (remembered per vault) — ⬜ "+" folder
 - ⬜ Folder ordering (device-local, per vault)
 - ⬜ Keep folder open
 - 🟡 Folder icons: shown from `.zerus/type-icons.json` (bundled Tabler catalogue, emoji) — ⬜ Change icon…

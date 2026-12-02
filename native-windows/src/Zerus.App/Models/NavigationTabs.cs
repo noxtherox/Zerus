@@ -31,6 +31,9 @@ public sealed class NavigationTabs
     public HashSet<NavTab> Pinned { get; private set; } = [];
     public NavTab? Active { get; private set; }
 
+    /// <summary>Folders collapsed in the sidebar (device-local, like macOS collapsedFolders).</summary>
+    public HashSet<string> CollapsedFolders { get; private set; } = new(StringComparer.Ordinal);
+
     /// <summary>Makes <paramref name="tab"/> active, replacing the active
     /// unpinned tab unless <paramref name="newTab"/>.</summary>
     public void Open(NavTab tab, bool newTab = false, bool record = true)
@@ -142,6 +145,7 @@ public sealed class NavigationTabs
                 tabs.Tabs = state.Tabs.Distinct().ToList();
                 tabs.Pinned = state.Pinned.Where(tabs.Tabs.Contains).ToHashSet();
                 tabs.Active = state.Active is { } active && tabs.Tabs.Contains(active) ? active : tabs.Tabs.FirstOrDefault();
+                tabs.CollapsedFolders = (state.CollapsedFolders ?? []).ToHashSet(StringComparer.Ordinal);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -157,7 +161,7 @@ public sealed class NavigationTabs
         {
             var path = StatePath(root);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(new NavigationState(Tabs, [.. Pinned], Active), NavigationJsonContext.Default.NavigationState));
+            File.WriteAllText(path, JsonSerializer.Serialize(new NavigationState(Tabs, [.. Pinned], Active, [.. CollapsedFolders]), NavigationJsonContext.Default.NavigationState));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -165,7 +169,7 @@ public sealed class NavigationTabs
     }
 }
 
-public sealed record NavigationState(List<NavTab> Tabs, List<NavTab> Pinned, NavTab? Active);
+public sealed record NavigationState(List<NavTab> Tabs, List<NavTab> Pinned, NavTab? Active, List<string>? CollapsedFolders = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(NavigationState))]

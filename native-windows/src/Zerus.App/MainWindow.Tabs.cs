@@ -298,6 +298,18 @@ public sealed partial class MainWindow
         SaveTabs();
     }
 
+    /// <summary>Expands or collapses a sidebar folder; remembered per vault on this device.</summary>
+    private void FolderChevron_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not string folder) return;
+        if (!_tabs.CollapsedFolders.Remove(folder))
+        {
+            _tabs.CollapsedFolders.Add(folder);
+        }
+        SaveTabs();
+        RefreshSidebar(selectKey: null);
+    }
+
     /// <summary>Removes tabs for notes that no longer exist.</summary>
     private void PruneTabs()
     {
