@@ -82,9 +82,9 @@ ships there. There is no telemetry.
 - ⬜ Repair relations
 
 ## Search
-- ⬜ Search Everything (ranked, typo-tolerant; notes, tasks, links, files)
-- ⬜ Search filters
-- ⬜ Results preview, keyboard, recent searches
+- ✅ Search Everything (Ctrl+F or the list header button): ranked, typo-tolerant search over notes with highlights, snippets and preview — 🟡 tasks, saved links and file contents not indexed yet
+- 🟡 Search filters: kind, folder, modified date, include archived — ⬜ property, task status/priority
+- ✅ Results preview, ↑↓/Enter, recent results (per vault, device-local) — ⬜ "Ask your notes", refresh index command
 
 ## Tasks (`.zerus/tasks.json`)
 - ✅ Tasks view (All/Today/Completed, list, sort, search), task editor (title, due, priority, list, category, delete, supporting notes), lists (create/rename/delete, rename default) — ⬜ categories management, drafts recovery UI, linking notes from the editor

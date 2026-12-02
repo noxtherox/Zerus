@@ -58,6 +58,7 @@ public sealed partial class MainWindow : Window
         AddTabShortcuts();
         AddFindShortcuts();
         InitializeInspector();
+        AddSearchShortcuts();
 
         if ((vaultPath is not null && Directory.Exists(vaultPath) ? Path.GetFullPath(vaultPath) : _settings.StartupVault()) is { } startup)
         {
@@ -123,6 +124,12 @@ public sealed partial class MainWindow : Window
             _settings.LastVaultPath = root;
             _settings.Save();
             ShowLibrary(library);
+            if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_SEARCH") is { Length: > 0 } query)
+            {
+                // UI tests: open Search Everything before the first layout pass.
+                OpenSearch();
+                SearchQuery.Text = query;
+            }
             if (recovered is not null)
             {
                 ShowStatus(InfoBarSeverity.Informational, "Interrupted changes", recovered);
@@ -184,6 +191,7 @@ public sealed partial class MainWindow : Window
     /// (or selecting <paramref name="selectKey"/>) without reloading the list.</summary>
     private void RefreshSidebar(string? selectKey)
     {
+        InvalidateSearch();
         if (_library is null)
         {
             return;
@@ -399,6 +407,7 @@ public sealed partial class MainWindow : Window
 
     private void NoteSaved(ScannedNote saved)
     {
+        InvalidateSearch();
         _library?.Replace(saved);
         if (NoteList.ItemsSource is BindableItems items)
         {

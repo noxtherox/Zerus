@@ -125,9 +125,14 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search notes" QueryIcon="Find"
                                     TextChanged="SearchBox_TextChanged" />
+                    <Button x:Name="SearchEverythingButton" Grid.Column="2" Click="SearchEverything_Click" ToolTipService.ToolTip="Search everything (Ctrl+F)"
+                            AutomationProperties.Name="Search everything" Padding="9,7">
+                        <FontIcon Glyph="&#xE721;" FontSize="16" />
+                    </Button>
                     <Button x:Name="NewNoteButton" Grid.Column="1" Click="NewNote_Click" ToolTipService.ToolTip="New note (Ctrl+N)"
                             AutomationProperties.Name="New note" Padding="9,7">
                         <Button.KeyboardAccelerators>
@@ -258,6 +263,42 @@
             </Button>
             <ProgressRing x:Name="Loading" IsActive="False" HorizontalAlignment="Center" />
         </StackPanel>
+
+        <!-- Search Everything (Ctrl+F, macOS ⌘F MacSearchView) -->
+        <Grid x:Name="SearchOverlay" Grid.Row="1" Visibility="Collapsed" Background="#66000000" Tapped="SearchOverlay_Tapped">
+            <Grid x:Name="SearchPanel" MaxWidth="980" Margin="40,24,40,40" VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
+                  CornerRadius="10" Padding="16" RowSpacing="10" ColumnSpacing="16"
+                  Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="SearchQuery" Grid.ColumnSpan="2" PlaceholderText="Search notes, files and saved links" FontSize="18"
+                         TextChanging="SearchQuery_TextChanging" PreviewKeyDown="SearchQuery_PreviewKeyDown" />
+                <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="10">
+                    <ComboBox x:Name="SearchKind" MinWidth="130" SelectionChanged="SearchFilter_Changed" />
+                    <ComboBox x:Name="SearchFolder" MinWidth="160" SelectionChanged="SearchFilter_Changed" />
+                    <ComboBox x:Name="SearchDays" MinWidth="130" SelectionChanged="SearchFilter_Changed" />
+                    <CheckBox x:Name="SearchArchived" Content="Include archived" Click="SearchFilter_Changed" />
+                </StackPanel>
+                <TextBlock x:Name="SearchSummary" Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" />
+                <ListView x:Name="SearchResults" Grid.Row="3" SelectionMode="Single" SelectionChanged="SearchResults_SelectionChanged"
+                          IsItemClickEnabled="True" ItemClick="SearchResults_ItemClick" />
+                <ScrollViewer Grid.Row="3" Grid.Column="1" Padding="12" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                    <StackPanel Spacing="8">
+                        <TextBlock x:Name="SearchPreviewTitle" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="SearchPreviewPath" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
+                        <TextBlock x:Name="SearchPreviewText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
 
         <InfoBar x:Name="Status" Grid.Row="1" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="16" MaxWidth="480" IsOpen="False" />
     </Grid>
