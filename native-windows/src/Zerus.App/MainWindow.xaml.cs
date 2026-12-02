@@ -11,7 +11,7 @@ namespace Zerus.App;
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001", Justification = "Windows are not disposable; the token source is disposed when replaced and when the window closes.")]
 public sealed partial class MainWindow : Window
 {
-    private readonly AppSettings _settings = AppSettings.Load();
+    private readonly AppSettings _settings = AppSettings.Current;
     private VaultLibrary? _library;
     private CancellationTokenSource? _loading;
     private NoteSession? _session;
@@ -48,6 +48,7 @@ public sealed partial class MainWindow : Window
         };
         AppWindow.Closing += AppWindow_Closing;
         Editor.LinkInvoked += Editor_LinkInvoked;
+        InitializePreferences();
 
         if ((vaultPath is not null && Directory.Exists(vaultPath) ? Path.GetFullPath(vaultPath) : _settings.StartupVault()) is { } startup)
         {

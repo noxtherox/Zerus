@@ -1,0 +1,248 @@
+using System.Globalization;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Zerus.App.Models;
+
+namespace Zerus.App;
+
+/// <summary>
+/// Settings, organised like the macOS Settings window (General, Appearance,
+/// Editor). Everything here is a per-device preference stored in
+/// <see cref="AppSettings"/>; changes apply immediately.
+/// </summary>
+internal sealed partial class SettingsWindow : Window
+{
+    private static SettingsWindow? _open;
+    private readonly Frame _page = new();
+    private readonly ScrollViewer _scroller = new() { Padding = new Thickness(32, 24, 32, 32) };
+
+    private SettingsWindow()
+    {
+        Title = "Zerus Settings";
+        SystemBackdrop = new MicaBackdrop();
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(820, 680));
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Zerus.ico"));
+        var navigation = new NavigationView
+        {
+            PaneDisplayMode = NavigationViewPaneDisplayMode.Left,
+            IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed,
+            IsSettingsVisible = false,
+            OpenPaneLength = 200,
+            IsPaneToggleButtonVisible = false,
+            Content = _scroller,
+        };
+        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", "") })
+        {
+            navigation.MenuItems.Add(new NavigationViewItem { Content = name, Tag = name, Icon = new FontIcon { Glyph = glyph } });
+        }
+        navigation.SelectionChanged += (_, args) => Show((args.SelectedItem as NavigationViewItem)?.Tag as string ?? "General");
+        navigation.SelectedItem = navigation.MenuItems[0];
+        Content = navigation;
+        ApplyTheme();
+        AppSettings.Changed += OnSettingsChanged;
+        Closed += (_, _) =>
+        {
+            AppSettings.Changed -= OnSettingsChanged;
+            _open = null;
+        };
+    }
+
+    public static void ShowSingle()
+    {
+        _open ??= new SettingsWindow();
+        if (App.Automation)
+        {
+            _open.AppWindow.Show(activateWindow: false);
+        }
+        else
+        {
+            _open.Activate();
+        }
+    }
+
+    private static AppSettings Settings => AppSettings.Current;
+
+    private void OnSettingsChanged(object? sender, EventArgs e) => ApplyTheme();
+
+    private void ApplyTheme()
+    {
+        if (Content is FrameworkElement root)
+        {
+            root.RequestedTheme = Settings.Appearance switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+        }
+    }
+
+    private void Show(string page)
+    {
+        var panel = new StackPanel { Spacing = 6, MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Left };
+        switch (page)
+        {
+            case "Appearance": BuildAppearance(panel); break;
+            case "Editor": BuildEditor(panel); break;
+            default: BuildGeneral(panel); break;
+        }
+        _scroller.Content = panel;
+    }
+
+    // ---- Pages ----
+
+    private static void BuildGeneral(StackPanel panel)
+    {
+        Header(panel, "Format");
+        Row(panel, "Date format", "Used for date and completion date fields on this PC.",
+            Choice(AppSettings.DateFormats.Select(format => (format, $"{format} · {Day(format)}")), Settings.DateFormat, value => Settings.DateFormat = value));
+        Header(panel, "Notes");
+        Row(panel, "Default sort", "Used by note lists that have no sort of their own.",
+            Choice(AppSettings.NoteSorts.Select(sort => (sort, sort)), Settings.DefaultSort, value => Settings.DefaultSort = value));
+        Header(panel, "Storage");
+        Row(panel, "Notes", null, Caption("Markdown files in your vault"));
+        Row(panel, "Preferences", null, Caption(@"%LOCALAPPDATA%\Zerus\WinUI on this PC"));
+        Header(panel, "About");
+        Row(panel, "Version", "Native Windows preview build", Caption(typeof(App).Assembly.GetName().Version?.ToString(3) ?? "0.0.1"));
+    }
+
+    private static string Day(string format) =>
+        format.Replace("YYYY", "2026", StringComparison.Ordinal).Replace("MM", "12", StringComparison.Ordinal).Replace("DD", "31", StringComparison.Ordinal);
+
+    private static void BuildAppearance(StackPanel panel)
+    {
+        Header(panel, "Display");
+        Row(panel, "Appearance", null, Segmented([("system", "System"), ("light", "Light"), ("dark", "Dark")], Settings.Appearance, value => Settings.Appearance = value));
+        Header(panel, "Colours");
+        panel.Children.Add(Caption("Separate light and dark palettes. Pick a preset, or keep the Windows colours."));
+        Row(panel, "Light palette", null, PaletteChoice(dark: false));
+        Row(panel, "Dark palette", null, PaletteChoice(dark: true));
+    }
+
+    private static ComboBox PaletteChoice(bool dark)
+    {
+        var options = new List<(string, string)> { ("", "Windows default") };
+        options.AddRange(ThemePresets.All.Select(preset => (preset.Name, preset.Name)));
+        var current = ThemePresets.Name(dark ? Settings.DarkPalette : Settings.LightPalette) ?? ((dark ? Settings.DarkPalette : Settings.LightPalette) is null ? "" : "Custom");
+        if (current == "Custom")
+        {
+            options.Add(("Custom", "Custom"));
+        }
+        return Choice(options, current, value =>
+        {
+            var palette = value.Length == 0 ? null : ThemePresets.All.FirstOrDefault(preset => preset.Name == value).Palette;
+            if (value == "Custom")
+            {
+                return;
+            }
+            if (dark)
+            {
+                Settings.DarkPalette = palette is null ? null : new(palette);
+            }
+            else
+            {
+                Settings.LightPalette = palette is null ? null : new(palette);
+            }
+        });
+    }
+
+    private static void BuildEditor(StackPanel panel)
+    {
+        Header(panel, "Typography");
+        Row(panel, "Font", null, Segmented([("system", "System"), ("serif", "Serif"), ("rounded", "Rounded")], Settings.NoteFont, value => Settings.NoteFont = value));
+        Row(panel, "Line height", null, Choice(AppSettings.LineHeights.Select(value => (Key(value), value.ToString("0.0", CultureInfo.CurrentCulture) + "×")), Key(Nearest(Settings.LineHeight, AppSettings.LineHeights)),
+            value => Settings.LineHeight = double.Parse(value, CultureInfo.InvariantCulture)));
+        Row(panel, "Paragraph spacing", "Space after each paragraph, relative to the text size.",
+            Choice(AppSettings.ParagraphSpacings.Select(value => (Key(value), value == 0 ? "None" : value.ToString("0.##", CultureInfo.CurrentCulture) + " em")), Key(Nearest(Settings.ParagraphSpacing, AppSettings.ParagraphSpacings)),
+                value => Settings.ParagraphSpacing = double.Parse(value, CultureInfo.InvariantCulture)));
+        Header(panel, "Layout");
+        Row(panel, "Note size", "Resize note text and images independently of the interface. Saved formatting stays unchanged.",
+            Choice(AppSettings.TextSizes.Select(size => (size.ToString(CultureInfo.InvariantCulture), size + "%")), Settings.NoteTextSize.ToString(CultureInfo.InvariantCulture),
+                value => Settings.NoteTextSize = int.Parse(value, CultureInfo.InvariantCulture)));
+        Row(panel, "Writing width", null, Segmented(AppSettings.NoteWidths.Order().Select(width => (width.ToString(CultureInfo.InvariantCulture), width == 100 ? "Full" : width + "%")).ToArray(),
+            Settings.NoteWidth.ToString(CultureInfo.InvariantCulture), value => Settings.NoteWidth = int.Parse(value, CultureInfo.InvariantCulture)));
+        Row(panel, "Column alignment", "Applies when the writing column is narrower than the window.",
+            Segmented([("left", "Left"), ("center", "Center")], Settings.NoteAlignment == "left" ? "left" : "center", value => Settings.NoteAlignment = value));
+    }
+
+    private static string Key(double value) => value.ToString(CultureInfo.InvariantCulture);
+
+    private static double Nearest(double value, double[] options) => options.MinBy(option => Math.Abs(option - value));
+
+    // ---- Controls ----
+
+    private static void Header(StackPanel panel, string text) => panel.Children.Add(new TextBlock
+    {
+        Text = text,
+        Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+        Margin = new Thickness(0, panel.Children.Count == 0 ? 0 : 18, 0, 4),
+    });
+
+    private static TextBlock Caption(string text) => new()
+    {
+        Text = text,
+        TextWrapping = TextWrapping.Wrap,
+        Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+        Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    private static void Row(StackPanel panel, string label, string? help, FrameworkElement control)
+    {
+        var grid = new Grid
+        {
+            Padding = new Thickness(16, 12, 16, 12),
+            ColumnSpacing = 16,
+            CornerRadius = new CornerRadius(6),
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+        };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap });
+        if (help is not null)
+        {
+            text.Children.Add(Caption(help));
+        }
+        grid.Children.Add(text);
+        Grid.SetColumn(control, 1);
+        control.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(control);
+        panel.Children.Add(grid);
+    }
+
+    private static ComboBox Choice(IEnumerable<(string Value, string Label)> options, string current, Action<string> set)
+    {
+        var list = options.ToList();
+        var box = new ComboBox { MinWidth = 200 };
+        foreach (var (value, label) in list)
+        {
+            box.Items.Add(new ComboBoxItem { Content = label, Tag = value });
+        }
+        box.SelectedIndex = Math.Max(0, list.FindIndex(option => option.Value == current));
+        box.SelectionChanged += (_, _) =>
+        {
+            if (box.SelectedItem is ComboBoxItem { Tag: string value })
+            {
+                set(value);
+                Settings.Apply();
+            }
+        };
+        return box;
+    }
+
+    private static RadioButtons Segmented((string Value, string Label)[] options, string current, Action<string> set)
+    {
+        var group = new RadioButtons { MaxColumns = options.Length };
+        foreach (var (value, label) in options)
+        {
+            group.Items.Add(new RadioButton { Content = label, Tag = value, MinWidth = 0 });
+        }
+        group.SelectedIndex = Math.Max(0, Array.FindIndex(options, option => option.Value == current));
+        group.SelectionChanged += (_, _) =>
+        {
+            if (group.SelectedItem is RadioButton { Tag: string value })
+            {
+                set(value);
+                Settings.Apply();
+            }
+        };
+        return group;
+    }
+}

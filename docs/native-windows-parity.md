@@ -1,0 +1,155 @@
+# WinUI ↔ macOS feature parity tracker
+
+Goal: the native Windows app (`native-windows/`) reaches feature parity with
+the production macOS app (`native-macos/`, which also compiles shared code
+from `native-ios/Sources`). This list was taken from the macOS sources; keep
+it current as features land. Vault formats under `.zerus/` must stay
+byte-compatible with the Apple apps.
+
+Legend: ✅ done · 🟡 partial · ⬜ not started · ➖ not applicable on Windows
+(platform-specific; the Windows equivalent is noted).
+
+Notes: cloud AI (chat, providers, agents) is disabled in shipping macOS
+builds (`CloudAIFeature.enabled = false`), so it is out of scope until it
+ships there. There is no telemetry.
+
+## Vault & startup
+- ✅ Open vault (Ctrl+O equivalent: Open another vault…), remembered per device
+- 🟡 Recent vaults — CLI registry vaults on the welcome screen; no recents menu yet
+- ⬜ Manage vaults (search, remove from recents, show in Explorer)
+- ⬜ Vault icon (letters/emoji/image; device-local)
+- ⬜ Warm startup cache (snapshot + background reconcile)
+- ✅ Live vault watching (FileSystemWatcher + poll + activation; `Vault.Reconcile`)
+- ⬜ Interrupted-operation recovery (`.zerus/native-transactions/`, `native-recovery/`, `native-folder-renames/`)
+- ➖ Identity migration (macOS bundle rename)
+- ⬜ Import desktop (Tauri) settings
+
+## Sidebar & navigation
+- 🟡 Shortcut rows — All notes, Pinned; missing Search, Tasks, Links, Files, External Notes, hiding
+- 🟡 Folder tree with counts — no collapse/expand or "+" folder
+- ⬜ Folder ordering (device-local, per vault)
+- ⬜ Keep folder open
+- ⬜ Folder icons (`.zerus/type-icons.json`)
+- ✅ Archive and Trash rows — 🟡 no "Deleted folders and revisions…"
+- ⬜ Hideable sidebar / compact layout
+- ⬜ Back/forward history
+- ⬜ Middle-click opens in a new tab
+
+## Note list & collections
+- 🟡 Note list with count — not progressive, no filter summary
+- 🟡 Quick filter field (search box filters current collection)
+- ⬜ Sort & filter panel (`.zerus/views.json`)
+- ✅ Default sort setting (six macOS orders; pinned first; "Newest" uses file creation time)
+- ⬜ View modes: Table, Gallery, Kanban, Calendar
+- ⬜ Hide subtype notes
+- ⬜ Saved views (`.zerus/saved-views.json`)
+- ⬜ Selection mode and bulk actions (`.zerus/native-bulk-history.json`)
+
+## Editor
+- ✅ Block editing that preserves untouched Markdown byte-for-byte
+- ✅ Paragraph / Heading 1–6 (Ctrl+Alt+0–6, left Alt)
+- ✅ Bold, italic, underline (`<u>`), link (Ctrl+K) — ⬜ inline code shortcut, rich (WYSIWYG) inline editing
+- ✅ Markdown typing shortcuts
+- ✅ Lists (continue, indent/outdent, exit, structural Backspace)
+- ✅ Checklists — ⬜ "Toggle Checklist Item" command
+- 🟡 Quotes (single-level line blocks) — ⬜ nested blocks inside quotes
+- 🟡 Horizontal rule (renders) — ⬜ toolbar insert
+- 🟡 Fenced code (edit as text, Ctrl+Enter exits) — ⬜ syntax colours, language label, code sheet
+- ⬜ Indented code blocks as code
+- 🟡 Tables (render; edit as text) — ⬜ cell editing, Tab navigation, row/column ops, alignment
+- ⬜ Tables and code toolbar menu
+- ⬜ Table clipboard (spreadsheet paste)
+- 🟡 Paste: multi-line Markdown → blocks — ⬜ HTML/RTF paste, images, Paste and Match Style
+- ⬜ Resource-aware copy/cut
+- ⬜ Note link completion (`@`, `[[`), link picker, create missing note
+- ⬜ Heading links, hover previews
+- ✅ Web links open in browser; wiki links navigate
+- ⬜ Find (and replace) in note
+- ✅ Undo/redo
+- ✅ Autosave, conflict detection — ⬜ Ctrl+S, retained-text banner
+- ⬜ Filename follows title (`MacTitleFileSync`)
+- ⬜ Word count
+- ⬜ Focus mode
+- ⬜ Code-block toggle setting
+
+## Properties / relations
+- ⬜ Inspector (Properties, Revisions, Relations/backlinks, Outline, Attachments; `.zerus/properties-pane.json`)
+- ⬜ Typed property editing
+- ⬜ Folder property schemas (`.zerus/properties.json`)
+- ⬜ Paired relations
+- ⬜ Backlinks
+- ⬜ Outline
+- ⬜ Repair relations
+
+## Search
+- ⬜ Search Everything (ranked, typo-tolerant; notes, tasks, links, files)
+- ⬜ Search filters
+- ⬜ Results preview, keyboard, recent searches
+
+## Tasks (`.zerus/tasks.json`)
+- ⬜ Tasks view, editor, lists & categories, drafts recovery
+
+## Links, files, images, PDF, HTML
+- ⬜ Saved links (`.zerus/links/`, `links.json`)
+- ⬜ Files hub (`.zerus/files/`, `file-locations.json`)
+- ⬜ Attach a file
+- 🟡 Images: inline previews — ⬜ insert from file/URL, size/alt/title, resize, zoom viewer
+- ⬜ Images manager (`.zerus/trashed-images.json`, `.trash/assets/`)
+- ⬜ PDF reader (Windows: WebView2 or Windows.Data.Pdf)
+- ⬜ HTML preview (Windows: WebView2)
+
+## External notes
+- ⬜ Connect/new Markdown outside the vault; copy/move/import; recovery drafts
+
+## History / revisions / recovery / trash
+- ⬜ Version history (`.zerus/history/`, `.zerus/revisions/`)
+- ⬜ History settings (`.zerus/history-settings.json`)
+- ⬜ Note recovery drafts (device-local)
+- 🟡 Trash: move/restore — ⬜ empty trash / delete permanently
+- ⬜ Deleted folders and revisions
+- ⬜ Organization history (undo/redo bulk changes)
+- ✅ Guarded close (saves before closing)
+
+## Note operations
+- ✅ New note (Ctrl+N) in selected/default folder — ⬜ new-note sheet with folder choice, default-folder setting
+- ✅ Pin / Archive
+- ✅ Rename, Move to folder with link maintenance — 🟡 relation properties (porting), ⬜ Duplicate
+- ⬜ Reviewed bulk moves
+- ⬜ Copy note link, Open in new tab, Link document
+- ✅ Show in File Explorer (Windows equivalent of Reveal in Finder)
+- ✅ Move to Trash / Restore
+
+## Folder operations
+- ⬜ Create folder, New note here, Change icon, Folder properties, Move up/down
+- ⬜ Rename folder (review; rewrites `.zerus/*` settings)
+- ⬜ Move folder to Trash (`.zerus/native-folder-trash/`)
+- ⬜ Show folder in File Explorer
+
+## Tabs & windows
+- ⬜ Tabs (pin, close Ctrl+W, reorder, overflow)
+- ⬜ Tab switching (Ctrl+Tab, Ctrl+1–9)
+- ⬜ Multiple windows (Ctrl+Shift+N)
+- ⬜ Inspector toggle / compact drawers
+- ⬜ Open .md from Explorer (file association)
+- ⬜ Print
+
+## Settings
+- 🟡 General: date format (stored, not yet used by property fields), default sort, version
+- 🟡 Appearance: System/Light/Dark, light/dark palettes with the 11 presets — ⬜ custom colour editing, saved themes, interface zoom/text size, sidebar items
+- 🟡 Editor: font (System/Serif/Rounded→Segoe UI Variable Display), line height, paragraph spacing, note size, writing width, column alignment — ⬜ spacing presets, justify, hyphenation, first-line indent, heading spacing, tight lists, note-link shortcuts, code-blocks toggle
+- ⬜ Vault panes: New notes, Properties pane, Version history, Maintenance
+
+## AI
+- ⬜ On-device AI (macOS uses Apple's on-device models; Windows equivalent: Windows AI APIs / Phi Silica where available)
+- ➖ Cloud AI chat, providers, agents — disabled in shipping macOS builds
+
+## CLI
+- ⬜ Install/update the `zerus` CLI and agent skills
+- ⬜ Set up this vault for CLI use (`.zerus/vault.json`, registry)
+
+## Export
+- ⬜ Export note to PDF / Word / HTML
+- ⬜ Recovery text export
+
+## Updates
+- ➖ Sparkle updates (Windows: MSIX/Store or an updater, decided at packaging time)

@@ -10,7 +10,53 @@ public sealed class AppSettings
 {
     public string? LastVaultPath { get; set; }
 
-    private static string FilePath => System.IO.Path.Combine(
+    // ---- Preferences (mirroring the macOS Settings; per device) ----
+
+    /// <summary>"system", "light" or "dark".</summary>
+    public string Appearance { get; set; } = "system";
+
+    /// <summary>Custom palettes by role (accent, link, text, editorBg,
+    /// surface, sidebarBg, sidebarFg) as #RRGGBB; null uses the system colours.</summary>
+    public Dictionary<string, string>? LightPalette { get; set; }
+    public Dictionary<string, string>? DarkPalette { get; set; }
+
+    /// <summary>One of <see cref="NoteSorts"/>; macOS default "Newest".</summary>
+    public string DefaultSort { get; set; } = "Newest";
+    public string DateFormat { get; set; } = "DD/MM/YYYY";
+    public string NoteFont { get; set; } = "system";
+    public double LineHeight { get; set; } = 1.5;
+    public double ParagraphSpacing { get; set; } = 0.5;
+    public int NoteTextSize { get; set; } = 100;
+    public int NoteWidth { get; set; } = 100;
+    public string NoteAlignment { get; set; } = "center";
+
+    public static readonly string[] NoteSorts = ["Recently updated", "Least recently updated", "Newest", "Oldest", "Title: A–Z", "Title: Z–A"];
+    public static readonly string[] DateFormats = ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD", "DD.MM.YYYY"];
+    public static readonly double[] LineHeights = [1.2, 1.3, 1.4, 1.5, 1.6, 1.8, 2.0];
+    public static readonly double[] ParagraphSpacings = [0, 0.25, 0.5, 0.75, 1, 1.5];
+    public static readonly int[] TextSizes = [80, 90, 100, 110, 125, 150];
+    public static readonly int[] NoteWidths = [100, 85, 75, 60];
+
+    private static AppSettings? _current;
+
+    /// <summary>The settings shared by every window of this process.</summary>
+    public static AppSettings Current => _current ??= Load();
+
+    /// <summary>Raised after a preference changes (and was saved).</summary>
+    public static event EventHandler? Changed;
+
+    /// <summary>Saves and notifies windows to re-apply preferences.</summary>
+    public void Apply()
+    {
+        Save();
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>UI tests may point at a scratch file (ZERUS_SETTINGS_PATH);
+    /// otherwise automation runs never write settings.</summary>
+    private static string? TestPath => App.Automation ? Environment.GetEnvironmentVariable("ZERUS_SETTINGS_PATH") : null;
+
+    private static string FilePath => TestPath ?? System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Zerus",
         "WinUI",
@@ -32,7 +78,7 @@ public sealed class AppSettings
 
     public void Save()
     {
-        if (App.Automation)
+        if (App.Automation && TestPath is null)
         {
             return;
         }

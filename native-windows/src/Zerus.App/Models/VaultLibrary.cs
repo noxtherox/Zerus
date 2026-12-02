@@ -277,10 +277,43 @@ public sealed class VaultLibrary
                 || note.Path.Contains(query, StringComparison.CurrentCultureIgnoreCase)
                 || note.Content.Contains(query, StringComparison.CurrentCultureIgnoreCase));
         }
-        return notes
-            .OrderByDescending(note => note.Pinned)
-            .ThenByDescending(note => note.UpdatedAtMs)
-            .Select(note => new NoteItem(note));
+        // NativeCollectionFilters: pinned first, then the chosen order, then path.
+        var pinnedFirst = notes.OrderByDescending(note => note.Pinned);
+        var titles = Comparer<string>.Create((a, b) => CultureInfo.CurrentCulture.CompareInfo.Compare(a, b, CompareOptions.IgnoreCase | CompareOptions.NumericOrdering));
+        var ordered = AppSettings.Current.DefaultSort switch
+        {
+            "Recently updated" => pinnedFirst.ThenByDescending(note => note.UpdatedAtMs),
+            "Least recently updated" => pinnedFirst.ThenBy(note => note.UpdatedAtMs),
+            "Oldest" => pinnedFirst.ThenBy(Created),
+            "Title: A–Z" => pinnedFirst.ThenBy(note => note.Title, titles),
+            "Title: Z–A" => pinnedFirst.ThenByDescending(note => note.Title, titles),
+            _ => pinnedFirst.ThenByDescending(Created),
+        };
+        return ordered.ThenBy(note => note.Path, StringComparer.Ordinal).Select(note => new NoteItem(note));
+    }
+
+    private readonly Dictionary<string, (long Updated, long Created)> _created = new(StringComparer.Ordinal);
+
+    /// <summary>The file's creation time (falling back to its modification
+    /// time), cached until the note changes.</summary>
+    private long Created(ScannedNote note)
+    {
+        if (_created.TryGetValue(note.Path, out var cached) && cached.Updated == note.UpdatedAtMs)
+        {
+            return cached.Created;
+        }
+        long created;
+        try
+        {
+            var time = File.GetCreationTimeUtc(note.AbsolutePath);
+            created = time.Year > 1601 ? new DateTimeOffset(time).ToUnixTimeMilliseconds() : note.UpdatedAtMs;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            created = note.UpdatedAtMs;
+        }
+        _created[note.Path] = (note.UpdatedAtMs, created);
+        return created;
     }
 
     /// <summary>The sidebar: smart collections, then the folder tree.</summary>

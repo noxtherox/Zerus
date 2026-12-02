@@ -19,7 +19,7 @@ namespace Zerus.App.Editor;
 /// </summary>
 internal sealed partial class BlockRow : Grid
 {
-    internal const double BodySize = 15;
+    internal static double BodySize => EditorStyle.BodySize;
     private static readonly FontFamily Mono = new("Cascadia Mono, Consolas");
 
     private readonly NoteEditor _editor;
@@ -76,12 +76,15 @@ internal sealed partial class BlockRow : Grid
         _content.Background = null;
         _content.CornerRadius = new CornerRadius(0);
         Margin = new Thickness(block.IsListItem ? block.Indent * 8 : 0, 0, 0, 0);
+        var scale = EditorStyle.Scale;
+        var after = block.IsListItem ? 2 * scale : Math.Max(2 * scale, EditorStyle.ParagraphSpacing / 2);
         Padding = block.Kind switch
         {
-            BlockKind.Heading => new Thickness(0, block.HeadingLevel <= 2 ? 14 : 8, 0, 4),
-            BlockKind.Code or BlockKind.Table => new Thickness(0, 6, 0, 6),
-            BlockKind.Rule => new Thickness(0, 12, 0, 12),
-            _ => new Thickness(0, 2, 0, 2),
+            BlockKind.Heading => new Thickness(0, (block.HeadingLevel <= 2 ? 14 : 8) * scale, 0, 4 * scale),
+            BlockKind.Code or BlockKind.Table => new Thickness(0, 6 * scale, 0, 6 * scale),
+            BlockKind.Rule => new Thickness(0, 12 * scale, 0, 12 * scale),
+            BlockKind.Paragraph or BlockKind.Quote => new Thickness(0, 2 * scale, 0, after),
+            _ => new Thickness(0, 2 * scale, 0, 2 * scale),
         };
         MinHeight = block.Kind == BlockKind.Blank ? 10 : 0;
         Height = block.Kind == BlockKind.Blank ? 10 : double.NaN;
@@ -266,10 +269,10 @@ internal sealed partial class BlockRow : Grid
     {
         var block = Block;
         var (size, weight) = block.Kind == BlockKind.Heading
-            ? (block.HeadingLevel switch { 1 => 28.0, 2 => 22.0, 3 => 18.0, _ => 16.0 }, FontWeights.SemiBold)
+            ? (block.HeadingLevel switch { 1 => 28.0, 2 => 22.0, 3 => 18.0, _ => 16.0 } * EditorStyle.Scale, FontWeights.SemiBold)
             : (BodySize, FontWeights.Normal);
-        var family = block.Kind is BlockKind.Code or BlockKind.Table ? Mono : FontFamily.XamlAutoFontFamily;
-        if (block.Kind is BlockKind.Code or BlockKind.Table) size = 13.5;
+        var family = block.Kind is BlockKind.Code or BlockKind.Table ? Mono : EditorStyle.Family;
+        if (block.Kind is BlockKind.Code or BlockKind.Table) size = 13.5 * EditorStyle.Scale;
         Brush foreground = block.Kind == BlockKind.Quote ? Brush("TextFillColorSecondaryBrush") : Brush("TextFillColorPrimaryBrush");
         switch (element)
         {
@@ -279,7 +282,7 @@ internal sealed partial class BlockRow : Grid
                 rich.FontFamily = family;
                 rich.Foreground = foreground;
                 rich.TextDecorations = TextDecorations.None;
-                rich.LineHeight = size * 1.5;
+                rich.LineHeight = size * (block.Kind is BlockKind.Code or BlockKind.Table ? 1.5 : EditorStyle.LineHeight);
                 break;
             case TextBox box:
                 box.FontSize = size;
@@ -717,7 +720,8 @@ internal sealed partial class BlockRow : Grid
     }
 
     internal static Brush Brush(string key) =>
-        Application.Current.Resources.TryGetValue(key, out var value) && value is Brush brush
-            ? brush
-            : new SolidColorBrush(Microsoft.UI.Colors.Gray);
+        EditorStyle.Override(key)
+            ?? (Application.Current.Resources.TryGetValue(key, out var value) && value is Brush brush
+                ? brush
+                : new SolidColorBrush(Microsoft.UI.Colors.Gray));
 }

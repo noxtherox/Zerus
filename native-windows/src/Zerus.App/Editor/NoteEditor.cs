@@ -23,15 +23,38 @@ public sealed partial class NoteEditor : UserControl
 {
     private readonly StackPanel _rows = new() { Padding = new Thickness(0, 0, 0, 200) };
     private readonly ScrollViewer _scroller;
+    private readonly Grid _column;
+
+    /// <summary>Writing column per MacNoteLayout: (viewport − 92) × width%,
+    /// centred or 46 px from the left.</summary>
+    private void LayoutColumn()
+    {
+        var viewport = _scroller.ViewportWidth > 0 ? _scroller.ViewportWidth : _scroller.ActualWidth;
+        if (viewport <= 0) return;
+        var width = EditorStyle.ContentWidth(viewport);
+        _column.Width = width;
+        _column.Margin = new Thickness(EditorStyle.Centered ? Math.Max(46, (viewport - width) / 2) : 46, 0, 0, 0);
+    }
+
+    /// <summary>Re-applies typography and layout after the Editor settings change.</summary>
+    public void ApplyPreferences()
+    {
+        LayoutColumn();
+        foreach (var row in _rows.Children.OfType<BlockRow>())
+        {
+            row.Refresh();
+        }
+    }
     private readonly Dictionary<Block, BlockRow> _rowsByBlock = [];
     private NoteSession? _session;
     private (int Anchor, int Focus)? _selection;
 
     public NoteEditor()
     {
-        var column = new Grid { MaxWidth = 760, Padding = new Thickness(48, 24, 48, 0), HorizontalAlignment = HorizontalAlignment.Stretch };
-        column.Children.Add(_rows);
-        _scroller = new ScrollViewer { Content = column, HorizontalScrollMode = ScrollMode.Disabled };
+        _column = new Grid { Padding = new Thickness(0, 24, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+        _column.Children.Add(_rows);
+        _scroller = new ScrollViewer { Content = _column, HorizontalScrollMode = ScrollMode.Disabled };
+        _scroller.SizeChanged += (_, _) => LayoutColumn();
         Content = _scroller;
         IsTabStop = true;
         UseSystemFocusVisuals = false;
