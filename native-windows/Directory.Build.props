@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <Company>Zerus contributors</Company>
+    <Product>Zerus</Product>
+    <Copyright>Zerus contributors</Copyright>
+    <!-- Keep build output out of the source tree (mirrors artifacts/ for the Apple apps). -->
+    <ArtifactsPath>$(MSBuildThisFileDirectory)..\artifacts\native-windows</ArtifactsPath>
+  </PropertyGroup>
+</Project>

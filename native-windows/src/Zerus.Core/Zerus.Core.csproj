@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Port of src-tauri/crates/zerus-core: vault rules shared with the CLI and
+    the Apple apps. No WinUI dependency, so it builds and tests anywhere.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Zerus.Core</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Zerus.Core.Tests" />
+  </ItemGroup>
+</Project>

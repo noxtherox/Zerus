@@ -1,0 +1,283 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Zerus.Core;
+
+public sealed class VaultManifest
+{
+    [JsonPropertyOrder(0)] public required uint Version { get; init; }
+    [JsonPropertyOrder(1)] public required Guid VaultId { get; init; }
+    [JsonPropertyOrder(2)] public required uint MetadataVersion { get; init; }
+    [JsonPropertyOrder(3)] public required bool IdsRequired { get; init; }
+}
+
+public sealed record ScannedNote(
+    Guid? Id,
+    string Path,
+    string AbsolutePath,
+    string Title,
+    string Content,
+    bool Pinned,
+    bool Archived,
+    string Revision,
+    long UpdatedAtMs,
+    SortedDictionary<string, PropertyValue> Properties)
+{
+    /// <summary>The vault-relative folder ("" for the vault root).</summary>
+    public string Folder => Path.LastIndexOf('/') is var slash and >= 0 ? Path[..slash] : string.Empty;
+}
+
+public sealed record DiagnosticIssue(
+    string Code,
+    string Severity,
+    string? Path,
+    IReadOnlyList<string> RelatedPaths,
+    string Message);
+
+public sealed record DiagnosticReport(
+    string VaultPath,
+    int NotesScanned,
+    int MissingIds,
+    int DuplicateIds,
+    IReadOnlyList<DiagnosticIssue> Issues,
+    bool Healthy);
+
+public sealed class VaultException(string message, Exception? inner = null) : Exception(message, inner);
+
+/// <summary>File reads that match Rust <c>fs::read_to_string</c>: strict
+/// UTF-8, with any byte-order mark kept as part of the content.</summary>
+public static class VaultFiles
+{
+    public static string ReadText(string path) => NoteEdit.Utf8.GetString(File.ReadAllBytes(path));
+
+    public static async Task<string> ReadTextAsync(string path, CancellationToken cancellation = default) =>
+        NoteEdit.Utf8.GetString(await File.ReadAllBytesAsync(path, cancellation).ConfigureAwait(false));
+}
+
+/// <summary>Port of <c>zerus-core/src/vault.rs</c>.</summary>
+public static class Vault
+{
+    public const string ManifestPath = ".zerus/vault.json";
+
+    public static VaultManifest? ReadManifest(string root)
+    {
+        var path = System.IO.Path.Combine(root, ManifestPath);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+        try
+        {
+            return JsonSerializer.Deserialize(VaultFiles.ReadText(path), CoreJsonContext.Default.VaultManifest)
+                ?? throw new VaultException("vault metadata is invalid: null manifest");
+        }
+        catch (JsonException error)
+        {
+            throw new VaultException($"vault metadata is invalid: {error.Message}", error);
+        }
+    }
+
+    public static void WriteManifest(string root, VaultManifest manifest)
+    {
+        var path = System.IO.Path.Combine(root, ManifestPath);
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+        var temporary = System.IO.Path.ChangeExtension(path, $"tmp-{Environment.ProcessId}");
+        File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(manifest, CoreJsonContext.Default.VaultManifest));
+        File.Move(temporary, path, overwrite: true);
+    }
+
+    public static VaultManifest LoadOrCreateManifest(string root)
+    {
+        if (!Directory.Exists(root))
+        {
+            throw new VaultException($"vault path does not exist or is not a directory: {root}");
+        }
+        if (ReadManifest(root) is { } existing)
+        {
+            return existing;
+        }
+        var manifest = new VaultManifest
+        {
+            Version = 1,
+            VaultId = Guid.CreateVersion7(),
+            MetadataVersion = 0,
+            IdsRequired = false,
+        };
+        WriteManifest(root, manifest);
+        return manifest;
+    }
+
+    /// <summary>Returns vault-relative Markdown paths ("/"-separated) in the
+    /// same order as Rust's component-wise <c>PathBuf</c> sort. Hidden folders
+    /// other than <c>.trash</c> and symbolic links/junctions are skipped.</summary>
+    public static List<string> ListMarkdownPaths(string root)
+    {
+        if (!Directory.Exists(root))
+        {
+            throw new VaultException($"vault path does not exist or is not a directory: {root}");
+        }
+        var output = new List<string>();
+        Visit(new DirectoryInfo(root), string.Empty, output);
+        output.Sort(ComparePathComponents);
+        return output;
+    }
+
+    private static void Visit(DirectoryInfo directory, string relative, List<string> output)
+    {
+        foreach (var entry in directory.EnumerateFileSystemInfos())
+        {
+            // Cloud placeholders (OneDrive, iCloud) are reparse points too, so
+            // only skip entries that actually link somewhere else.
+            if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget is not null)
+            {
+                continue;
+            }
+            var name = entry.Name;
+            var child = relative.Length == 0 ? name : $"{relative}/{name}";
+            if (entry is DirectoryInfo folder)
+            {
+                if (name.StartsWith('.') && name != ".trash")
+                {
+                    continue;
+                }
+                Visit(folder, child, output);
+            }
+            else if (RustExtension(name) is { } extension
+                && RustText.AsciiLower(extension) is "md" or "markdown")
+            {
+                output.Add(child);
+            }
+        }
+    }
+
+    private static int ComparePathComponents(string left, string right)
+    {
+        var leftParts = left.Split('/');
+        var rightParts = right.Split('/');
+        for (var index = 0; index < Math.Min(leftParts.Length, rightParts.Length); index++)
+        {
+            var compared = ScalarOrdinalComparer.Instance.Compare(leftParts[index], rightParts[index]);
+            if (compared != 0)
+            {
+                return compared;
+            }
+        }
+        return leftParts.Length.CompareTo(rightParts.Length);
+    }
+
+    /// <summary>Rust <c>Path::extension</c>: none for dotfiles like <c>.md</c>.</summary>
+    internal static string? RustExtension(string name)
+    {
+        var dot = name.LastIndexOf('.');
+        return dot <= 0 ? null : name[(dot + 1)..];
+    }
+
+    /// <summary>Rust <c>Path::file_stem</c>.</summary>
+    internal static string RustFileStem(string name)
+    {
+        var dot = name.LastIndexOf('.');
+        return dot <= 0 ? name : name[..dot];
+    }
+
+    public static ScannedNote ReadNote(string root, string relativePath)
+    {
+        var absolute = System.IO.Path.Combine(root, relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
+        var content = VaultFiles.ReadText(absolute);
+        var metadata = Metadata.ReadNoteMetadataOrDefault(content);
+        var fileName = relativePath[(relativePath.LastIndexOf('/') + 1)..];
+        var updated = File.GetLastWriteTimeUtc(absolute);
+        return new ScannedNote(
+            Id: metadata.Id,
+            Path: relativePath,
+            AbsolutePath: absolute,
+            Title: Frontmatter.NoteTitle(content, RustFileStem(fileName)),
+            Content: content,
+            Pinned: metadata.Pinned,
+            Archived: metadata.Archived,
+            Revision: Metadata.ContentRevision(content),
+            UpdatedAtMs: new DateTimeOffset(updated).ToUnixTimeMilliseconds(),
+            Properties: Frontmatter.NoteProperties(content));
+    }
+
+    /// <summary>Reads every note. Like the Rust core, an unreadable note fails
+    /// the whole scan unless <paramref name="onUnreadable"/> is supplied, in
+    /// which case that note is reported and skipped.</summary>
+    public static List<ScannedNote> Scan(
+        string root,
+        Action<string, Exception>? onUnreadable = null,
+        CancellationToken cancellation = default)
+    {
+        var notes = new List<ScannedNote>();
+        foreach (var path in ListMarkdownPaths(root))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            try
+            {
+                notes.Add(ReadNote(root, path));
+            }
+            catch (Exception error) when (onUnreadable is not null
+                && error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+            {
+                onUnreadable(path, error);
+            }
+        }
+        return notes;
+    }
+
+    public static DiagnosticReport Diagnose(string root)
+    {
+        var notes = Scan(root);
+        var issues = new List<DiagnosticIssue>();
+        var ids = new SortedDictionary<Guid, List<string>>();
+        var missingIds = 0;
+        foreach (var note in notes)
+        {
+            if (note.Id is { } id)
+            {
+                if (!ids.TryGetValue(id, out var paths))
+                {
+                    ids[id] = paths = [];
+                }
+                paths.Add(note.Path);
+            }
+            else
+            {
+                missingIds++;
+                issues.Add(new DiagnosticIssue("missing_id", "warning", note.Path, [], "note does not have a Zerus ID"));
+            }
+            if (PortablePath.Validate(note.Path) is { } error)
+            {
+                issues.Add(new DiagnosticIssue("nonportable_path", "warning", note.Path, [], error.Message));
+            }
+        }
+        var duplicateGroups = ids.Values.Where(paths => paths.Count > 1).ToList();
+        foreach (var paths in duplicateGroups)
+        {
+            AddGroupIssues(issues, paths, "duplicate_id", "another note has the same Zerus ID");
+        }
+        foreach (var paths in PortablePath.FindCaseInsensitiveCollisions(notes.Select(note => note.Path)))
+        {
+            AddGroupIssues(issues, paths, "case_collision", "path collides on a case-insensitive filesystem");
+        }
+        var sorted = issues
+            .OrderBy(issue => issue.Path is not null)
+            .ThenBy(issue => issue.Path, ScalarOrdinalComparer.Instance)
+            .ThenBy(issue => issue.Code, ScalarOrdinalComparer.Instance)
+            .ToList();
+        return new DiagnosticReport(
+            VaultPath: root,
+            NotesScanned: notes.Count,
+            MissingIds: missingIds,
+            DuplicateIds: duplicateGroups.Count,
+            Issues: sorted,
+            Healthy: !sorted.Any(issue => issue.Severity == "error"));
+    }
+
+    private static void AddGroupIssues(List<DiagnosticIssue> issues, List<string> paths, string code, string message)
+    {
+        foreach (var path in paths)
+        {
+            issues.Add(new DiagnosticIssue(code, "error", path, paths.Where(candidate => candidate != path).ToArray(), message));
+        }
+    }
+}

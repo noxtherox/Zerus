@@ -87,6 +87,19 @@
   `MacIdentityMigration` copies their preferences once. Do not reuse that
   identity for production builds.
 
+## Windows desktop terminology
+
+- The Tauri/React app remains the shipping Windows app: **Windows build**,
+  **Windows release**, and the Windows part of **make a new release** mean the
+  Tauri NSIS installer (and the Store MSIX only when explicitly requested).
+- `native-windows/` is the in-progress native WinUI 3 app (C#, .NET 10,
+  Windows App SDK); see `docs/native-windows.md`. **Native Windows build**,
+  **WinUI build** or **native Windows app** mean `pnpm windows:native:build`
+  (or `:run`/`:test`/`:publish`). Never attach it to a release or submit it to
+  the Store until the user explicitly promotes it.
+- `native-windows/src/Zerus.Core` ports `src-tauri/crates/zerus-core`. Port
+  every vault-format change and its Rust tests to it in the same change.
+
 ## iOS terminology
 
 - SwiftUI in `native-ios/` is the accepted production iOS replacement, using

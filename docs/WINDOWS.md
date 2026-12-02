@@ -1,8 +1,9 @@
 # Windows desktop development
 
-Zerus uses the same React interface and Tauri/Rust backend on macOS and
-Windows. Windows builds produce a per-user NSIS installer and do not require
-Administrator access.
+Zerus ships the React interface and Tauri/Rust backend on Windows. Windows
+builds produce a per-user NSIS installer and do not require Administrator
+access. A native WinUI 3 replacement is in progress; see
+[native-windows.md](native-windows.md).
 
 ## Prerequisites
 
