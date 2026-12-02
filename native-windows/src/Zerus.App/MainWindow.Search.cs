@@ -46,6 +46,19 @@ public sealed partial class MainWindow
         if (_searchIndexStale || _searchIndexedRoot != library.Root)
         {
             _search.Rebuild(library.All);
+            try
+            {
+                // Tasks are searchable like on the Mac (NativeSearchTaskSource).
+                var data = Zerus.Core.Tasks.TaskStore.Load(library.Root);
+                _search.ReplaceTasks(data.Tasks.Select(task => new SearchTaskSource(
+                    task.Id, task.Title, task.Category, Zerus.Core.Tasks.TaskViews.ListName(data, task.ListId), task.Priority,
+                    task.ScheduledDay(TimeZoneInfo.Local), task.DueDate, task.Completed,
+                    (task.UpdatedAt ?? task.CreatedAt).ToUnixTimeMilliseconds())).ToList());
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
+            {
+                App.Log(error);
+            }
             _searchIndexedRoot = library.Root;
             _searchIndexStale = false;
             _recents = new SearchRecents(_tabs.SearchRecents);
