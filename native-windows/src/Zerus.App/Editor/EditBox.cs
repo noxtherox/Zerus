@@ -198,12 +198,16 @@ internal sealed partial class EditBox
     /// was just created and isn't loaded yet may never raise TextChanged for it
     /// (Insert image into a line that wasn't being edited). A later event for
     /// the same text is ignored.</summary>
-    public void NotifyChanged() => OnTextChanged(Control, null);
+    public void NotifyChanged()
+    {
+        _text = Text;
+        Restyle();
+        TextChanged?.Invoke(this, EventArgs.Empty);
+    }
 
-    private void OnTextChanged(object sender, RoutedEventArgs? e)
+    private void OnTextChanged(object sender, RoutedEventArgs e)
     {
         var text = Text;
-        NoteEditor.DebugReport("DBG EditBox changed text=" + text + " _text=" + _text);
         // Formatting also raises TextChanged; only text changes count.
         if (text == _text) return;
         _text = text;

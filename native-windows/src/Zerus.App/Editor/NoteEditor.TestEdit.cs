@@ -76,8 +76,6 @@ public sealed partial class NoteEditor
     }
 
     /// <summary>Test hooks report through the status file (ZERUS_TEST_EDITOR_REPORT).</summary>
-    internal static void DebugReport(string line) => Report(line);
-
     private static void Report(string line)
     {
         if (Environment.GetEnvironmentVariable("ZERUS_TEST_EDITOR_REPORT") is { Length: > 0 } path) File.AppendAllText(path, line + Environment.NewLine);

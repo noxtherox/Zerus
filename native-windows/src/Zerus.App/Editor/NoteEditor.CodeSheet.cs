@@ -45,21 +45,38 @@ public sealed partial class NoteEditor
         row.EndEdit();
         var block = Blocks[index];
         var original = block.Source;
-        var language = new ComboBox
+        // An AutoSuggestBox, not an editable ComboBox: the list suggests the
+        // highlighted languages without replacing what is typed ("js" stays "js").
+        var language = new AutoSuggestBox
         {
             Header = "Language (optional)",
-            IsEditable = true,
             PlaceholderText = "Language (optional)",
             Width = 260,
+            HorizontalAlignment = HorizontalAlignment.Left,
             Text = CodeLanguageAt(index),
         };
-        foreach (var name in CodeLanguages) language.Items.Add(name);
+        language.TextChanged += (sender, args) =>
+        {
+            if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
+            var typed = sender.Text.Trim();
+            sender.ItemsSource = new Zerus.App.Models.BindableItems(CodeLanguages
+                .Where(name => typed.Length == 0 || name.StartsWith(typed, StringComparison.OrdinalIgnoreCase))
+                .Cast<object>()
+                .ToList());
+        };
+        language.GotFocus += (_, _) =>
+        {
+            if (language.Text.Length == 0) language.ItemsSource = new Zerus.App.Models.BindableItems(CodeLanguages.Cast<object>().ToList());
+        };
+        language.SuggestionChosen += (sender, args) => sender.Text = args.SelectedItem as string ?? sender.Text;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(language, "Language");
         var code = new TextBox
         {
             Header = "Code",
-            Text = block.Text,
+            // Before Text: a single-line TextBox keeps only the first line.
             AcceptsReturn = true,
+            // TextBox lines end in CR.
+            Text = block.Text.Replace('\n', '\r'),
             TextWrapping = TextWrapping.NoWrap,
             IsSpellCheckEnabled = false,
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"),

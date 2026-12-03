@@ -289,7 +289,6 @@ public sealed partial class NoteEditor : UserControl
 
     internal bool TextEdited(BlockRow row, string text, int caretAfter, out int caretShift)
     {
-        Report("DBG TextEdited " + text);
         var index = IndexOf(row);
         var before = Math.Max(caretAfter - (text.Length - Blocks[index].Text.Length), 0);
         Record(ChangeKind.Typing, new CaretTarget(index, before));

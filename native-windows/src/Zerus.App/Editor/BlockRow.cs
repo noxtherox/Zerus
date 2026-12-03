@@ -1140,7 +1140,6 @@ internal sealed partial class BlockRow : Grid
         var start = box.SelectionStart;
         box.Text = box.Text.Remove(start, box.SelectionLength).Insert(start, text);
         box.Select(start + text.Length, 0);
-        NoteEditor.DebugReport("DBG InsertText syncing=" + _syncingText + " text=" + box.Text);
         box.NotifyChanged();
     }
 
