@@ -214,8 +214,10 @@ and HTML preview use WebView2 with private (InPrivate) data in
 link / Safe / Full review (`Zerus.Core/Links/HtmlPreview.cs`). Device-local
 data (file mappings, external notes list, recovery drafts, pending moves,
 preview choices) lives in `%LOCALAPPDATA%\Zerus\WinUI`; under automation it
-is `ZERUS_DEVICE_DIR` (else a folder beside `ZERUS_SETTINGS_PATH`), and
-`ZERUS_TEST_PICK_FILE` / `ZERUS_TEST_PICK_FOLDER` / `ZERUS_TEST_SAVE_FILE`
+is `ZERUS_DEVICE_DIR` (else a folder beside `ZERUS_SETTINGS_PATH`); per-vault
+tab state (`navigation\<hash>.json`) is kept there too, and not at all under
+automation without `ZERUS_DEVICE_DIR`. `ZERUS_TEST_PICK_FILE` /
+`ZERUS_TEST_PICK_FOLDER` / `ZERUS_TEST_SAVE_FILE`
 (`|`-separated, used in order) replace the file pickers.
 `Zerus.Core/Links` ports `NativeSavedLinks`, `NativeFileHubs`/`NativeFileMappings`
 and `NativeExternalNotes`/`NativeExternalTransfer`/`NativeExternalMoveJournal`:
@@ -411,6 +413,12 @@ Inspector URL properties never launch a browser under automation; set
 `ZERUS_TEST_PROPERTY_MENU=<property name>` opens that inspector row's
 context menu ("Edit property…") once at startup, since UI Automation has no
 right-click.
+Ctrl+W can't be pressed without synthetic input, so
+`ZERUS_TEST_TAB_COMMANDS=pin|close|wait:<seconds>|…` runs tab commands once the
+vault is shown (`close` is Ctrl+W; the sequence stops once it closes the
+window), and `ZERUS_TEST_BEEPS=<file>` appends a line for each alert sound.
+`ZERUS_TEST_SIDEBAR=search-menu` and `=vault-menu` open the Search button's
+right-click menu and the vault menu at startup.
 To test CLI metadata setup's save-first rule, make a note read-only, then use
 `ZERUS_TEST_TABS=note:<path>` with `ZERUS_TEST_EDIT=<needle>|<text>`:
 autosave fails and keeps the draft, and an outside write while it is unsaved

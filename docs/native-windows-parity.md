@@ -36,6 +36,8 @@ ships there. There is no telemetry.
 - ✅ Hideable sidebar / compact layout (drawer below 900 px)
 - ✅ Back/forward history (Alt+Left/Right, mouse buttons)
 - ✅ Middle-click or Ctrl+click opens in a new tab
+- ✅ Search button right-click menu (MacWorkspaceView `sidebarItemsMenu(hiding: .search)`): Hide Search from Sidebar and the Show in Sidebar toggles
+- ✅ Vault menu › HTML Downloads… opens the "HTML downloads" window from anywhere (MacHTMLDownloads global command)
 
 ## Note list & collections
 - ✅ Note list with count, active-filter count on the Filter button; the Mac's progressive list (40 rows per page) is a virtualized ListView with excerpts built lazily per visible row
@@ -144,9 +146,9 @@ ships there. There is no telemetry.
 - ✅ Show folder in File Explorer
 
 ## Tabs & windows
-- ✅ Tabs (MacTabBar/MacNavigation): note, folder and collection tabs (choosing a sidebar row or note replaces the unpinned active tab; Ctrl/middle-click or "Open in New Tab" on notes and sidebar rows adds one; notes picked inside a folder/collection tab stay in it), pin/unpin, close (Ctrl+W, middle-click), drag or Move Tab Left/Right, Close Other Tabs, MacTabBarMetrics widths with the "+N" overflow menu (filter, open, close), restored per vault; each open note tab keeps its editor session (MacEditorSessions: the document with its undo history, scroll position and caret/selection) across tab switches instead of reloading — reused only while the file is still the revision it saved, dropped when its tab closes or the vault changes (`MainWindow.TabSessions.cs`)
+- ✅ Tabs (MacTabBar/MacNavigation): note, folder and collection tabs (choosing a sidebar row or note replaces the unpinned active tab; Ctrl/middle-click or "Open in New Tab" on notes and sidebar rows adds one; notes picked inside a folder/collection tab stay in it), pin/unpin, close (Ctrl+W, middle-click; as on the Mac, Ctrl+W on a pinned tab keeps it and plays the system alert sound, and with no tabs open it closes the window), drag or Move Tab Left/Right, Close Other Tabs, MacTabBarMetrics widths with the "+N" overflow menu (filter, open, close), restored per vault; each open note tab keeps its editor session (MacEditorSessions: the document with its undo history, scroll position and caret/selection) across tab switches instead of reloading — reused only while the file is still the revision it saved, dropped when its tab closes or the vault changes (`MainWindow.TabSessions.cs`)
 - ✅ Tab switching (Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1–8, Ctrl+9 last)
-- ✅ Multiple windows (Ctrl+Shift+N new window on the vault, Ctrl+Shift+W close)
+- ✅ Multiple windows (Ctrl+Shift+N new window on the vault, Ctrl+Shift+W close; window closes from the keyboard go through WM_CLOSE so the unsaved-note and HTML downloads confirmations run, as for the title bar Close button)
 - ✅ Inspector toggle (Ctrl+Alt+I) / compact sidebar drawer
 - ✅ Open .md from Explorer (MacDesktopFileOpen): `Zerus.exe <file|folder>`; a note in an open vault opens there, in another vault (`.zerus/` folder or CLI-known) a window opens on it, else an external note; one running instance (Windows App SDK `AppInstance` redirection, unpackaged) receives later launches; Settings › General registers "Open .md files with Zerus" under HKCU (Open with list; Windows confirms the default; also `Applications\Zerus.exe` so any document can be opened with Zerus); any other document opens in the Files hub as a file note that keeps its original connection (title from the file name, default note folder; an existing note for the same file opens instead)
 - ✅ Print (Ctrl+P or note menu; WebView2 print and Save as PDF, with the Mac warnings)
