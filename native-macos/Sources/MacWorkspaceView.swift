@@ -33,6 +33,8 @@ struct MacWorkspaceView: View {
     @State private var typedProperty: MacPropertyEdit?
     @State private var relationName: String?
     @State private var relationRemoval: MacRelationRemoval?
+    /// Relation groups ("<note path>|<relation>") the user expanded past the newest few.
+    @State private var expandedRelationGroups: Set<String> = []
     @State private var schemaOwner: String?
     @State private var propertyName = ""
     @State private var propertyValue = ""
@@ -114,6 +116,12 @@ struct MacWorkspaceView: View {
         .onChange(of: store.root) { _, _ in managingVaults = false }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await store.refresh() } }
         .alert("Zerus", isPresented: Binding(get: { store.issue != nil }, set: { if !$0 { store.issue = nil } })) { Button("OK") { store.issue = nil } } message: { Text(store.issue ?? "") }
+        .alert("A note with this name already exists", isPresented: Binding(get: { store.moveConflict != nil }, set: { if !$0 { store.moveConflict = nil } }), presenting: store.moveConflict) { conflict in
+            let name = { (path: String) in ((path as NSString).lastPathComponent as NSString).deletingPathExtension }
+            if let titled = conflict.fromTitle { Button("Name it “\(name(titled))”") { Task { await store.resolveMoveConflict(conflict, destination: titled) } } }
+            Button("Keep both as “\(name(conflict.keepBoth))”") { Task { await store.resolveMoveConflict(conflict, destination: conflict.keepBoth) } }
+            Button("Cancel", role: .cancel) { store.moveConflict = nil }
+        } message: { conflict in Text("“\(conflict.existing)” is already taken. Choose a name for the moved note. The existing note won’t be changed.") }
         .macSheet(item: $prompt) { item in promptView(item) }
         .macSheet(isPresented: $store.showNoteRecovery) { MacNoteRecoveryView(workspace: store) }
         .macSheet(isPresented: $store.showSearch) { MacSearchView(workspace: store) }
@@ -703,20 +711,27 @@ struct MacWorkspaceView: View {
             }
             ForEach(relations) { definition in
                 let targets = frontmatter.entry(definition.name)?.value?.selections ?? []
+                let groupKey = note.path + "|" + definition.name
+                let expanded = expandedRelationGroups.contains(groupKey)
+                let rows = relationRows(targets)
+                let shown = expanded ? rows : Array(rows.prefix(MacRelationRows.collapsedLimit))
                 VStack(alignment: .leading, spacing: 4) {
                     MacInspectorGroupHeader(title: definition.name, count: targets.count) { relationName = definition.name }
                     if targets.isEmpty {
                         Text("None linked").macFont(.system(size: 12)).foregroundStyle(.quaternary).padding(.horizontal, 6)
                     }
-                    ForEach(Array(targets.enumerated()), id: \.offset) { _, text in
-                        let reference = NoteReference(wikilink: "[[" + text + "]]")
-                        let found = reference?.targets(in: store.notes) ?? []
-                        let target = found.count == 1 ? found[0] : nil
+                    ForEach(shown, id: \.offset) { row in
+                        let text = row.text, target = row.target, reference = row.reference
                         let title = target?.title ?? (reference?.explicitLabel == true ? reference!.label : text)
                         MacInspectorNoteLink(title: title, detail: target.map { NativeVaultRoot.label($0.folder) }, available: target != nil, icon: target.flatMap { store.folderIcon($0.folder) },
                                              removeHelp: "Remove from " + definition.name,
                                              remove: store.busy ? nil : { Task { relationRemoval = await store.prepareRelationRemoval(definition.name, reference: text, title: title) } }) {
                             if let target { Task { await store.openNote(target.path) } }
+                        }
+                    }
+                    if rows.count > MacRelationRows.collapsedLimit {
+                        MacInspectorShowMoreButton(hidden: rows.count - shown.count) {
+                            if expanded { expandedRelationGroups.remove(groupKey) } else { expandedRelationGroups.insert(groupKey) }
                         }
                     }
                 }.padding(.bottom, 6)
@@ -732,6 +747,15 @@ struct MacWorkspaceView: View {
                 Button("Remove", role: .destructive) { if let removal = relationRemoval { Task { await store.commitRelationRemoval(removal) } } }
             } message: { Text(relationRemovalMessage) }
         }
+    }
+    /// Relation targets newest-created first; unresolved links keep their stored order after resolved ones.
+    private func relationRows(_ targets: [String]) -> [MacRelationRows.Row] {
+        let rows = targets.enumerated().map { offset, text in
+            let reference = NoteReference(wikilink: "[[" + text + "]]")
+            let found = reference?.targets(in: store.notes) ?? []
+            return MacRelationRows.Row(offset: offset, text: text, reference: reference, target: found.count == 1 ? found[0] : nil)
+        }
+        return MacRelationRows.newestFirst(rows)
     }
     private var relationRemovalMessage: String {
         guard let removal = relationRemoval else { return "" }

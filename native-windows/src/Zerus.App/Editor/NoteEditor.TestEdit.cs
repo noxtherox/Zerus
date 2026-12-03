@@ -96,7 +96,7 @@ public sealed partial class NoteEditor
 
     /// <summary><c>ZERUS_TEST_EDITOR=verb|args</c>: linksheet|needle (Edit link at
     /// the needle), insertlink|needle (link the selected needle), linkmenu|needle,
-    /// follow|target (a wiki link), followmd|destination (a Markdown link), imagemenu, editimage, removeimage, and
+    /// follow|target (a wiki link), followmd|destination (a Markdown link), imagemenu, imageedit, editimage, removeimage, and
     /// range|from|to[|copy|cut|delete|type:x] (a text range from the start of
     /// <c>from</c> to the end of <c>to</c>).</summary>
     private async Task RunEditorActionAsync(string[] parts)
@@ -163,6 +163,18 @@ public sealed partial class NoteEditor
             }
             case ["imagedoubleclick"] when ImageRow() is { } row:
                 await row.DoubleClickImageForTest();
+                break;
+            case ["imageedit"] when ImageRow() is { } row:
+                // Click into a text-and-image block and back out, twice: the
+                // display must leave its detached image stack (a crash before).
+                for (var round = 0; round < 2; round++)
+                {
+                    row.BeginEdit(0);
+                    await Task.Delay(300);
+                    row.EndEdit();
+                    await Task.Delay(300);
+                }
+                Report("imageedit ok " + row.DisplayText);
                 break;
             case ["expandimage"] when ImageRow() is { } row:
                 row.ExpandImageForTest();
