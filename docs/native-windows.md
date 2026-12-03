@@ -299,9 +299,10 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   byte-for-byte.
 - **Rows:** idle blocks show formatted inline Markdown (`InlineMarkdown`:
   bold, italic, code, strikethrough, links, `[[wiki links]]`, images as
-  labels); clicking one edits it in place as a live preview (`EditBox`, a
-  plain-text RichEditBox over the exact source): formatting is drawn as you
-  type and Markdown markers are shown only around the caret's span. Tasks have real checkboxes, tables
+  labels); clicking one edits it in place like the Mac's text view
+  (`EditBox`, a RichEditBox holding the formatted text without its Markdown
+  syntax, laid out exactly like the idle block so nothing moves; edits map
+  back onto the Markdown through `Zerus.Core/Editing/InlineEditing`). Tasks have real checkboxes, tables
   render as a grid, and code blocks use a monospace box. Indented (4-space)
   code after a blank line, heading or rule is a code block too
   (`Block.CodeIndent`); inside lists it stays list text.

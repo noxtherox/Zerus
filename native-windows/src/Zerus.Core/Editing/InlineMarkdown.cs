@@ -20,6 +20,9 @@ public enum InlineStyle
 /// each displayed character, its index in the block's source text.</summary>
 public sealed record InlineRun(string Text, InlineStyle Style, string? Target, int[] SourceOffsets);
 
+/// <summary>A formatting construct in a block's source (InlineMarkdown.Constructs).</summary>
+public sealed record InlineConstruct(int Start, int ContentStart, int ContentEnd, int End, InlineStyle Style, bool Atomic);
+
 /// <summary>Formats a block's inline Markdown for display. A small, forgiving
 /// scanner: anything it does not recognise, including unmatched markers, is
 /// shown literally. It never changes the source.</summary>
@@ -53,7 +56,7 @@ public static class InlineMarkdown
 
     /// <summary>A formatting construct in the source: its markers around
     /// <c>[ContentStart, ContentEnd)</c>.</summary>
-    private sealed record Construct(int Start, int ContentStart, int ContentEnd, int End, ConstructKind Kind, string? Target)
+    private sealed record Construct(int Start, int ContentStart, int ContentEnd, int End, ConstructKind Kind, string? Target, InlineStyle Style = InlineStyle.None)
     {
         public List<Construct> Children { get; } = [];
     }
@@ -84,6 +87,19 @@ public static class InlineMarkdown
             open.Push(construct);
         }
         return Emit(source, start, end, roots);
+    }
+
+    /// <summary>The formatting constructs in a block's source, outermost
+    /// first: markers around <c>[ContentStart, ContentEnd)</c>. An atomic
+    /// construct (an image, a <c>&lt;br&gt;</c>) has no editable content.</summary>
+    public static List<InlineConstruct> Constructs(string source)
+    {
+        var found = new List<Construct>();
+        Scan(source, 0, source.Length, InlineStyle.None, [], found);
+        return found
+            .OrderBy(item => item.Start).ThenByDescending(item => item.End)
+            .Select(item => new InlineConstruct(item.Start, item.ContentStart, item.ContentEnd, item.End, item.Style, item.Kind == ConstructKind.Atomic))
+            .ToList();
     }
 
     private static string Emit(string s, int a, int b, List<Construct> level)
@@ -161,7 +177,7 @@ public static class InlineMarkdown
                 {
                     Flush();
                     var contentStart = i + ticks;
-                    found?.Add(new Construct(i, contentStart, close, close + ticks, ConstructKind.Marked, null));
+                    found?.Add(new Construct(i, contentStart, close, close + ticks, ConstructKind.Marked, null, InlineStyle.Code));
                     runs.Add(new InlineRun(s[contentStart..close], style | InlineStyle.Code, null, Range(contentStart, close)));
                     i = close + ticks;
                     continue;
@@ -181,7 +197,7 @@ public static class InlineMarkdown
                     var pipe = inner.IndexOf('|', StringComparison.Ordinal);
                     var labelStart = pipe >= 0 ? i + 2 + pipe + 1 : i + 2;
                     var target = pipe >= 0 ? inner[..pipe] : inner;
-                    found?.Add(new Construct(i, labelStart, close, close + 2, pipe >= 0 ? ConstructKind.Marked : ConstructKind.BareWiki, target));
+                    found?.Add(new Construct(i, labelStart, close, close + 2, pipe >= 0 ? ConstructKind.Marked : ConstructKind.BareWiki, target, InlineStyle.WikiLink));
                     runs.Add(new InlineRun(s[labelStart..close], style | InlineStyle.WikiLink, target, Range(labelStart, close)));
                     i = close + 2;
                     continue;
@@ -193,7 +209,7 @@ public static class InlineMarkdown
                 Flush();
                 if (c == '!')
                 {
-                    found?.Add(new Construct(i, i, i, link.End, ConstructKind.Atomic, null));
+                    found?.Add(new Construct(i, i, i, link.End, ConstructKind.Atomic, null, InlineStyle.Image));
                     var label = link.LabelEnd > link.LabelStart ? s[link.LabelStart..link.LabelEnd] : "image";
                     runs.Add(new InlineRun("🖼 " + label, style | InlineStyle.Image, link.Url,
                         [i, i, i, .. (link.LabelEnd > link.LabelStart ? Range(link.LabelStart, link.LabelEnd) : Enumerable.Repeat(link.LabelStart, 5).ToArray())]));
@@ -201,7 +217,7 @@ public static class InlineMarkdown
                 else
                 {
                     var before = runs.Count;
-                    found?.Add(new Construct(i, link.LabelStart, link.LabelEnd, link.End, ConstructKind.Marked, null));
+                    found?.Add(new Construct(i, link.LabelStart, link.LabelEnd, link.End, ConstructKind.Marked, null, InlineStyle.Link));
                     Scan(s, link.LabelStart, link.LabelEnd, style | InlineStyle.Link, runs, found);
                     for (var r = before; r < runs.Count; r++)
                     {
@@ -229,7 +245,7 @@ public static class InlineMarkdown
                 if (close > tag.OpenEnd)
                 {
                     Flush();
-                    found?.Add(new Construct(i, tag.OpenEnd, close, close + closing.Length, ConstructKind.Marked, null));
+                    found?.Add(new Construct(i, tag.OpenEnd, close, close + closing.Length, ConstructKind.Marked, null, tag.Style));
                     Scan(s, tag.OpenEnd, close, style | tag.Style, runs, found);
                     i = close + closing.Length;
                     continue;
@@ -243,7 +259,7 @@ public static class InlineMarkdown
                 if (close > i && ImageMarkup.Parse(s[i..(close + 1)]) is { } image)
                 {
                     Flush();
-                    found?.Add(new Construct(i, i, i, close + 1, ConstructKind.Atomic, null));
+                    found?.Add(new Construct(i, i, i, close + 1, ConstructKind.Atomic, null, InlineStyle.Image));
                     var label = "🖼 " + (image.Caption.Length > 0 ? image.Caption : "image");
                     runs.Add(new InlineRun(label, style | InlineStyle.Image, image.Reference, Enumerable.Repeat(i, label.Length).ToArray()));
                     i = close + 1;
@@ -254,7 +270,7 @@ public static class InlineMarkdown
             if (c == '<' && TryAutolink(s, i, end) is { } autolinkEnd)
             {
                 Flush();
-                found?.Add(new Construct(i, i + 1, autolinkEnd - 1, autolinkEnd, ConstructKind.Autolink, s[(i + 1)..(autolinkEnd - 1)]));
+                found?.Add(new Construct(i, i + 1, autolinkEnd - 1, autolinkEnd, ConstructKind.Autolink, s[(i + 1)..(autolinkEnd - 1)], InlineStyle.Link));
                 runs.Add(new InlineRun(s[(i + 1)..(autolinkEnd - 1)], style | InlineStyle.Link, s[(i + 1)..(autolinkEnd - 1)], Range(i + 1, autolinkEnd - 1)));
                 i = autolinkEnd;
                 continue;
@@ -276,7 +292,7 @@ public static class InlineMarkdown
                             2 => InlineStyle.Bold,
                             _ => InlineStyle.Bold | InlineStyle.Italic,
                         };
-                        found?.Add(new Construct(i, i + width, close, close + width, ConstructKind.Marked, null));
+                        found?.Add(new Construct(i, i + width, close, close + width, ConstructKind.Marked, null, add));
                         Scan(s, i + width, close, style | add, runs, found);
                         i = close + width;
                         continue;

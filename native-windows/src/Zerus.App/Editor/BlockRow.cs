@@ -13,10 +13,11 @@ namespace Zerus.App.Editor;
 
 /// <summary>
 /// One block of the note. Shows formatted inline Markdown while idle and
-/// swaps in a borderless <see cref="EditBox"/> (the block's Markdown source
-/// without its marker, with its inline formatting drawn and the syntax
-/// dimmed) while being edited. Structural keys are forwarded to
-/// <see cref="NoteEditor"/>, which owns the document.
+/// swaps in a borderless <see cref="EditBox"/> while being edited, which
+/// shows the same formatted text laid out the same way (MacRichEditor: the
+/// Markdown syntax is never shown), so the text stays where it was.
+/// Structural keys are forwarded to <see cref="NoteEditor"/>, which owns
+/// the document.
 /// </summary>
 internal sealed partial class BlockRow : Grid
 {
@@ -230,11 +231,6 @@ internal sealed partial class BlockRow : Grid
             }
         }
         _display.Blocks.Add(paragraph);
-        if (block.Kind == BlockKind.Task && block.IsChecked)
-        {
-            _display.Foreground = Brush("TextFillColorTertiaryBrush");
-            _display.TextDecorations = TextDecorations.Strikethrough;
-        }
         // Detach the display from its previous host. Parent is null once that
         // host has left the live tree (editing swapped in the text box), yet
         // the element is still its child, so the image stack is tracked and
@@ -406,7 +402,15 @@ internal sealed partial class BlockRow : Grid
             : (BodySize, FontWeights.Normal);
         var family = block.Kind is BlockKind.Code or BlockKind.Table ? Mono : EditorStyle.Family;
         if (block.Kind is BlockKind.Code or BlockKind.Table) size = 13.5 * EditorStyle.Scale;
-        Brush foreground = block.Kind == BlockKind.Quote || (block.Quote.Length > 0 && block.IsListItem) ? Brush("TextFillColorSecondaryBrush") : Brush("TextFillColorPrimaryBrush");
+        Brush foreground = block.Kind == BlockKind.Task && block.IsChecked
+            ? Brush("TextFillColorTertiaryBrush")
+            : block.Kind == BlockKind.Quote || (block.Quote.Length > 0 && block.IsListItem) ? Brush("TextFillColorSecondaryBrush") : Brush("TextFillColorPrimaryBrush");
+        // Presentation only (MacTypography.style): justify body text, indent root
+        // paragraphs. The text box being edited is laid out the same way.
+        var lineHeight = size * (block.Kind is BlockKind.Code or BlockKind.Table ? 1.5 : EditorStyle.LineHeight);
+        var justified = EditorStyle.Justified && (block.Kind is BlockKind.Paragraph or BlockKind.Quote || block.IsListItem);
+        var indent = block.Kind == BlockKind.Paragraph && !block.IsListItem ? EditorStyle.FirstLineIndent : 0;
+        var crossedOut = block.Kind == BlockKind.Task && block.IsChecked;
         switch (element)
         {
             case RichTextBlock rich:
@@ -414,19 +418,23 @@ internal sealed partial class BlockRow : Grid
                 rich.FontWeight = weight;
                 rich.FontFamily = family;
                 rich.Foreground = foreground;
-                rich.TextDecorations = TextDecorations.None;
-                rich.LineHeight = size * (block.Kind is BlockKind.Code or BlockKind.Table ? 1.5 : EditorStyle.LineHeight);
-                // Presentation only (MacTypography.style): justify body text, indent root paragraphs.
-                rich.TextAlignment = EditorStyle.Justified && block.Kind is BlockKind.Paragraph or BlockKind.Quote || EditorStyle.Justified && block.IsListItem
-                    ? TextAlignment.Justify
-                    : TextAlignment.Left;
-                rich.TextIndent = block.Kind == BlockKind.Paragraph && !block.IsListItem ? EditorStyle.FirstLineIndent : 0;
+                rich.TextDecorations = crossedOut ? TextDecorations.Strikethrough : TextDecorations.None;
+                rich.LineHeight = lineHeight;
+                rich.TextAlignment = justified ? TextAlignment.Justify : TextAlignment.Left;
+                rich.TextIndent = indent;
                 break;
             case RichEditBox box:
                 box.FontSize = size;
                 box.FontWeight = weight;
                 box.FontFamily = family;
                 box.Foreground = foreground;
+                if (_textBox is { } edit && edit.Control == box)
+                {
+                    edit.LineHeight = lineHeight;
+                    edit.Justified = justified;
+                    edit.FirstLineIndent = indent;
+                    edit.StrikeAll = crossedOut;
+                }
                 break;
         }
     }
@@ -437,15 +445,9 @@ internal sealed partial class BlockRow : Grid
         if (_textBox is not { } box) return;
         StyleText(box.Control);
         box.SetForeground(box.Control.Foreground);
-        box.MarkerColour = Colour(Brush("TextFillColorTertiaryBrush"));
         box.AccentColour = Colour(Brush("AccentTextFillColorPrimaryBrush"));
-        box.HideMarkers = Block.Kind is not (BlockKind.Code or BlockKind.Table);
-        box.Spans = Block.Kind switch
-        {
-            BlockKind.Code => CodeSpans,
-            BlockKind.Table => null,
-            _ => EditBox.InlineSpans,
-        };
+        box.Spans = Block.Kind == BlockKind.Code ? CodeSpans : null;
+        box.Rich = Block.Kind is not (BlockKind.Code or BlockKind.Table);
         box.Restyle();
     }
 
@@ -624,7 +626,10 @@ internal sealed partial class BlockRow : Grid
             }
             _textBox.Control.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
             _textBox.Control.Resources["TextControlThemePadding"] = new Thickness(0);
-            SyncTextBox();
+            // The theme's 32px minimum would make a one-line block taller while edited.
+            _textBox.Control.Resources["TextControlThemeMinHeight"] = 0.0;
+            AlignWithDisplay(_textBox);
+            _textBox.Load(Block.Text);
             StyleEditBox();
             _textBox.TextChanged += OnTextChanged;
             _textBox.Control.PreviewKeyDown += OnPreviewKeyDown;
@@ -633,7 +638,19 @@ internal sealed partial class BlockRow : Grid
             _textBox.SelectionChanged += OnSelectionChanged;
             _textBox.SelectionChanged += (_, _) => _editor.RememberSelection(_textBox?.SelectedText ?? string.Empty);
             AddLinkCommands(_textBox);
-            _content.Child = _textBox.Control;
+            // In the displayed text's place: a block's pictures stay under it.
+            if (_display.Parent is StackPanel stack)
+            {
+                stack.Children[stack.Children.IndexOf(_display)] = _textBox.Control;
+            }
+            else if (_content.Child is StackPanel pictures)
+            {
+                pictures.Children.Insert(0, _textBox.Control);
+            }
+            else
+            {
+                _content.Child = _textBox.Control;
+            }
         }
         var target = Math.Clamp(caret, 0, _textBox.Text.Length);
         _textBox.Focus(FocusState.Programmatic);
@@ -642,7 +659,69 @@ internal sealed partial class BlockRow : Grid
         _editor.RememberCaret(this, target, 0);
     }
 
+    /// <summary>
+    /// RichEdit puts a line's extra height above its text and XAML below it,
+    /// and they read the font's metrics differently, so the same text would
+    /// sit a pixel or two lower in the text box. The box is drawn moved so
+    /// its first baseline is the displayed one and keeps the displayed
+    /// block's height, measured once laid out while the text is still the
+    /// displayed text.
+    /// </summary>
+    private void AlignWithDisplay(EditBox box)
+    {
+        if (_display.Parent is null || _display.ActualHeight <= 0) return;
+        var baseline = _display.BaselineOffset;
+        var rowHeight = ActualHeight;
+        var text = Block.Text;
+        var passes = 0;
+        void Measure(object? sender, object e)
+        {
+            if (_textBox != box || Block.Text != text || ++passes > 30)
+            {
+                box.Control.LayoutUpdated -= Measure;
+                return;
+            }
+            if (box.Control.ActualHeight <= 0) return;
+            var top = box.FirstBaseline() - baseline;
+            // The row keeps its displayed height (compared after layout
+            // rounding, so the blocks below stay put too).
+            var taller = ActualHeight - rowHeight;
+            if (Math.Abs(top) > 12 || Math.Abs(taller) > 12) return;
+            // Drawn higher without moving the layout (a fractional margin would be rounded).
+            if (box.Control.RenderTransform is not TranslateTransform shift) box.Control.RenderTransform = shift = new TranslateTransform();
+            if (Math.Abs(shift.Y + top) > 0.05) shift.Y = -top;
+            if (Math.Abs(taller) > 0.01) box.Control.Margin = new Thickness(0, 0, 0, box.Control.Margin.Bottom - taller);
+        }
+        box.Control.LayoutUpdated += Measure;
+    }
+
     public void SelectAllText() => _textBox?.SelectAll();
+
+    /// <summary>Test hook: the text box's font size and RichEdit's (points), and the box's height.</summary>
+    internal string EditMetricsForTest => _textBox is { } box
+        ? $"font {box.Control.FontSize} rich {box.Control.Document.GetRange(0, 1).CharacterFormat.Size} {box.Control.Document.GetRange(0, 1).CharacterFormat.Name} family {box.Control.FontFamily.Source} box {box.Control.ActualHeight} margin {box.Control.Margin.Top},{box.Control.Margin.Bottom} shift {(box.Control.RenderTransform as TranslateTransform)?.Y} display {_display.ActualHeight}"
+        : string.Empty;
+
+    /// <summary>Test hook: one key typed into the text box ("&lt;" Backspace, "~" Ctrl+B).</summary>
+    internal void TypeForTest(char key)
+    {
+        if (_textBox is null) return;
+        switch (key)
+        {
+            case '<' when _textBox.SelectionLength == 0 && _textBox.SelectionStart == 0:
+                _editor.MergeBackward(this);
+                break;
+            case '<':
+                _textBox.Control.Document.Selection.Delete(Microsoft.UI.Text.TextRangeUnit.Character, -1);
+                break;
+            case '~':
+                Format("bold");
+                break;
+            default:
+                _textBox.Control.Document.Selection.TypeText(key.ToString());
+                break;
+        }
+    }
 
     /// <summary>Test hook: copies the selection as Ctrl+C would.</summary>
     internal void CopySelectionForTest() => _textBox?.CopySource();
@@ -842,9 +921,7 @@ internal sealed partial class BlockRow : Grid
         if (!IsRangeEnd) return null;
         if (_textBox is { } box)
         {
-            var inBox = e.GetCurrentPoint(box.Control).Position;
-            var range = box.Control.Document.GetRangeFromPoint(inBox, Microsoft.UI.Text.PointOptions.ClientCoordinates);
-            return Math.Clamp(range.StartPosition, 0, Block.Text.Length);
+            return Math.Clamp(box.SourceAtPoint(e.GetCurrentPoint(box.Control).Position), 0, Block.Text.Length);
         }
         if (Block.Kind == BlockKind.Table) return OffsetAtPoint(e.GetCurrentPoint(this).Position, this, strict: false);
         return _display.Parent is null ? null : OffsetAtPoint(e.GetCurrentPoint(_display).Position, _display, strict: false);
@@ -996,7 +1073,7 @@ internal sealed partial class BlockRow : Grid
             return;
         }
         _syncingText = true;
-        _textBox.Text = Block.Text;
+        _textBox.Load(Block.Text);
         _syncingText = false;
     }
 
@@ -1029,6 +1106,9 @@ internal sealed partial class BlockRow : Grid
         var kindChanged = _editor.TextEdited(this, _textBox.Text, caret, out var shift);
         if (kindChanged)
         {
+            // Measured for the old style (AlignWithDisplay).
+            _textBox.Control.Margin = new Thickness(0);
+            _textBox.Control.RenderTransform = null;
             ApplyLayout();
             SyncTextBox();
             StyleEditBox();
@@ -1200,13 +1280,7 @@ internal sealed partial class BlockRow : Grid
         return caret.Top >= last.Top - 1;
     }
 
-    private void DeleteSelection()
-    {
-        var box = _textBox!;
-        var start = box.SelectionStart;
-        box.Text = box.Text.Remove(start, box.SelectionLength);
-        box.Select(start, 0);
-    }
+    private void DeleteSelection() => _textBox!.DeleteSelection();
 
     private void InsertText(string text)
     {
@@ -1223,6 +1297,12 @@ internal sealed partial class BlockRow : Grid
         var box = _textBox!;
         var start = box.SelectionStart;
         var selected = box.SelectedText;
+        if (selected.Length == 0 && box.Rich)
+        {
+            // Nothing selected: what is typed next takes the formatting (the Mac's typing attributes).
+            box.HoldWrap(marker, closing);
+            return;
+        }
         // Wrapping an already wrapped selection removes the markers again.
         var text = box.Text;
         if (start >= marker.Length && start + selected.Length + closing.Length <= text.Length

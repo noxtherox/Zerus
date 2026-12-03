@@ -8,29 +8,37 @@ using Zerus.Core.Editing;
 
 namespace Zerus.App.Editor;
 
-/// <summary>How one stretch of the block's Markdown source is drawn while it
-/// is edited. <see cref="Marker"/> is syntax (asterisks, backticks, link
-/// targets …) and is dimmed; the rest carries its inline style.</summary>
+/// <summary>How one stretch of a code block is coloured while it is edited.</summary>
 internal readonly record struct EditSpan(int Start, int Length, InlineStyle Style, bool Marker, Windows.UI.Color? Colour = null);
 
 /// <summary>
-/// The text field of a block being edited: a plain-text <see cref="RichEditBox"/>
-/// holding the block's Markdown source exactly, with inline formatting drawn
-/// over it while typing (MacRichEditor shows formatting as you type). Only
-/// character formatting changes; the text, and so the saved Markdown, is
-/// never altered by the styling. Rich paste, formatting shortcuts and the
-/// control's own undo are turned off; the editor owns those.
-/// <para>Live preview (<see cref="HideMarkers"/>): Markdown syntax is hidden
-/// (RichEdit's hidden character format, still part of the text) except in
-/// the formatted stretch the caret or selection touches, where it shows
-/// dimmed. Copy and cut always take the Markdown source.</para>
+/// The text field of a block being edited, a <see cref="RichEditBox"/>.
+/// <para>Rich text (<see cref="Rich"/>, every block but code and tables)
+/// works like the Mac's text view (MacRichEditor): the field holds the
+/// formatted text without its Markdown syntax, drawn exactly as the block
+/// shows it when idle, so starting to edit moves nothing. Each change to the
+/// shown text becomes a change to the Markdown (InlineEditing), which stays
+/// the block's text: <see cref="Text"/>, the selection and character
+/// positions are all in the Markdown source.</para>
+/// <para>Code shows its source as it is, with lexical colours.</para>
+/// Rich paste, formatting shortcuts and the control's own undo are turned
+/// off; the editor owns those.
 /// </summary>
 internal sealed partial class EditBox
 {
     private readonly bool _paragraphMark;
-    private string? _text;
+    private string _source = string.Empty;
+    private InlineRendering _shown = InlineRendering.Plain(string.Empty);
+    private string _display = string.Empty;
+    private string? _reported;
     private bool _composing;
-    private string? _shown;
+    private bool _updating;
+    private bool _rich;
+    // Where typing goes next (InlineEditing.Typing) and pending Bold/Italic…
+    // with nothing selected, while the caret stays at _typingAt.
+    private InlineEditing.Typing? _typing;
+    private (string Open, string Close)? _wrap;
+    private int _typingAt = -1;
 
     public EditBox(bool multiline)
     {
@@ -59,10 +67,19 @@ internal sealed partial class EditBox
         Control.GotFocus += (_, _) => RestyleSoon();
         Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.ForegroundProperty, (_, _) => RestyleSoon());
         Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.FontFamilyProperty, (_, _) => RestyleSoon());
+        Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.FontSizeProperty, (_, _) => RestyleSoon());
         Control.SelectionChanged += (sender, e) =>
         {
-            // Moving into or out of a formatted stretch shows or hides its syntax.
-            if (HideMarkers && !_composing && ShownKey() != _shown) Restyle();
+            // Typing moves the caret before TextChanged reports the text; the
+            // edit is handled (and the block told) there.
+            if (_updating || DocumentText() != _display) return;
+            // Moving the caret ends pending formatting for typed text.
+            if (DisplaySelection() is var (start, end) && (start != end || start != _typingAt))
+            {
+                _typing = null;
+                _wrap = null;
+                _typingAt = -1;
+            }
             SelectionChanged?.Invoke(sender, e);
         };
         Control.CopyingToClipboard += (_, e) =>
@@ -76,25 +93,15 @@ internal sealed partial class EditBox
             if (SelectionLength == 0) return;
             // A refused copy (a missing attachment) leaves the text as it is.
             if (!CopySource()) return;
-            var start = SelectionStart;
-            if (HideMarkers)
-            {
-                // Formatting cut by the selection stays closed on each side (the Mac's text view).
-                var text = Text;
-                var left = InlineMarkdown.Slice(text, 0, start);
-                Text = left + InlineMarkdown.Slice(text, Math.Min(text.Length, start + SelectionLength), text.Length);
-                Select(left.Length, 0);
-                return;
-            }
-            Text = Text.Remove(start, SelectionLength);
-            Select(start, 0);
+            DeleteSelection();
         };
         Control.Paste += OnPaste;
         Control.TextCompositionStarted += (_, _) => _composing = true;
         Control.TextCompositionEnded += (_, _) =>
         {
             _composing = false;
-            Restyle();
+            if (DocumentText() != _display) ApplyTyping(DocumentText());
+            else Restyle();
         };
         // The text menus offer Bold/Italic/Underline for rich text; this text is Markdown.
         foreach (var flyout in new[] { Control.ContextFlyout, Control.SelectionFlyout })
@@ -114,21 +121,38 @@ internal sealed partial class EditBox
 
     public RichEditBox Control { get; }
 
-    /// <summary>Hide Markdown syntax outside the caret's formatted stretch.</summary>
-    public bool HideMarkers { get; set; }
+    /// <summary>Shows formatted text without its Markdown syntax (every block but code and tables).</summary>
+    public bool Rich
+    {
+        get => _rich;
+        set
+        {
+            if (_rich == value) return;
+            _rich = value;
+            Render();
+            ShowDocument();
+        }
+    }
 
     /// <summary>Adds the Zerus fragment and rich forms to a copy
     /// (NoteEditor.AddFragment); false refuses the copy.</summary>
     public Func<Windows.ApplicationModel.DataTransfer.DataPackage, string, bool>? Enrich { get; set; }
 
-    /// <summary>Spans for the current text, from the owning block.</summary>
+    /// <summary>Colours for code (lexical spans of the source).</summary>
     public Func<string, IReadOnlyList<EditSpan>>? Spans { get; set; }
 
-    /// <summary>Dimmed colour for Markdown syntax.</summary>
-    public Windows.UI.Color MarkerColour { get; set; }
-
-    /// <summary>Colour for links and inline code.</summary>
+    /// <summary>Colour for links, images and inline code.</summary>
     public Windows.UI.Color AccentColour { get; set; }
+
+    /// <summary>Crosses out all of the text (a completed task, as displayed).</summary>
+    public bool StrikeAll { get; set; }
+
+    // Paragraph layout, the same as the displayed block's (BlockRow.StyleText).
+    public double LineHeight { get; set; }
+
+    public bool Justified { get; set; }
+
+    public double FirstLineIndent { get; set; }
 
     public event EventHandler? TextChanged;
 
@@ -136,85 +160,247 @@ internal sealed partial class EditBox
 
     public event TextControlPasteEventHandler? Paste;
 
-    /// <summary>The Markdown source, with <c>\r</c> line breaks like a TextBox.</summary>
+    /// <summary>The Markdown source, with <c>\r</c> line breaks like a TextBox.
+    /// Setting it after the first time is an edit (TextChanged follows).</summary>
     public string Text
     {
-        get
-        {
-            Control.Document.GetText(TextGetOptions.None, out var text);
-            return _paragraphMark && text.EndsWith('\r') ? text[..^1] : text;
-        }
+        get => _source;
         set
         {
-            value = value.Replace("\r\n", "\r", StringComparison.Ordinal).Replace('\n', '\r');
-            if (value == Text)
-            {
-                // An empty block loads as no change; the next text set is an edit
-                // (Insert image into an empty line was otherwise lost).
-                _text ??= value;
-                return;
-            }
+            value = Normalize(value);
             // The first text is the block as loaded, not an edit.
-            _text ??= value;
-            Control.Document.SetText(TextSetOptions.None, value);
-            Restyle();
+            _reported ??= value;
+            if (value == _source) return;
+            Replace(value);
+            // Reported once the caller has placed the selection, as the control's own event would.
+            Control.DispatcherQueue.TryEnqueue(Report);
         }
     }
 
-    public int SelectionStart => Math.Min(Control.Document.Selection.StartPosition, Text.Length);
+    /// <summary>Shows the block's text as it is now, without reporting an edit.</summary>
+    public void Load(string value)
+    {
+        value = Normalize(value);
+        _reported = value;
+        if (value != _source) Replace(value);
+    }
+
+    public int SelectionStart
+    {
+        get
+        {
+            var (start, end) = DisplaySelection();
+            return start == end ? _shown.CaretToSource(start) : _shown.SelectionStartToSource(start);
+        }
+    }
 
     public int SelectionLength
     {
         get
         {
-            var length = Text.Length;
-            var selection = Control.Document.Selection;
-            return Math.Max(0, Math.Min(selection.EndPosition, length) - Math.Min(selection.StartPosition, length));
+            var (start, end) = DisplaySelection();
+            return start == end ? 0 : Math.Max(0, _shown.SelectionEndToSource(end) - _shown.SelectionStartToSource(start));
         }
     }
 
-    public string SelectedText => Text.Substring(SelectionStart, SelectionLength);
+    public string SelectedText => _source.Substring(SelectionStart, Math.Min(SelectionLength, _source.Length - SelectionStart));
 
     public XamlRoot XamlRoot => Control.XamlRoot;
 
-    public void Select(int start, int length) => Control.Document.Selection.SetRange(start, start + length);
+    /// <summary>Selects source characters (the shown characters they cover).</summary>
+    public void Select(int start, int length)
+    {
+        start = Math.Clamp(start, 0, _source.Length);
+        var from = _shown.CaretToDisplay(start);
+        var to = length <= 0 ? from : Math.Max(from, _shown.SelectionEndToDisplay(Math.Min(_source.Length, start + length)));
+        Control.Document.Selection.SetRange(from, to);
+    }
 
-    public void SelectAll() => Select(0, Text.Length);
+    public void SelectAll() => Control.Document.Selection.SetRange(0, _display.Length);
 
     public bool Focus(FocusState state) => Control.Focus(state);
 
     public Microsoft.UI.Xaml.Media.GeneralTransform TransformToVisual(UIElement? visual) => Control.TransformToVisual(visual);
 
-    /// <summary>Like <see cref="TextBox.GetRectFromCharacterIndex"/>: the
-    /// character's box relative to the control, as a zero-width edge.</summary>
+    /// <summary>Like <see cref="TextBox.GetRectFromCharacterIndex"/> for a
+    /// source index: the box of the shown character, as a zero-width edge.</summary>
     public Rect GetRectFromCharacterIndex(int index, bool trailingEdge)
     {
-        var length = Text.Length;
-        index = Math.Clamp(index, 0, length);
-        var range = Control.Document.GetRange(index, Math.Min(index + 1, length));
+        var length = _display.Length;
+        var shown = Math.Clamp(_shown.CaretToDisplay(Math.Clamp(index, 0, _source.Length)), 0, length);
+        if (trailingEdge && shown >= length && length > 0) shown = length - 1;
+        var range = Control.Document.GetRange(shown, Math.Min(shown + 1, length));
         range.GetRect(PointOptions.ClientCoordinates, out var rect, out _);
         return new Rect(trailingEdge ? rect.Right : rect.Left, rect.Top, 0, rect.Height);
     }
 
+    /// <summary>The source offset of the caret position at a point (control coordinates).</summary>
+    public int SourceAtPoint(Point point)
+    {
+        var range = Control.Document.GetRangeFromPoint(point, PointOptions.ClientCoordinates);
+        return _shown.CaretToSource(Math.Clamp(range.StartPosition, 0, _display.Length));
+    }
+
+    /// <summary>The first line's baseline, from the top of the control.</summary>
+    public double FirstBaseline()
+    {
+        var first = Control.Document.GetRange(0, Math.Min(1, _display.Length));
+        first.GetPoint(HorizontalCharacterAlignment.Left, VerticalCharacterAlignment.Baseline, PointOptions.ClientCoordinates, out var point);
+        return point.Y;
+    }
+
+    /// <summary>Formats the next typed text (Bold… with nothing selected).</summary>
+    public void HoldWrap(string open, string close)
+    {
+        _wrap = (open, close);
+        _typing = null;
+        _typingAt = DisplaySelection().Start;
+    }
+
+    /// <summary>Deletes the selection, keeping formatting around it closed.</summary>
+    public void DeleteSelection()
+    {
+        var (start, end) = DisplaySelection();
+        if (start == end) return;
+        if (!_rich)
+        {
+            Commit(_source.Remove(start, end - start), start, null);
+            return;
+        }
+        var result = InlineEditing.Replace(_source, start, end, string.Empty);
+        Commit(result.Source, result.Caret, null);
+    }
+
     /// <summary>Reports a programmatic text change now: a RichEditBox that
     /// was just created and isn't loaded yet may never raise TextChanged for it
-    /// (Insert image into a line that wasn't being edited). A later event for
-    /// the same text is ignored.</summary>
+    /// (Insert image into a line that wasn't being edited). A later report for
+    /// the same text is skipped.</summary>
     public void NotifyChanged()
     {
-        _text = Text;
-        Restyle();
+        _reported = _source;
         TextChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void Report()
+    {
+        if (_source == _reported) return;
+        _reported = _source;
+        TextChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static string Normalize(string value) => value.Replace("\r\n", "\r", StringComparison.Ordinal).Replace('\n', '\r');
+
+    private void Render()
+    {
+        _shown = _rich ? InlineRendering.Of(_source) : InlineRendering.Plain(_source);
+        _display = Normalize(_shown.Display);
+    }
+
+    /// <summary>Shows new source text (from the editor, not typing).</summary>
+    private void Replace(string value)
+    {
+        _source = value;
+        _typing = null;
+        _wrap = null;
+        _typingAt = -1;
+        Render();
+        ShowDocument();
+    }
+
+    /// <summary>Puts the shown text into the control when it differs.</summary>
+    private void ShowDocument()
+    {
+        if (DocumentText() != _display)
+        {
+            _updating = true;
+            try
+            {
+                Control.Document.SetText(TextSetOptions.None, _display);
+            }
+            finally
+            {
+                _updating = false;
+            }
+        }
+        Restyle();
+    }
+
+    private string DocumentText()
+    {
+        Control.Document.GetText(TextGetOptions.None, out var text);
+        return _paragraphMark && text.EndsWith('\r') ? text[..^1] : text;
+    }
+
+    private (int Start, int End) DisplaySelection()
+    {
+        var selection = Control.Document.Selection;
+        var length = _display.Length;
+        return (Math.Clamp(selection.StartPosition, 0, length), Math.Clamp(selection.EndPosition, 0, length));
     }
 
     private void OnTextChanged(object sender, RoutedEventArgs e)
     {
-        var text = Text;
-        // Formatting also raises TextChanged; only text changes count.
-        if (text == _text) return;
-        _text = text;
+        if (_updating) return;
+        var now = DocumentText();
+        // Formatting also raises TextChanged; only text changes count. An
+        // input method's text is taken when its composition ends.
+        if (now == _display)
+        {
+            Report();
+            return;
+        }
+        if (_composing) return;
+        ApplyTyping(now);
+    }
+
+    /// <summary>Turns a change the user made to the shown text into a change of the source.</summary>
+    private void ApplyTyping(string now)
+    {
+        var old = _display;
+        var caret = Math.Clamp(Control.Document.Selection.StartPosition, 0, now.Length);
+        // The changed stretch ends at the caret where it can (typing "a" after "a").
+        var suffix = 0;
+        var maxSuffix = Math.Min(old.Length, now.Length - caret);
+        while (suffix < maxSuffix && old[^(suffix + 1)] == now[^(suffix + 1)]) suffix++;
+        var prefix = 0;
+        var maxPrefix = Math.Min(old.Length, now.Length) - suffix;
+        while (prefix < maxPrefix && old[prefix] == now[prefix]) prefix++;
+        var start = prefix;
+        var end = old.Length - suffix;
+        var inserted = now[prefix..(now.Length - suffix)];
+        if (!_rich)
+        {
+            Commit(_source.Remove(start, end - start).Insert(start, inserted), start + inserted.Length, null);
+            return;
+        }
+        var pending = start == end && start == _typingAt;
+        var result = InlineEditing.Replace(_source, start, end, inserted, pending ? _typing : null, pending ? _wrap : null);
+        Commit(result.Source, result.Caret, result.Typing);
+    }
+
+    /// <summary>Takes new source from an edit of the shown text and reports it.</summary>
+    private void Commit(string source, int caret, InlineEditing.Typing? typing)
+    {
+        _source = source;
+        Render();
+        _updating = true;
+        try
+        {
+            if (DocumentText() != _display) Control.Document.SetText(TextSetOptions.None, _display);
+            caret = Math.Clamp(caret, 0, _display.Length);
+            Control.Document.Selection.SetRange(caret, caret);
+        }
+        finally
+        {
+            _updating = false;
+        }
+        _typing = typing;
+        _wrap = null;
+        _typingAt = typing is null ? -1 : caret;
         Restyle();
-        TextChanged?.Invoke(this, EventArgs.Empty);
+        Report();
+        // The caret was placed with events held back; the block still hears of it.
+        SelectionChanged?.Invoke(Control, new RoutedEventArgs());
     }
 
     private bool _restylePending;
@@ -241,104 +427,83 @@ internal sealed partial class EditBox
         }
     }
 
-    /// <summary>Redraws the inline formatting over the whole text.</summary>
+    /// <summary>Redraws the formatting and paragraph layout over the whole text.</summary>
     public void Restyle()
     {
         if (_composing) return;
         var document = Control.Document;
-        var text = Text;
+        var length = _display.Length;
         var baseColour = (Control.Foreground as SolidColorBrush)?.Color ?? Microsoft.UI.Colors.Black;
         var family = Control.FontFamily.Source.Split(',')[0].Trim();
         var weight = Control.FontWeight.Weight;
+        _updating = true;
         document.BatchDisplayUpdates();
         try
         {
-            var all = document.GetRange(0, text.Length + (_paragraphMark ? 1 : 0));
+            var all = document.GetRange(0, length + (_paragraphMark ? 1 : 0));
             var format = all.CharacterFormat;
             format.Weight = weight;
             format.Italic = FormatEffect.Off;
             format.Underline = UnderlineType.None;
-            format.Strikethrough = FormatEffect.Off;
+            format.Strikethrough = StrikeAll ? FormatEffect.On : FormatEffect.Off;
             format.ForegroundColor = baseColour;
-            format.Name = family;
+            // The system font: XAML picks Segoe UI Variable's optical size for
+            // the text size; RichEdit needs the face named.
+            format.Name = family == FontFamily.XamlAutoFontFamily.Source ? AutoFace(Control.FontSize) : family;
             format.Hidden = FormatEffect.Off;
-            _shown = ShownKey();
-            if (Spans is null || text.Length == 0) return;
-            var spans = Spans(text);
-            (int Start, int End) shown = HideMarkers ? ShownRange(spans) : (0, text.Length);
-            foreach (var span in spans)
+            ApplyParagraph(all);
+            if (length == 0) return;
+            if (!_rich)
             {
-                if (span.Length <= 0 || span.Start < 0 || span.Start + span.Length > text.Length) continue;
-                var character = document.GetRange(span.Start, span.Start + span.Length).CharacterFormat;
-                if (span.Colour is { } colour)
+                if (Spans is null) return;
+                foreach (var span in Spans(_source))
                 {
-                    character.ForegroundColor = colour;
-                    continue;
+                    if (span.Length <= 0 || span.Start < 0 || span.Start + span.Length > length || span.Colour is not { } colour) continue;
+                    document.GetRange(span.Start, span.Start + span.Length).CharacterFormat.ForegroundColor = colour;
                 }
-                if (span.Marker)
-                {
-                    if (span.Start >= shown.Start && span.Start + span.Length <= shown.End) character.ForegroundColor = MarkerColour;
-                    else character.Hidden = FormatEffect.On;
-                    continue;
-                }
-                var style = span.Style;
-                if (style.HasFlag(InlineStyle.Bold)) character.Weight = weight >= 600 ? 800 : 600;
-                if (style.HasFlag(InlineStyle.Italic)) character.Italic = FormatEffect.On;
-                if (style.HasFlag(InlineStyle.Strike)) character.Strikethrough = FormatEffect.On;
-                if (style.HasFlag(InlineStyle.Underline) || style.HasFlag(InlineStyle.Link)) character.Underline = UnderlineType.Single;
-                if (style.HasFlag(InlineStyle.Code)) character.Name = "Cascadia Mono";
-                if (style.HasFlag(InlineStyle.Code) || style.HasFlag(InlineStyle.Link) || style.HasFlag(InlineStyle.WikiLink) || style.HasFlag(InlineStyle.Image))
-                {
-                    character.ForegroundColor = AccentColour;
-                }
+                return;
+            }
+            var start = 0;
+            for (var index = 1; index <= length; index++)
+            {
+                if (index < length && _shown.Styles[index] == _shown.Styles[start]) continue;
+                var style = _shown.Styles[start];
+                if (style != InlineStyle.None) StyleRange(document.GetRange(start, index).CharacterFormat, style);
+                start = index;
             }
         }
         finally
         {
             document.ApplyDisplayUpdates();
+            _updating = false;
         }
     }
 
-    /// <summary>The selection, for telling when the shown stretch may change.</summary>
-    private string ShownKey()
+    private static string AutoFace(double size) => size >= 20 ? "Segoe UI Variable Display" : size <= 11 ? "Segoe UI Variable Small" : "Segoe UI Variable Text";
+
+    /// <summary>A run's formatting, as BlockRow.StyledRun displays it.</summary>
+    private void StyleRange(ITextCharacterFormat character, InlineStyle style)
     {
-        var selection = Control.Document.Selection;
-        return HideMarkers ? selection.StartPosition + ":" + selection.EndPosition : string.Empty;
+        if (style.HasFlag(InlineStyle.Bold)) character.Weight = FontWeights.SemiBold.Weight;
+        if (style.HasFlag(InlineStyle.Italic)) character.Italic = FormatEffect.On;
+        if (style.HasFlag(InlineStyle.Strike)) character.Strikethrough = FormatEffect.On;
+        var link = style.HasFlag(InlineStyle.Link) || style.HasFlag(InlineStyle.Image);
+        if (style.HasFlag(InlineStyle.Underline) || link && !style.HasFlag(InlineStyle.WikiLink)) character.Underline = UnderlineType.Single;
+        if (style.HasFlag(InlineStyle.Code)) character.Name = "Cascadia Mono";
+        if (style.HasFlag(InlineStyle.Code) || link || style.HasFlag(InlineStyle.WikiLink)) character.ForegroundColor = AccentColour;
     }
 
-    /// <summary>The formatted stretch (syntax and formatted text without
-    /// plain text between) that the caret or selection touches; its syntax
-    /// stays visible. Empty when the caret is in plain text.</summary>
-    private (int Start, int End) ShownRange(IReadOnlyList<EditSpan> spans)
+    /// <summary>Line height, alignment and first-line indent like the
+    /// displayed block's, so the text doesn't move when editing starts.</summary>
+    private void ApplyParagraph(ITextRange all)
     {
-        var text = Text;
-        var formatted = new bool[text.Length];
-        foreach (var span in spans)
-        {
-            for (var index = Math.Max(0, span.Start); index < Math.Min(text.Length, span.Start + span.Length); index++) formatted[index] = true;
-        }
-        var from = SelectionStart;
-        var to = from + SelectionLength;
-        var start = -1;
-        var end = -1;
-        var index2 = 0;
-        while (index2 < text.Length)
-        {
-            if (!formatted[index2])
-            {
-                index2++;
-                continue;
-            }
-            var runStart = index2;
-            while (index2 < text.Length && formatted[index2]) index2++;
-            // A caret just before or after the stretch counts as in it.
-            if (runStart <= to && index2 >= from)
-            {
-                if (start < 0) start = runStart;
-                end = index2;
-            }
-        }
-        return start < 0 ? (0, 0) : (start, end);
+        // RichEdit measures in points; the factor is read from the control's
+        // own font size so it holds at every scale.
+        var points = Control.FontSize > 0 && all.CharacterFormat.Size > 0 ? all.CharacterFormat.Size / Control.FontSize : 0.75;
+        var paragraph = all.ParagraphFormat;
+        if (LineHeight > 0) paragraph.SetLineSpacing(LineSpacingRule.AtLeast, (float)(LineHeight * points));
+        paragraph.Alignment = Justified ? ParagraphAlignment.Justify : ParagraphAlignment.Left;
+        paragraph.SetIndents((float)(FirstLineIndent * points), 0, 0);
     }
 
     /// <returns>False when the copy was refused (the clipboard is unchanged).</returns>
@@ -348,13 +513,12 @@ internal sealed partial class EditBox
         var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
         // Formatting or a link cut by the selection keeps its markers around the
         // selected part, as the Mac copies it (InlineMarkdown.Slice).
-        var text = Text;
-        var markdown = HideMarkers
-            ? InlineMarkdown.Slice(text, SelectionStart, Math.Min(text.Length, SelectionStart + SelectionLength))
+        var markdown = _rich
+            ? InlineMarkdown.Slice(_source, SelectionStart, Math.Min(_source.Length, SelectionStart + SelectionLength))
             : SelectedText;
         markdown = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         package.SetText(markdown.Replace("\n", "\r\n", StringComparison.Ordinal));
-        if (HideMarkers && Enrich is { } enrich && !enrich(package, markdown)) return false;
+        if (_rich && Enrich is { } enrich && !enrich(package, markdown)) return false;
         try
         {
             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
@@ -385,40 +549,14 @@ internal sealed partial class EditBox
             App.Log(error);
             return;
         }
-        text = text.Replace("\r\n", "\r", StringComparison.Ordinal).Replace('\n', '\r');
-        var start = SelectionStart;
-        var current = Text;
-        Text = current.Remove(start, Math.Min(SelectionLength, current.Length - start)).Insert(start, text);
-        Select(start + text.Length, 0);
-    }
-
-    /// <summary>The spans of a line block: formatted text in its style, and
-    /// every source character the formatting hides (markers, link targets,
-    /// escapes) dimmed.</summary>
-    public static IReadOnlyList<EditSpan> InlineSpans(string text)
-    {
-        var styles = new InlineStyle?[text.Length];
-        foreach (var run in InlineMarkdown.Parse(text))
+        text = Normalize(text);
+        var (start, end) = DisplaySelection();
+        if (!_rich)
         {
-            // A <br> tag is syntax while editing: the line break shows when displayed.
-            if (run.Text == "\n" && run.SourceOffsets is [var tag] && tag < text.Length && text[tag] == '<') continue;
-            foreach (var offset in run.SourceOffsets)
-            {
-                if (offset >= 0 && offset < text.Length) styles[offset] = run.Style;
-            }
+            Commit(_source.Remove(start, end - start).Insert(start, text), start + text.Length, null);
+            return;
         }
-        var spans = new List<EditSpan>();
-        var start = 0;
-        for (var index = 1; index <= text.Length; index++)
-        {
-            if (index < text.Length && styles[index] == styles[start]) continue;
-            var style = styles[start];
-            if (style is null || style != InlineStyle.None)
-            {
-                spans.Add(new EditSpan(start, index - start, style ?? InlineStyle.None, style is null));
-            }
-            start = index;
-        }
-        return spans;
+        var result = InlineEditing.Replace(_source, start, end, text);
+        Commit(result.Source, result.Caret, null);
     }
 }
