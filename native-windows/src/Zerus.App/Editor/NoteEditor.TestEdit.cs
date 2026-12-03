@@ -140,6 +140,27 @@ public sealed partial class NoteEditor
                 // A Markdown link destination (relative paths, #fragments, zerus-attachment:, tel:…).
                 FollowLink(target, isWiki: false);
                 break;
+            case ["edit", var needle] when RowWith(needle) is { } row:
+                // Starts editing at the needle (the text must not move).
+                row.BeginEdit(row.Block.Text.IndexOf(needle, StringComparison.Ordinal));
+                await Task.Delay(500);
+                Report("editing " + row.IsEditing + " caret " + row.Caret + " " + row.EditMetricsForTest);
+                break;
+            case ["type", var needle, var offset, var typed] when RowWith(needle) is { } row:
+            {
+                // Types into the text box as the keyboard would, at a source offset
+                // from the needle's start ("<" is Backspace, "~" Ctrl+B), then reports
+                // each step's source.
+                row.BeginEdit(row.Block.Text.IndexOf(needle, StringComparison.Ordinal) + int.Parse(offset, System.Globalization.CultureInfo.InvariantCulture));
+                await Task.Delay(300);
+                foreach (var key in typed)
+                {
+                    row.TypeForTest(key);
+                    await Task.Delay(50);
+                    Report("typed " + key + " -> " + row.Block.Text + " caret " + row.Caret);
+                }
+                break;
+            }
             case ["imagedoubleclick"] when ImageRow() is { } row:
                 await row.DoubleClickImageForTest();
                 break;

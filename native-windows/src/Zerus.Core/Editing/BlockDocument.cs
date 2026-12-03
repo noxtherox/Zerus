@@ -579,8 +579,10 @@ public sealed partial class BlockDocument
     {
         var block = _blocks[index];
         caret = Math.Clamp(caret, 0, block.Text.Length);
-        var left = block.Text[..caret];
-        var right = block.Text[caret..];
+        // Formatting the split cuts is closed on each side (the Mac splits formatted text).
+        var (left, right) = block.Kind is BlockKind.Code or BlockKind.Table
+            ? (block.Text[..caret], block.Text[caret..])
+            : InlineEditing.Split(block.Text, caret);
 
         if (CodeBlocksEnabled && block.Kind == BlockKind.Paragraph && caret == block.Text.Length && FenceShortcut(block) is { } fence)
         {
@@ -772,9 +774,13 @@ public sealed partial class BlockDocument
             }
             return new CaretTarget(previous, target.Text.Length);
         }
-        var caret = target.Text.Length;
         if (block.Text.Contains('\n') && !target.Text.Contains('\n')) target.InnerNewline = block.InnerNewline;
-        target.SetText(target.Text + (target.Kind is BlockKind.Paragraph || target.Underline is not null ? block.Text : OneLine(block.Text)));
+        // Formatting that ends where the same formatting starts becomes one run.
+        var joining = target.Kind is BlockKind.Paragraph || target.Underline is not null ? block.Text : OneLine(block.Text);
+        var (merged, caret) = target.Kind is BlockKind.Code or BlockKind.Table
+            ? (target.Text + joining, target.Text.Length)
+            : InlineEditing.Concat(target.Text, joining);
+        target.SetText(merged);
         RemoveJoined(previous, index);
         return new CaretTarget(previous, caret);
     }
