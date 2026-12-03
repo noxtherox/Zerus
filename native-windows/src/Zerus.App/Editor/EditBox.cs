@@ -396,6 +396,8 @@ internal sealed partial class EditBox
         var styles = new InlineStyle?[text.Length];
         foreach (var run in InlineMarkdown.Parse(text))
         {
+            // A <br> tag is syntax while editing: the line break shows when displayed.
+            if (run.Text == "\n" && run.SourceOffsets is [var tag] && tag < text.Length && text[tag] == '<') continue;
             foreach (var offset in run.SourceOffsets)
             {
                 if (offset >= 0 && offset < text.Length) styles[offset] = run.Style;

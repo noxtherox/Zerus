@@ -171,6 +171,7 @@ public sealed partial class MainWindow
         RecentVaults.Touch(library.Root);
         ShowVaultIcon();
         StartupLoaded(library);
+        ShowSettingsIssue();
     }
 
     private void ShowVaultIcon()

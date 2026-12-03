@@ -319,7 +319,7 @@ internal sealed partial class FilesView : UserControl
         var menu = new MenuFlyout();
         menu.Items.Add(LinkUi.MenuItem("Show in File Explorer", "", () => { if (resolved is not null) LinkUi.ShowInExplorer(resolved); }, resolved is not null));
         if (resolved is not null) AddOpenWith(menu, resolved);
-        if (resolved is not null && (Path.GetExtension(resolved).Equals(".pdf", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(resolved).ToLowerInvariant() is ".html" or ".htm"))
+        if (resolved is not null && (Path.GetExtension(resolved).Equals(".pdf", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(resolved).ToLowerInvariant() is ".html" or ".htm" || ShellPreview.Available(resolved)))
         {
             menu.Items.Add(LinkUi.MenuItem("Open in Preview Window", "", () => PreviewWindow.Show(resolved, hub.Id)));
         }

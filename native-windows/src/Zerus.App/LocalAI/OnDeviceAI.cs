@@ -41,7 +41,7 @@ internal static class OnDeviceAI
     {
         if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_LOCAL_AI") is { Length: > 0 } test)
         {
-            var state = Enum.TryParse<OnDeviceAIState>(test, ignoreCase: true, out var parsed) ? parsed : OnDeviceAIState.NotRegistered;
+            var state = _testInstalled ? OnDeviceAIState.Ready : Enum.TryParse<OnDeviceAIState>(test, ignoreCase: true, out var parsed) ? parsed : OnDeviceAIState.NotRegistered;
             return (state, Limitation(state));
         }
         if (!HasPackageIdentity()) return (OnDeviceAIState.NotRegistered, Limitation(OnDeviceAIState.NotRegistered));
@@ -88,18 +88,90 @@ internal static class OnDeviceAI
         _ => "On-device AI isn't supported on this device. Keyword search stays available.",
     };
 
-    /// <summary>Installs the language model through Windows Update (after the user agreed).</summary>
-    public static async Task<string?> InstallAsync()
+    private static CancellationTokenSource? _install;
+    private static bool _testInstalled;
+
+    /// <summary>Whether a model download started here is running.</summary>
+    public static bool Downloading => _install is not null;
+
+    /// <summary>The running download's progress (0–1), when Windows reports it.</summary>
+    public static double? DownloadProgress { get; private set; }
+
+    /// <summary>The last download's failure (macOS downloadIssue).</summary>
+    public static string? DownloadIssue { get; private set; }
+
+    /// <summary>Raised on the UI thread when the download starts, progresses or ends.</summary>
+    public static event Action? DownloadChanged;
+
+    /// <summary>Installs the language model through Windows Update (after the
+    /// user agreed), reporting progress; <see cref="CancelDownload"/> stops it.
+    /// UI tests (<c>ZERUS_TEST_LOCAL_AI=NotInstalled</c>) get a scripted
+    /// eight-second download that leaves the model ready.</summary>
+    public static async Task InstallAsync()
     {
+        if (_install is not null) return;
+        var cancellation = _install = new CancellationTokenSource();
+        var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        void Raise() => DownloadChanged?.Invoke();
+        void Progress(double value)
+        {
+            var fraction = Math.Clamp(value > 1 ? value / 100 : value, 0, 1);
+            dispatcher.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
+            {
+                if (!ReferenceEquals(_install, cancellation)) return;
+                DownloadProgress = fraction;
+                Raise();
+            });
+        }
+        DownloadIssue = null;
+        DownloadProgress = null;
+        Raise();
         try
         {
-            var result = await LanguageModel.EnsureReadyAsync();
-            return result.Status == AIFeatureReadyResultState.Success ? null
-                : result.ErrorDisplayText is { Length: > 0 } text ? text : "The language model couldn't be installed. Try again later.";
+            if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_LOCAL_AI") is { Length: > 0 })
+            {
+                for (var step = 1; step <= 16; step++)
+                {
+                    await Task.Delay(500, cancellation.Token);
+                    Progress(step / 16.0);
+                }
+                _testInstalled = true;
+            }
+            else
+            {
+                var result = await LanguageModel.EnsureReadyAsync().AsTask(cancellation.Token, new Progress<double>(Progress));
+                if (result.Status != AIFeatureReadyResultState.Success)
+                {
+                    DownloadIssue = result.ErrorDisplayText is { Length: > 0 } text ? text : "The language model couldn't be installed. Try again later.";
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception error) when (error is COMException or InvalidOperationException or UnauthorizedAccessException)
         {
-            return error.Message;
+            DownloadIssue = error.Message;
+        }
+        finally
+        {
+            _install = null;
+            DownloadProgress = null;
+            _cached = default;
+            cancellation.Dispose();
+            Raise();
+        }
+    }
+
+    /// <summary>Cancel Download: stops the request started here.</summary>
+    public static void CancelDownload()
+    {
+        try
+        {
+            _install?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 

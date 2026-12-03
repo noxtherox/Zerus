@@ -107,6 +107,24 @@ public static class HistoryDifference
         return new HistoryHighlight(string.Concat(a.Take(start)), string.Concat(a.Skip(start).Take(end - start)), string.Concat(a.Skip(end)));
     }
 
+    /// <summary>The changed line a row's in-line highlight compares with
+    /// (MacHistoryDifferenceView row): the next line when it is changed the
+    /// other way, else the previous one; null for unchanged lines.</summary>
+    public static HistoryDifferenceLine? Counterpart(HistoryDifferenceReport report, int index)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        var lines = report.Lines;
+        if (index < 0 || index >= lines.Count || lines[index].Kind == HistoryDifferenceKind.Same) return null;
+        var kind = lines[index].Kind;
+        if (index + 1 < lines.Count && lines[index + 1].Kind != HistoryDifferenceKind.Same && lines[index + 1].Kind != kind) return lines[index + 1];
+        if (index > 0 && lines[index - 1].Kind != HistoryDifferenceKind.Same && lines[index - 1].Kind != kind) return lines[index - 1];
+        return null;
+    }
+
+    /// <summary>The in-line highlight of a changed row, or null.</summary>
+    public static HistoryHighlight? RowHighlight(HistoryDifferenceReport report, int index) =>
+        Counterpart(report, index) is { } other ? Highlight(report.Lines[index].Text, other.Text) : null;
+
     private static List<string> Elements(string text)
     {
         var result = new List<string>();

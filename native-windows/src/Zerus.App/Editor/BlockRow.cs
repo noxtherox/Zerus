@@ -218,21 +218,7 @@ internal sealed partial class BlockRow : Grid
             _runs = InlineMarkdown.Parse(block.Text);
             foreach (var inline in _runs)
             {
-                var run = new Run { Text = inline.Text };
-                if (inline.Style.HasFlag(InlineStyle.Bold)) run.FontWeight = FontWeights.SemiBold;
-                if (inline.Style.HasFlag(InlineStyle.Italic)) run.FontStyle = Windows.UI.Text.FontStyle.Italic;
-                if (inline.Style.HasFlag(InlineStyle.Strike)) run.TextDecorations = TextDecorations.Strikethrough;
-                if (inline.Style.HasFlag(InlineStyle.Underline)) run.TextDecorations |= TextDecorations.Underline;
-                if (inline.Style.HasFlag(InlineStyle.Code))
-                {
-                    run.FontFamily = Mono;
-                    run.Foreground = Brush("AccentTextFillColorPrimaryBrush");
-                }
-                if (inline.Style.HasFlag(InlineStyle.Link) || inline.Style.HasFlag(InlineStyle.WikiLink) || inline.Style.HasFlag(InlineStyle.Image))
-                {
-                    run.Foreground = Brush("AccentTextFillColorPrimaryBrush");
-                    run.TextDecorations |= inline.Style.HasFlag(InlineStyle.WikiLink) ? TextDecorations.None : TextDecorations.Underline;
-                }
+                var run = StyledRun(inline);
                 _displayRuns.Add(run);
                 paragraph.Inlines.Add(run);
             }
@@ -540,6 +526,37 @@ internal sealed partial class BlockRow : Grid
         _editor.Preview.Hover(_display, point, link?.Target, link?.IsWiki ?? false);
     }
 
+    /// <summary>A displayed run with its inline formatting (blocks and table cells).</summary>
+    internal static Run StyledRun(InlineRun inline)
+    {
+        var run = new Run { Text = inline.Text };
+        if (inline.Style.HasFlag(InlineStyle.Bold)) run.FontWeight = FontWeights.SemiBold;
+        if (inline.Style.HasFlag(InlineStyle.Italic)) run.FontStyle = Windows.UI.Text.FontStyle.Italic;
+        if (inline.Style.HasFlag(InlineStyle.Strike)) run.TextDecorations = TextDecorations.Strikethrough;
+        if (inline.Style.HasFlag(InlineStyle.Underline)) run.TextDecorations |= TextDecorations.Underline;
+        if (inline.Style.HasFlag(InlineStyle.Code))
+        {
+            run.FontFamily = Mono;
+            run.Foreground = Brush("AccentTextFillColorPrimaryBrush");
+        }
+        if (inline.Style.HasFlag(InlineStyle.Link) || inline.Style.HasFlag(InlineStyle.WikiLink) || inline.Style.HasFlag(InlineStyle.Image))
+        {
+            run.Foreground = Brush("AccentTextFillColorPrimaryBrush");
+            run.TextDecorations |= inline.Style.HasFlag(InlineStyle.WikiLink) ? TextDecorations.None : TextDecorations.Underline;
+        }
+        return run;
+    }
+
+    /// <summary>Test hook: the text shown for the block, with its list marker.</summary>
+    internal string ShownTextForTest => (_gutter.Child is TextBlock { Text: { Length: > 0 } marker } ? marker + " " : string.Empty) + string.Concat(_runs.Select(run => run.Text));
+
+    /// <summary>Follows a link clicked in a table cell (TableView).</summary>
+    internal void FollowLink(string target, bool isWiki) => _editor.FollowLink(target, isWiki);
+
+    /// <summary>The table cell being edited in place, if any (TableView.Edit):
+    /// formatting commands apply to it (MacRichTable renderTableCell).</summary>
+    internal TextBox? CellEditor { get; set; }
+
     private int DisplayOffset(TextPointer position)
     {
         var displayStart = 0;
@@ -702,19 +719,16 @@ internal sealed partial class BlockRow : Grid
         _display.TextHighlighters.Add(current);
     }
 
-    /// <summary>The source range of a displayed match when the source holds
-    /// exactly that text (no formatting inside it), else null.</summary>
+    /// <summary>The source range of a displayed match (formatting inside it
+    /// included), or null when it can't be replaced (an image, a table).</summary>
     public (int Start, int Length)? SourceSpan(int displayStart, int length)
     {
-        if (length <= 0) return null;
-        var start = Block.Kind == BlockKind.Code ? displayStart : InlineMarkdown.SourceOffset(_runs, displayStart);
-        var last = Block.Kind == BlockKind.Code ? displayStart + length - 1 : InlineMarkdown.SourceOffset(_runs, displayStart + length - 1);
-        var span = (start, last - start + 1);
-        var display = DisplayText;
-        return display is not null && last >= start && last < Block.Text.Length
-            && string.CompareOrdinal(Block.Text, start, display, displayStart, length) == 0 && span.Item2 == length
-            ? span
-            : null;
+        if (length <= 0 || DisplayText is not { } display || displayStart + length > display.Length) return null;
+        if (Block.Kind == BlockKind.Code)
+        {
+            return displayStart + length <= Block.Text.Length ? (displayStart, length) : null;
+        }
+        return TextFind.SourceRange(Block.Text, displayStart, length) is var (start, end) ? (start, end - start) : null;
     }
 
     public void EndEdit()
@@ -1049,6 +1063,11 @@ internal sealed partial class BlockRow : Grid
                 // Inline code.
                 e.Handled = true;
                 Wrap("`");
+                break;
+            case VirtualKey.Enter when !multiline && shift && !ctrl && Block.Kind == BlockKind.Paragraph:
+                // A line break inside the paragraph (MacMarkdown insertLineBreak).
+                e.Handled = true;
+                _editor.LineBreak(this, _textBox.SelectionStart, _textBox.SelectionLength);
                 break;
             case VirtualKey.Enter when !multiline && !shift:
                 e.Handled = true;

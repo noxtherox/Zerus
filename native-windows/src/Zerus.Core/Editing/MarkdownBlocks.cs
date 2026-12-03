@@ -59,7 +59,17 @@ public sealed class Block
     public string? CodeIndent { get; private set; }
 
     /// <summary>The newline used between lines inside a multi-line block.</summary>
-    public string InnerNewline { get; private set; } = "\n";
+    public string InnerNewline { get; internal set; } = "\n";
+
+    /// <summary>A setext heading's underline line (<c>===</c> or <c>---</c>,
+    /// without its ending); null for ATX headings and other blocks. The
+    /// heading's <see cref="Text"/> is the line(s) above it.</summary>
+    public string? Underline { get; private set; }
+
+    /// <summary>For a fenced code block nested in a list item (its fence
+    /// indented four or more columns), the indentation removed from each code
+    /// line in <see cref="Text"/> and written back before it; null otherwise.</summary>
+    public string? ContentIndent { get; private set; }
 
     /// <summary>The block-quote markers (<c>&gt; </c>, <c>&gt; &gt; </c> …) of a
     /// list item, code block or table nested in a quote (MacQuoteContext);
@@ -77,7 +87,9 @@ public sealed class Block
     public bool IsListItem => Kind is BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task;
 
     /// <summary>Heading level 1–6, otherwise 0.</summary>
-    public int HeadingLevel => Kind == BlockKind.Heading ? Prefix.TrimStart(' ').TakeWhile(c => c == '#').Count() : 0;
+    public int HeadingLevel => Kind != BlockKind.Heading ? 0
+        : Underline is { } underline ? (underline.TrimStart(' ').StartsWith('=') ? 1 : 2)
+        : Prefix.TrimStart(' ').TakeWhile(c => c == '#').Count();
 
     /// <summary>Leading indentation width in columns (tabs count as 4).</summary>
     public int Indent => IndentWidth(LeadingWhitespace(Prefix));
@@ -122,12 +134,22 @@ public sealed class Block
         BlockKind.Code when CodeIndent is not null => RenderIndented(),
         BlockKind.Code => Prefix
             + (Text.Length > 0 && !Prefix.EndsWith('\n') ? InnerNewline : string.Empty)
-            + (Text.Length > 0 ? Text.Replace("\n", InnerNewline, StringComparison.Ordinal) + (ClosingFence is null ? string.Empty : InnerNewline) : string.Empty)
+            + (Text.Length > 0 ? CodeLines() + (ClosingFence is null ? string.Empty : InnerNewline) : string.Empty)
             + (ClosingFence ?? string.Empty)
             + Ending,
-        BlockKind.Table => Text.Replace("\n", InnerNewline, StringComparison.Ordinal) + Ending,
-        _ => Prefix + Text + Ending,
+        BlockKind.Table => Lines() + Ending,
+        // A setext heading keeps its underline (MacMarkdown setext headings).
+        BlockKind.Heading when Underline is not null => Prefix + Lines() + InnerNewline + Underline + Ending,
+        // Paragraph text may span source lines (soft and hard line breaks).
+        _ => Prefix + Lines() + Ending,
     };
+
+    private string Lines() => Text.Replace("\n", InnerNewline, StringComparison.Ordinal);
+
+    /// <summary>Code lines, each re-indented into its list item when nested.</summary>
+    private string CodeLines() => ContentIndent is null
+        ? Lines()
+        : string.Join(InnerNewline, Text.Split('\n').Select(line => line.Length == 0 ? line : ContentIndent + line));
 
     /// <summary>MacIndentedCode.markdown: each line re-indented; a body whose
     /// first or last line is blank can't be indented code and becomes fenced.</summary>
@@ -154,6 +176,8 @@ public sealed class Block
     {
         quote ??= Quote;
         if (kind == Kind && prefix == Prefix && text == Text && quote == Quote) return;
+        // Restyling a setext heading writes an ATX heading (or another block).
+        if (kind != BlockKind.Heading || prefix != Prefix) Underline = null;
         Kind = kind;
         Prefix = prefix;
         Text = text;
@@ -163,13 +187,39 @@ public sealed class Block
 
     internal void MarkDirty() => Original = null;
 
+    /// <summary>Moves a fenced code block nested in a list item by
+    /// <paramref name="delta"/> columns: its fences and its code lines.</summary>
+    internal void ShiftCode(int delta)
+    {
+        if (Kind != BlockKind.Code || CodeIndent is not null || delta == 0) return;
+        Prefix = Shifted(Prefix, delta);
+        if (ClosingFence is not null) ClosingFence = Shifted(ClosingFence, delta);
+        if (ContentIndent is not null) ContentIndent = new string(' ', Math.Max(0, IndentWidth(ContentIndent) + delta));
+        else Text = string.Join('\n', Text.Split('\n').Select(line => line.Length == 0 ? line : Shifted(line, delta)));
+        Original = null;
+    }
+
+    /// <summary>A line with its leading whitespace widened or narrowed by
+    /// <paramref name="delta"/> columns (written as spaces).</summary>
+    internal static string Shifted(string line, int delta)
+    {
+        var lead = LeadingWhitespace(line);
+        return new string(' ', Math.Max(0, IndentWidth(lead) + delta)) + line[lead.Length..];
+    }
+
     /// <summary>This code block's Markdown with other body text (part of it
     /// selected): same fence, language, indentation and quote.</summary>
     internal string CodeSource(string text) =>
-        new Block(Kind, Prefix, text, Ending, null) { ClosingFence = ClosingFence, CodeIndent = CodeIndent, InnerNewline = InnerNewline, Quote = Quote }.Source;
+        new Block(Kind, Prefix, text, Ending, null) { ClosingFence = ClosingFence, CodeIndent = CodeIndent, ContentIndent = ContentIndent, InnerNewline = InnerNewline, Quote = Quote }.Source;
 
-    internal static Block Code(string openingLine, string openingEnding, string text, string? closing, string ending, string innerNewline, string? original) =>
-        new(BlockKind.Code, openingLine + openingEnding, text, ending, original) { ClosingFence = closing, InnerNewline = innerNewline };
+    internal static Block Code(string openingLine, string openingEnding, string text, string? closing, string ending, string innerNewline, string? original, string? contentIndent = null) =>
+        new(BlockKind.Code, openingLine + openingEnding, text, ending, original) { ClosingFence = closing, InnerNewline = innerNewline, ContentIndent = contentIndent };
+
+    internal static Block Setext(string prefix, string text, string underline, string ending, string innerNewline, string original) =>
+        new(BlockKind.Heading, prefix, text, ending, original) { Underline = underline, InnerNewline = innerNewline };
+
+    internal static Block Paragraph(string prefix, string text, string ending, string innerNewline, string original) =>
+        new(BlockKind.Paragraph, prefix, text, ending, original) { InnerNewline = innerNewline };
 
     internal static Block IndentedCode(string indent, string text, string ending, string innerNewline, string original) =>
         new(BlockKind.Code, string.Empty, text, ending, original) { CodeIndent = indent, InnerNewline = innerNewline };
@@ -215,6 +265,14 @@ public static partial class MarkdownBlocks
 
     [GeneratedRegex(@"^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")]
     private static partial Regex TableDelimiter();
+
+    /// <summary>A setext heading underline: <c>=</c> (level 1) or <c>-</c> (level 2).</summary>
+    [GeneratedRegex(@"^ {0,3}(?:=+|-+)[ \t]*$")]
+    private static partial Regex SetextUnderline();
+
+    /// <summary>A fence indented any amount (inside a list item).</summary>
+    [GeneratedRegex(@"^([ \t]*)(`{3,}|~{3,})(.*)$")]
+    private static partial Regex NestedFenceOpen();
 
     /// <summary>Classifies one line (without its ending) as a line block.</summary>
     public static (BlockKind Kind, string Prefix, string Text) ClassifyLine(string line)
@@ -271,12 +329,26 @@ public static partial class MarkdownBlocks
                     continue;
                 }
             }
+            // A fence indented into a list item is code, not item text.
+            if (listContext && CodeIndentOf(line) is not null && NestedFenceOpen().Match(line) is { Success: true } nested
+                && !(nested.Groups[2].Value[0] == '`' && nested.Groups[3].Value.Contains('`', StringComparison.Ordinal)))
+            {
+                index = ParseFence(lines, index, nested, blocks, nested.Groups[1].Value);
+                continue;
+            }
             if (!listContext && CodeIndentOf(line) is { } indent && (blocks.Count == 0 || blocks[^1].Kind is BlockKind.Blank or BlockKind.Heading or BlockKind.Rule))
             {
                 index = ParseIndented(lines, index, indent, blocks);
                 continue;
             }
             var (kind, prefix, text) = ClassifyLine(line);
+            if (kind == BlockKind.Paragraph)
+            {
+                var paragraphStart = index;
+                index = ParseParagraph(lines, index, prefix, text, blocks);
+                listContext = listContext && Block.IndentWidth(Block.LeadingWhitespace(line)) >= 2;
+                if (index > paragraphStart) continue;
+            }
             blocks.Add(new Block(kind, prefix, text, ending, line + ending));
             listContext = kind switch
             {
@@ -287,6 +359,45 @@ public static partial class MarkdownBlocks
             index++;
         }
         return blocks;
+    }
+
+    /// <summary>A paragraph: its first line and the lines continuing it (any
+    /// line that doesn't start another block), joined by <c>\n</c> in the
+    /// block's text with their indentation and hard-break spaces as written.
+    /// Lines followed by a setext underline are a heading instead. Returns the
+    /// index after the block.</summary>
+    private static int ParseParagraph(List<(string Line, string Ending)> lines, int start, string prefix, string text, List<Block> blocks)
+    {
+        var original = new StringBuilder(lines[start].Line).Append(lines[start].Ending);
+        var parts = new List<string> { text };
+        var innerNewline = lines[start].Ending.Length > 0 ? lines[start].Ending : "\n";
+        var index = start + 1;
+        while (index < lines.Count && lines[index - 1].Ending.Length > 0)
+        {
+            var (line, ending) = lines[index];
+            if (SetextUnderline().IsMatch(line))
+            {
+                original.Append(line).Append(ending);
+                blocks.Add(Block.Setext(prefix, string.Join('\n', parts), line, ending, innerNewline, original.ToString()));
+                return index + 1;
+            }
+            if (!ContinuesParagraph(lines, index)) break;
+            original.Append(line).Append(ending);
+            parts.Add(line);
+            index++;
+        }
+        blocks.Add(Block.Paragraph(prefix, string.Join('\n', parts), lines[index - 1].Ending, innerNewline, original.ToString()));
+        return index;
+    }
+
+    /// <summary>Whether a line after a paragraph line continues it.</summary>
+    private static bool ContinuesParagraph(List<(string Line, string Ending)> lines, int index)
+    {
+        var line = lines[index].Line;
+        return ClassifyLine(line).Kind == BlockKind.Paragraph
+            && !FenceOpen().IsMatch(line)
+            && !TableStart(lines, index)
+            && MarkdownTable.WidthComment(line) is null;
     }
 
     /// <summary>Lists, fenced code and tables inside a block quote
@@ -448,27 +559,41 @@ public static partial class MarkdownBlocks
         return last + 1;
     }
 
-    private static int ParseFence(List<(string Line, string Ending)> lines, int start, Match fence, List<Block> blocks)
+    /// <summary>A fenced code block. With <paramref name="contentIndent"/>
+    /// (a fence in a list item) the code lines lose that indentation, the
+    /// closing fence may be indented up to three more columns, and a less
+    /// indented line ends the item and so the code.</summary>
+    private static int ParseFence(List<(string Line, string Ending)> lines, int start, Match fence, List<Block> blocks, string? contentIndent = null)
     {
         var marker = fence.Groups[2].Value;
         var (opening, openingEnding) = lines[start];
         var original = new StringBuilder(opening).Append(openingEnding);
         var inner = new List<string>();
         var innerNewline = openingEnding.Length > 0 ? openingEnding : "\n";
+        var width = contentIndent is null ? 0 : Block.IndentWidth(contentIndent);
         for (var index = start + 1; index < lines.Count; index++)
         {
             var (line, ending) = lines[index];
-            var trimmed = line.TrimStart(' ');
-            if (line.Length - trimmed.Length <= 3
+            var lead = Block.LeadingWhitespace(line);
+            var trimmed = line[lead.Length..];
+            if (Block.IndentWidth(lead) <= width + 3
                 && trimmed.StartsWith(marker, StringComparison.Ordinal)
                 && trimmed.TrimEnd(' ', '\t').All(c => c == marker[0]))
             {
                 original.Append(line).Append(ending);
-                blocks.Add(Block.Code(opening, openingEnding, string.Join('\n', inner), line, ending, innerNewline, original.ToString()));
+                blocks.Add(Block.Code(opening, openingEnding, string.Join('\n', inner), line, ending, innerNewline, original.ToString(), contentIndent));
                 return index + 1;
             }
+            if (contentIndent is not null && trimmed.Length > 0 && Block.IndentWidth(lead) < width)
+            {
+                // The list item ended: the code ends unterminated before this line.
+                blocks.Add(inner.Count == 0
+                    ? Block.Code(opening, string.Empty, string.Empty, null, openingEnding, innerNewline, original.ToString(), contentIndent)
+                    : Block.Code(opening, openingEnding, string.Join('\n', inner), null, lines[index - 1].Ending, innerNewline, original.ToString(), contentIndent));
+                return index;
+            }
             original.Append(line).Append(ending);
-            inner.Add(line);
+            inner.Add(contentIndent is null ? line : StripColumns(line, width));
             if (ending.Length > 0) innerNewline = ending;
         }
         // Unterminated: the fence runs to the end of the note.
@@ -476,13 +601,28 @@ public static partial class MarkdownBlocks
         var text = string.Join('\n', inner);
         if (start + 1 >= lines.Count)
         {
-            blocks.Add(Block.Code(opening, string.Empty, string.Empty, null, openingEnding, innerNewline, original.ToString()));
+            blocks.Add(Block.Code(opening, string.Empty, string.Empty, null, openingEnding, innerNewline, original.ToString(), contentIndent));
         }
         else
         {
-            blocks.Add(Block.Code(opening, openingEnding, text, null, lastEnding, innerNewline, original.ToString()));
+            blocks.Add(Block.Code(opening, openingEnding, text, null, lastEnding, innerNewline, original.ToString(), contentIndent));
         }
         return lines.Count;
+    }
+
+    /// <summary>Removes up to <paramref name="columns"/> columns of leading whitespace.</summary>
+    private static string StripColumns(string line, int columns)
+    {
+        var width = 0;
+        var index = 0;
+        while (index < line.Length && line[index] is ' ' or '\t')
+        {
+            var next = line[index] == '\t' ? width + 4 - width % 4 : width + 1;
+            if (next > columns) break;
+            width = next;
+            index++;
+        }
+        return line[index..];
     }
 
     private static int ParseTable(List<(string Line, string Ending)> lines, int start, int header, List<Block> blocks)

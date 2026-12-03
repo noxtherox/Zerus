@@ -57,6 +57,8 @@ public partial class App : Application
         // `Zerus.exe <file.md>` opens the note (Explorer's "Open with").
         // Interface text size overrides application resources before any window loads.
         InterfaceScale.ApplyText();
+        // History cleanups and automatic retention keep images this PC's recovery drafts name.
+        Zerus.Core.History.HistoryMaintenance.DraftFolders = MainWindow.HistoryDraftFolders;
         LaunchFirstWindow();
     }
 }

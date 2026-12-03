@@ -68,6 +68,8 @@ public sealed partial class MainWindow
 
     private void OpenFind()
     {
+        // External notes and the Links/Files note pane have their own find bar.
+        if (OpenShownFind()) return;
         if (_session is null) return;
         BuildFindOptions();
         _findScope = Editor.SelectionScope();
@@ -134,6 +136,7 @@ public sealed partial class MainWindow
 
     private void StepMatch(int step)
     {
+        if (StepShownFind(step)) return;
         if (FindBar.Visibility != Visibility.Visible)
         {
             OpenFind();

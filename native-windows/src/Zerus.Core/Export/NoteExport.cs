@@ -284,9 +284,11 @@ public static partial class NoteExport
         if (insertion < cleaned.Length && cleaned[insertion] == '\r') insertion++;
         if (insertion < cleaned.Length && cleaned[insertion] == '\n') insertion++;
         if (insertion == cleaned.Length && !cleaned.EndsWith('\n')) return cleaned + newline + newline + "<" + url + ">";
-        foreach (var line in MoveMarkdown.Lines(cleaned[insertion..]))
+        var after = insertion;
+        foreach (var line in MoveMarkdown.Lines(cleaned[after..]))
         {
-            if (cleaned.AsSpan(insertion + line.Start, line.ContentEnd - line.Start).Trim().Length > 0) break;
+            // Line offsets are relative to the text after the title.
+            if (cleaned.AsSpan(after + line.Start, line.ContentEnd - line.Start).Trim().Length > 0) break;
             insertion += line.End - line.Start;
             if (line.End == line.Start) break;
         }

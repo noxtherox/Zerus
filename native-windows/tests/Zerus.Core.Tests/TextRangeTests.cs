@@ -62,9 +62,9 @@ public sealed class TextRangeTests
     [Fact]
     public void CrlfNotesKeepTheirLineEndings()
     {
-        var document = BlockDocument.Parse("One two\r\nThree four\r\n");
-        Assert.Equal("two\r\nThree", document.CopyText(0, 4, 1, 5));
-        document.DeleteText(0, 3, 1, 5);
+        var document = BlockDocument.Parse("One two\r\n\r\nThree four\r\n");
+        Assert.Equal("two\r\n\r\nThree", document.CopyText(0, 4, 2, 5));
+        document.DeleteText(0, 3, 2, 5);
         Assert.Equal("One four\r\n", document.Serialize());
     }
 }

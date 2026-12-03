@@ -113,7 +113,7 @@ public sealed partial class MainWindow
                     Editor.Reload();
                     UpdateSaveStatus();
                     NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
-                });
+                }) { Busy = BeginBusy };
                 if (App.Automation) window.AppWindow.Show(activateWindow: false);
                 else window.Activate();
             };
@@ -240,6 +240,7 @@ public sealed partial class MainWindow
         {
             return;
         }
+        using var busy = BeginBusy();
         var wasOpen = _session?.RelativePath == note.Path;
         var listIndex = NoteList.SelectedIndex;
         if (wasOpen && _session is { } session)
@@ -286,6 +287,7 @@ public sealed partial class MainWindow
         {
             return;
         }
+        using var busy = BeginBusy();
         if (_session is { } session && session.RelativePath == note.Path)
         {
             await session.SaveAsync();
@@ -320,6 +322,7 @@ public sealed partial class MainWindow
         {
             return;
         }
+        using var busy = BeginBusy();
         try
         {
             var plan = await Task.Run(() =>
@@ -362,13 +365,8 @@ public sealed partial class MainWindow
             };
             root.KeyboardAccelerators.Add(accelerator);
         }
-        Shortcut(Windows.System.VirtualKey.S, async () =>
-        {
-            if (_session is { } session)
-            {
-                await session.SaveAsync();
-            }
-        });
+        // Save and Print act on the shown document (MainWindow.FocusedDocument.cs).
+        Shortcut(Windows.System.VirtualKey.S, SaveFocusedDocumentAsync);
         void ShiftShortcut(Windows.System.VirtualKey key, Action action)
         {
             var accelerator = new KeyboardAccelerator { Modifiers = Windows.System.VirtualKeyModifiers.Control | Windows.System.VirtualKeyModifiers.Shift, Key = key };
@@ -380,10 +378,10 @@ public sealed partial class MainWindow
             root.KeyboardAccelerators.Add(accelerator);
         }
         ShiftShortcut(Windows.System.VirtualKey.N, () => App.NewWindow(_library?.Root));
-        Shortcut(Windows.System.VirtualKey.P, async () =>
-        {
-            if (_session is { } open) await ExportAsync(open, null, false);
-        });
+        // New Note on the root (not the list's button, which is hidden with the
+        // note list) so it works in every layout; the button has no accelerator.
+        Shortcut(Windows.System.VirtualKey.N, NewNoteAsync);
+        Shortcut(Windows.System.VirtualKey.P, PrintFocusedDocumentAsync);
         // Close Window (macOS performClose): through AppWindow.Closing's confirmations.
         ShiftShortcut(Windows.System.VirtualKey.W, RequestWindowClose);
         Shortcut(Windows.System.VirtualKey.O, () =>
@@ -398,15 +396,19 @@ public sealed partial class MainWindow
     private async Task ExportAsync(NoteSession session, Zerus.Core.Export.ExportFormat? format, bool includeProperties)
     {
         if (_library is not { } library) return;
-        await session.SaveAsync();
-        var content = session.Document.Serialize();
-        var title = NoteOperations.AppleTitle(session.RelativePath, content);
-        var stem = Zerus.Core.Export.NoteExport.Stem(title);
         try
         {
+            await session.SaveAsync();
+            var content = session.Document.Serialize();
+            var title = NoteOperations.AppleTitle(session.RelativePath, content);
+            var stem = Zerus.Core.Export.NoteExport.Stem(title);
             if (format is null)
             {
-                var printable = await Task.Run(() => Zerus.Core.Export.NoteExport.PrintHtml(library.Root, session.RelativePath, content, includeProperties));
+                var printable = await Task.Run(() =>
+                {
+                    ThrowTestExportFault();
+                    return Zerus.Core.Export.NoteExport.PrintHtml(library.Root, session.RelativePath, content, includeProperties);
+                });
                 var window = new PrintWindow(title, printable.Content, printable.Warnings, stem + ".pdf");
                 window.Activate();
                 return;
@@ -447,9 +449,12 @@ public sealed partial class MainWindow
                 await ExportAsync(session, format, includeProperties);
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or VaultException or NoteOperationException)
+        catch (Exception error)
         {
-            ShowStatus(InfoBarSeverity.Error, "Couldn't export this note", error.Message);
+            // MacNotePrintView / MacNoteExportView: report, never crash the app.
+            if (error is not (IOException or UnauthorizedAccessException or VaultException or NoteOperationException)) App.Log(error);
+            ShowStatus(InfoBarSeverity.Error, format is null ? "Couldn't print this note" : "Couldn't export this note",
+                (format is null ? "Could not prepare note: " : "Could not export note: ") + error.Message);
         }
     }
 
@@ -461,6 +466,7 @@ public sealed partial class MainWindow
         var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
         var picked = await picker.PickSingleFileAsync();
         if (picked is null || !ReferenceEquals(session, _session)) return;
+        using var busy = BeginBusy();
         await session.SaveAsync();
         if (session.State is SaveState.Conflict or SaveState.Failed)
         {
@@ -590,6 +596,7 @@ public sealed partial class MainWindow
         {
             return;
         }
+        using var busy = BeginBusy();
         var wasOpen = _session?.RelativePath == note.Path;
         if (wasOpen && _session is { } session)
         {

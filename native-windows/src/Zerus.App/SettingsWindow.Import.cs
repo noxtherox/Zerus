@@ -75,7 +75,7 @@ internal sealed partial class SettingsWindow
         {
             try
             {
-                applied = ApplyImport(snapshot);
+                applied = ApplyImport(snapshot, destination?.Root);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or Zerus.Core.NoteOperationException or Zerus.Core.EditException)
             {
@@ -98,8 +98,22 @@ internal sealed partial class SettingsWindow
 
     /// <summary>Applies a reviewed export: app preferences, then the open
     /// vault's new-note folder and sidebar preferences.</summary>
-    private static string ApplyImport(DesktopSettingsImport.Snapshot snapshot)
+    private static string ApplyImport(DesktopSettingsImport.Snapshot snapshot, string? reviewedRoot)
     {
+        // The review named a destination vault: never apply its vault
+        // preferences to a different one (or while that vault is being switched).
+        if (DesktopSettingsImport.VaultReview(snapshot) is not null)
+        {
+            var now = Vault?.Invoke()?.Root;
+            if (!string.Equals(now, reviewedRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("The open vault changed while this review was open (" + (reviewedRoot ?? "no vault") + " → " + (now ?? "no vault") + "). Nothing was applied; cancel and import again.");
+            }
+            if (reviewedRoot is not null && MainWindow.IsVaultBusy(reviewedRoot))
+            {
+                throw new InvalidOperationException("This vault's window is opening another vault or finishing an operation. Nothing was applied; wait until it has finished, then import again.");
+            }
+        }
         var result = DesktopSettingsImport.Apply(snapshot, Settings);
         var text = "Applied: " + string.Join(", ", result.Applied) + "." + (result.Skipped.Count > 0 ? " Not available here yet: " + string.Join(", ", result.Skipped) + "." : string.Empty);
         if (result.DefaultFolder is { } folder && Vault?.Invoke() is { } vault)

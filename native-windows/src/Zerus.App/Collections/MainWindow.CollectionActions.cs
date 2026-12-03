@@ -173,6 +173,7 @@ public sealed partial class MainWindow
     private async Task MoveCollectionCardsAsync(List<string> paths, PropertyDefinition field, string? target)
     {
         if (_library is not { } library || _collectionView is not { } view) return;
+        using var busy = BeginBusy();
         if (!await SaveForBulkAsync("Couldn't move notes")) return;
         var root = library.Root;
         BulkValue? value = target is null ? null : field.Type switch

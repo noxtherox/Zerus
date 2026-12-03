@@ -270,30 +270,8 @@ internal sealed partial class HistoryWindow : Window
         }
         var panel = new StackPanel { Spacing = 6 };
         panel.Children.Add(new TextBlock { Text = caption, Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], Opacity = 0.7 });
-        panel.Children.Add(Difference(source ? before : NoteHistory.Stripped(before), source ? content : NoteHistory.Stripped(content)));
+        panel.Children.Add(new DifferenceView(source ? before : NoteHistory.Stripped(before), source ? content : NoteHistory.Stripped(content), maxListHeight: 520));
         return panel;
-    }
-
-    private static RichTextBlock Difference(string before, string after)
-    {
-        var text = new RichTextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 13 };
-        var paragraph = new Paragraph();
-        var report = NoteHistory.Diff(before, after);
-        if (report.Added == 0 && report.Removed == 0)
-        {
-            paragraph.Inlines.Add(new Run { Text = "No text changes." });
-        }
-        foreach (var line in report.Lines.Where(line => line.Kind != HistoryDifferenceKind.Same || report.Lines.Count < 400))
-        {
-            var run = new Run { Text = (line.Kind switch { HistoryDifferenceKind.Added => "+ ", HistoryDifferenceKind.Removed => "− ", _ => "  " }) + line.Text + "\n" };
-            if (line.Kind == HistoryDifferenceKind.Added) run.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x2F, 0x9E, 0x63));
-            if (line.Kind == HistoryDifferenceKind.Removed) run.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xD8, 0x4B, 0x40));
-            if (line.Kind == HistoryDifferenceKind.Same) run.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0x90, 0x80, 0x80, 0x80));
-            paragraph.Inlines.Add(run);
-        }
-        if (report.Coarse) paragraph.Inlines.Add(new Run { Text = "\n(Large change: compared line by line in blocks.)" });
-        text.Blocks.Add(paragraph);
-        return text;
     }
 
     private static StackPanel Unavailable(string title, string description)

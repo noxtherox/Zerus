@@ -320,6 +320,7 @@ public sealed partial class MainWindow
             return;
         }
         var mutation = new BulkMutation(pinned, archived);
+        using var busy = BeginBusy();
         if (!await SaveForBulkAsync("Couldn't " + mutation.Label.ToLowerInvariant())) return;
         try
         {
@@ -348,6 +349,7 @@ public sealed partial class MainWindow
     {
         if (_library is not { } library) return;
         var paths = BulkPaths();
+        using var busy = BeginBusy();
         if (paths.Count == 0 || !await SaveForBulkAsync("Couldn't edit properties")) return;
         var plan = await BulkPropertiesDialog.ShowAsync(Content.XamlRoot, library, paths);
         if (plan is not null)
@@ -364,6 +366,7 @@ public sealed partial class MainWindow
     {
         if (_library is not { } library) return;
         var paths = BulkPaths();
+        using var busy = BeginBusy();
         if (paths.Count == 0 || !await SaveForBulkAsync("Couldn't move notes")) return;
         await NoteMovesDialog.ShowAsync(this, Content.XamlRoot, library, paths);
     }

@@ -356,6 +356,9 @@ public sealed partial class MainWindow
                 case "manage-vaults": _ = ManageVaultsAsync(); break;
                 case "search-menu": if (SidebarSearchButton.ContextFlyout is MenuFlyout search) ShowTestMenu(search, SidebarSearchButton); break;
                 case "vault-menu": if (VaultMenuButton.Flyout is MenuFlyout vault) ShowTestMenu(vault, VaultMenuButton); break;
+                // The handlers the window-wide Ctrl+N and Ctrl+, accelerators run (no synthetic keys in tests).
+                case "shortcut-new-note": _ = NewNoteAsync(); break;
+                case "shortcut-settings": OpenSettingsShortcut(); break;
             }
         });
     }

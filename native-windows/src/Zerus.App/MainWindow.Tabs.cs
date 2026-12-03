@@ -359,9 +359,9 @@ public sealed partial class MainWindow
                     var close = new Button { Content = new FontIcon { Glyph = "", FontSize = 10 }, Background = null, BorderThickness = new Thickness(0), Padding = new Thickness(6) };
                     Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(close, "Close " + TabTitle(tab));
                     ToolTipService.SetToolTip(close, "Close tab");
-                    close.Click += (_, _) =>
+                    close.Click += async (_, _) =>
                     {
-                        CloseTab(tab);
+                        await CloseTabAsync(tab);
                         Fill();
                     };
                     Grid.SetColumn(close, 1);
@@ -405,8 +405,16 @@ public sealed partial class MainWindow
         var close = new MenuFlyoutItem { Text = "Close Tab", IsEnabled = !_tabs.Pinned.Contains(tab) };
         close.Click += (_, _) => CloseTab(tab);
         var others = new MenuFlyoutItem { Text = "Close Other Tabs" };
-        others.Click += (_, _) =>
+        // Unavailable while the window is busy or closing (the Mac's locked menu state).
+        menu.Opening += (_, _) =>
         {
+            close.IsEnabled = !_tabs.Pinned.Contains(tab) && !TabsLocked;
+            others.IsEnabled = !TabsLocked;
+        };
+        others.Click += async (_, _) =>
+        {
+            // The open note closes with its tab: only after it saved.
+            if (TabsLocked || (tab != _tabs.Active && !await SaveOpenNoteForTabCloseAsync()) || !_tabs.Tabs.Contains(tab)) return;
             foreach (var other in _tabs.Tabs.Where(other => other != tab).ToList())
             {
                 _tabs.Close(other);
@@ -483,8 +491,12 @@ public sealed partial class MainWindow
     /// browser; with no tabs it closes the window through the normal close
     /// path (unsaved changes and HTML downloads still ask); a pinned tab
     /// stays open and the system beeps (NSSound.beep).</summary>
-    private void CloseTabCommand()
+    private void CloseTabCommand() => _ = CloseTabCommandAsync();
+
+    private async Task CloseTabCommandAsync()
     {
+        // Disabled while the window is busy or a dialog is open (MacWorkspace busy/editorSheetActive).
+        if (TabsLocked) return;
         if (_tabs.Tabs.Count == 0)
         {
             RequestWindowClose();
@@ -495,7 +507,7 @@ public sealed partial class MainWindow
             Beep();
             return;
         }
-        CloseTab(tab);
+        await CloseTabAsync(tab);
     }
 
     /// <summary>Closes the window as its title bar's Close button does
@@ -525,7 +537,10 @@ public sealed partial class MainWindow
     /// commands once the vault is shown, since Ctrl+W can't be pressed
     /// without synthesizing input: <c>pin</c> toggles the active tab's pin,
     /// <c>close</c> is Ctrl+W (the sequence stops once it closes the window),
-    /// <c>wait:&lt;seconds&gt;</c> pauses.</summary>
+    /// <c>wait:&lt;seconds&gt;</c> pauses, <c>busy:&lt;seconds&gt;</c> holds the
+    /// window busy (as a running vault operation does) for that long without
+    /// waiting, <c>menu</c> opens the active tab's context menu (UIA can't
+    /// right-click).</summary>
     private void RunTestTabCommands()
     {
         if (!App.Automation || Environment.GetEnvironmentVariable("ZERUS_TEST_TAB_COMMANDS") is not { Length: > 0 } request) return;
@@ -543,10 +558,18 @@ public sealed partial class MainWindow
                     RenderTabs();
                     SaveTabs();
                 }
+                else if (command.StartsWith("busy:", StringComparison.Ordinal) && int.TryParse(command[5..], out var held))
+                {
+                    _ = HoldBusyForTestAsync(held);
+                }
+                else if (command == "menu" && Tabs.TabItems.OfType<TabViewItem>().FirstOrDefault(item => item.Tag is NavTab shown && shown == _tabs.Active) is { ContextFlyout: { } menu } tabItem)
+                {
+                    menu.ShowAt(tabItem);
+                }
                 else if (command == "close")
                 {
                     var closesWindow = _tabs.Tabs.Count == 0;
-                    CloseTabCommand();
+                    await CloseTabCommandAsync();
                     if (closesWindow) return;
                 }
             }
@@ -561,8 +584,21 @@ public sealed partial class MainWindow
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
 
-    private void CloseTab(NavTab tab)
+    private async Task HoldBusyForTestAsync(int seconds)
     {
+        using var busy = BeginBusy();
+        await Task.Delay(TimeSpan.FromSeconds(seconds));
+    }
+
+    private void CloseTab(NavTab tab) => _ = CloseTabAsync(tab);
+
+    /// <summary>Mac <c>closeTab</c>: closing the tab that shows the open note
+    /// saves it first and keeps the tab when that fails.</summary>
+    private async Task CloseTabAsync(NavTab tab)
+    {
+        if (TabsLocked) return;
+        if (tab == _tabs.Active && !await SaveOpenNoteForTabCloseAsync()) return;
+        if (!_tabs.Tabs.Contains(tab)) return;
         var wasActive = tab == _tabs.Active;
         var next = _tabs.Close(tab);
         if (wasActive)

@@ -203,11 +203,28 @@ and folder renames refuse notes that still have one.
 External Notes sidebar rows show `Zerus.App/Links/LinksView`, `FilesView` and
 `ExternalNotesView`, each with its own note editor. The PDF reader
 (`Links/PdfReader.cs`) shows WebView2's PDF viewer with the Mac's find bar
-above it (Match case over PdfPig's page text, `Zerus.Core/Search/PdfFind`;
-matches are counted and Previous/Next go to their page, since the viewer
-can't be told to highlight them) and, for an encrypted PDF, the Mac's unlock
-panel; the unlocked pages are rendered with Windows.Data.Pdf, the password
-kept in memory only. Text previews must be valid UTF-8 (BOM dropped), else
+above it (Match case over PdfPig's page text, `Zerus.Core/Search/PdfFind`)
+and, for an encrypted PDF, the Mac's unlock panel; the unlocked pages are
+rendered with Windows.Data.Pdf, the password kept in memory only. WebView2's
+viewer can't be told to highlight, so while Find in PDF has matches an
+unencrypted PDF switches to the Windows.Data.Pdf page view ("Showing
+highlighted matches…") and returns to the viewer when the query is cleared;
+`Zerus.Core/Search/PdfHighlights` aligns each match with PdfPig's letters
+and boxes it per line in displayed-page fractions (after /Rotate), drawn
+yellow with the current match orange. If the page text changed since the
+search, or letters can't be aligned, nothing is highlighted rather than the
+wrong text. Other document types (fonts, Office, RTF…) open in the Preview
+Window through Windows preview handlers (`IPreviewHandler`, the shellex
+`{8895b1c6-b41f-4c1c-a562-0d564250836f}` handler, `Links/ShellPreview.cs`):
+only out-of-process handlers are used (a CLSID with an AppID, i.e. the
+prevhost surrogate, or a LocalServer32, created with `CLSCTX_LOCAL_SERVER`),
+so a crashing or hostile handler can't take Zerus down or run in its
+process; the file is handed over as a read-only, deny-write stream
+(`IInitializeWithStream`), falling back to `IInitializeWithFile`/`Item`
+read-only. The handler draws into a child HWND, so it is hosted only in the
+Preview Window (not inline in the Files hub, where an HWND would cover
+XAML flyouts); the inline hub keeps the shell thumbnail card and Open
+externally, which stays the fallback for types with no isolated handler. Text previews must be valid UTF-8 (BOM dropped), else
 "Text preview unavailable" (`Zerus.Core/Links/TextPreview`). The live page
 and HTML preview use WebView2 with private (InPrivate) data in
 `%LOCALAPPDATA%\Zerus\WinUI\WebView2`; HTML previews follow the Mac's Only
@@ -318,7 +335,13 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   text (MacRetainedNoteBanner/MacNoteDiskChange), with a recovery draft, and
   **Export text…** saves it to a Markdown file outside the vault. Only after
   that export does **Use saved version** (or **Close retained note**) open the
-  saved note. A failed save keeps retrying. Each note tab keeps its editor
+  saved note. A failed save keeps retrying. Closing the window
+  (MacWorkspace.prepareToCloseWindow, `MainWindow.WindowClose.cs`) saves the
+  open note, the Links/Files note panes and the External Notes editor first,
+  and the window stays open (with the reason) while an operation is running,
+  a save fails, retained text isn't exported, or an external draft can't be
+  kept; recovery drafts are flushed before it closes. Close Tab only closes
+  the open note's tab after it saved. Each note tab keeps its editor
   session (undo history, scroll, caret) across tab switches.
   Links open in the browser; wiki links open the matching note.
 - **Focus mode** (toolbar or the ⋯ menu) hides the sidebar, note list and
@@ -414,15 +437,52 @@ Inspector URL properties never launch a browser under automation; set
 context menu ("Edit property…") once at startup, since UI Automation has no
 right-click.
 Ctrl+W can't be pressed without synthetic input, so
-`ZERUS_TEST_TAB_COMMANDS=pin|close|wait:<seconds>|…` runs tab commands once the
-vault is shown (`close` is Ctrl+W; the sequence stops once it closes the
-window), and `ZERUS_TEST_BEEPS=<file>` appends a line for each alert sound.
+`ZERUS_TEST_TAB_COMMANDS=pin|close|wait:<seconds>|busy:<seconds>|menu|…` runs
+tab commands once the vault is shown (`close` is Ctrl+W; the sequence stops
+once it closes the window; `busy` holds the window busy, as a running vault
+operation does, without pausing the sequence, so Close Tab and window close
+refusals can be checked; `menu` opens the active tab's context menu, since UI
+Automation can't right-click), and `ZERUS_TEST_BEEPS=<file>` appends a line for
+each alert sound. UI Automation's WindowPattern.Close goes through the same
+close checks as the title bar's Close button.
 `ZERUS_TEST_SIDEBAR=search-menu` and `=vault-menu` open the Search button's
 right-click menu and the vault menu at startup.
+Ctrl+N and Ctrl+, are window-wide accelerators on the content root (they work
+with the sidebar or note list hidden); `ZERUS_TEST_SIDEBAR=shortcut-new-note`
+and `=shortcut-settings` run the same handlers once the vault is shown.
+An unreadable `settings.json` (also the `ZERUS_SETTINGS_PATH` scratch file) is
+copied to `settings.json.unreadable-<yyyyMMdd-HHmmss>` beside it and reported
+in the main window; if it can't be copied (for example, locked), defaults are
+used and nothing is saved that session. Stored values are clamped to the
+Mac's choices on load (writing width, note and interface sizes, typography,
+date format, default sort).
 To test CLI metadata setup's save-first rule, make a note read-only, then use
 `ZERUS_TEST_TABS=note:<path>` with `ZERUS_TEST_EDIT=<needle>|<text>`:
 autosave fails and keeps the draft, and an outside write while it is unsaved
-produces a conflict.
+produces a conflict. The same setup tests Settings › Version history, whose
+reviews (settings, unused image cleanup, clearing a note's or all history)
+first save every open vault note in the vault's windows and refuse with the
+Mac's "Save the note or reopen history settings in its original vault." when
+one can't be saved; history images named by this PC's note, external note
+or task recovery drafts (`Drafts`, `ExternalNotes\Drafts`, `TaskDrafts` in
+the device folder) stay, and applying is refused when those drafts changed
+after the review. Automatic checkpoint-limit pruning during saves reads the
+same drafts: images they name are kept, and an unreadable draft keeps every
+history image. `ZERUS_TEST_SAVE_DELAY=<seconds>` lengthens autosave so an
+edit stays unsaved.
+Ctrl+S, Ctrl+Shift+F, F3 and Ctrl+P act on the shown document: the open
+external file in External Notes, the note pane in Links and Files, else the
+editor's note; Print is unavailable in External Notes, Tasks and folder
+layouts, as on the Mac. Since shortcuts can't be pressed,
+`ZERUS_TEST_FILE_COMMANDS=save|find:<text>|next|print|wait:<seconds>|…` runs
+the same handlers once the vault is shown, and
+`ZERUS_TEST_FILE_COMMANDS_REPORT=<file>` appends each command, the document
+it acted on and the find state. `print` opens only the print preview window;
+nothing is sent to a printer.
+An unexpected failure while printing or exporting is logged and shown in the
+status bar ("Could not prepare note: …" / "Could not export note: …", the
+Mac's wording) instead of ending the app; `ZERUS_TEST_EXPORT_FAULT=1` makes
+preparing a print fail that way.
 
 ## On-device AI and the sparse package
 
@@ -451,8 +511,18 @@ The model needs all of:
   development PC: registering it needs the user's approval;
 - a Copilot+ PC (NPU), or a supported GPU with the IHV driver (GPU support
   currently needs Developer Mode and an Insider build); not offered in China;
-- the model installed (Settings › On-device AI › Download Model, through
+- the model installed (Settings › On-device AI › Download Model…, through
   Windows Update) and not turned off in Windows privacy settings.
+
+Settings › On-device AI mirrors MacLocalAISettingsPane where Windows allows:
+the Models list (language model and text embeddings with their state), the
+download's progress (`EnsureReadyAsync` progress) and Cancel Download, and
+Delete Search Indexes… (every vault's index in the device folder). Windows
+owns the model, so removing it (Settings › System › AI components) and
+"Download on any network" (Windows Update's metered-connection option) are
+explained and linked instead. Under `ZERUS_TEST_LOCAL_AI=NotInstalled`,
+Download Model… runs a scripted eight-second download that leaves the model
+ready, so progress and Cancel Download can be tested.
 
 Without identity the app reports "On-device AI isn't available in this copy
 of Zerus…" and keyword search keeps working. Generation through the real model

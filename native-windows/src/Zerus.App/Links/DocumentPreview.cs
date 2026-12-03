@@ -7,15 +7,18 @@ namespace Zerus.App.Links;
 /// <summary>
 /// Renders a document for the Files hub and preview windows
 /// (<c>MacDocumentSurface</c>): PDFs in the reader, HTML through the safe
-/// preview, images, plain text; Office and other files get a card that
-/// opens them in their default app.
+/// preview, images, plain text; in the preview window, other files with an
+/// out-of-process Windows preview handler (<see cref="ShellPreview"/>) show
+/// it; the rest get a card that opens them in their default app.
 /// </summary>
 internal sealed partial class DocumentPreview : UserControl
 {
     private static readonly HashSet<string> Images = new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".tif", ".tiff", ".svg" };
     private static readonly HashSet<string> Texts = new(StringComparer.OrdinalIgnoreCase) { ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".log", ".ini", ".toml", ".css", ".js", ".ts", ".py", ".cs", ".swift", ".rs", ".sh", ".ps1" };
 
-    public DocumentPreview(string path, string identity)
+    /// <param name="window">The preview window, which alone hosts Windows
+    /// preview handlers (their child window would cover XAML popups elsewhere).</param>
+    public DocumentPreview(string path, string identity, Window? window = null)
     {
         var extension = Path.GetExtension(path);
         Content = extension.ToLowerInvariant() switch
@@ -24,6 +27,7 @@ internal sealed partial class DocumentPreview : UserControl
             ".html" or ".htm" => new HtmlPreview(path, identity),
             _ when Images.Contains(extension) => Image(path),
             _ when Texts.Contains(extension) => Text(path),
+            _ when window is not null && ShellPreview.Available(path) => new ShellPreviewHost(path) { Owner = window },
             _ => Card(path),
         };
     }
@@ -140,7 +144,7 @@ internal sealed partial class PreviewWindow : Window
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.Children.Add(bar);
-        var preview = new DocumentPreview(path, identity);
+        var preview = new DocumentPreview(path, identity, this);
         Grid.SetRow(preview, 1);
         layout.Children.Add(preview);
         layout.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;

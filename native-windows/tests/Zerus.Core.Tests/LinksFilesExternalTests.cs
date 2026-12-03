@@ -101,13 +101,7 @@ public sealed class LinksFilesExternalTests : IDisposable
     [InlineData("http://[::1%25eth0]/")]
     public void InvalidWebAddressesAreRejected(string raw) => Assert.Null(WebAddress.Canonical(raw));
 
-    [Theory]
-    [InlineData("https://bücher.example/")]
-    [InlineData("https://xn--bcher-kva.example/")]
-    [InlineData("https://%C3%BC.example/")]
-    [InlineData("https://ex.com/a^b")]
-    public void AddressesNeedingIdnaOrUnsettledRulesAreRefused(string raw) =>
-        Assert.Throws<NoteOperationException>(() => WebAddress.Canonical(raw));
+    // International hosts and '^' in paths: see WebIdnaTests.
 
     // ---- Saved links ----
 

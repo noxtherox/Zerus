@@ -12,7 +12,10 @@ namespace Zerus.App.Links;
 /// and its own highlighted Ctrl+F search). The bar above adds the Mac's
 /// "Find in PDF" with Match case over PdfPig's page text (Zerus.Core
 /// <see cref="PdfFind"/>): matches are counted and Previous/Next go to each
-/// match's page; the built-in viewer has no API to highlight them.
+/// match's page. The built-in viewer has no API to highlight them, so while
+/// Find in PDF has matches the pages are drawn with Windows.Data.Pdf and the
+/// matches highlighted (<see cref="PdfHighlights"/>; the current one
+/// stronger, like the Mac); clearing the search returns to the viewer.
 /// A PDF that needs a password shows the Mac's unlock panel instead of the
 /// viewer's own prompt; once unlocked, Windows.Data.Pdf renders its pages
 /// here (the password stays in memory for this preview, and the file stays
@@ -39,6 +42,10 @@ internal sealed partial class PdfView : UserControl
     private readonly string _uri;
     private CoreWebView2? _core;
     private PageRenderer? _renderer;
+    private string? _password;
+    // The pages drawn for highlighted matches in place of the viewer (unlocked files).
+    private bool _findView;
+    private List<List<PdfBox>>? _boxes;
     private bool _loaded;
     private bool _locked;
     private Task<PdfPages>? _pages;
@@ -231,6 +238,7 @@ internal sealed partial class PdfView : UserControl
             return "This PDF could not be opened.";
         }
         _locked = false;
+        _password = password;
         _pages = Task.Run(() => PdfFind.ReadPages(_path, password));
         _renderer = new PageRenderer(document, page => _page.Value = page);
         _pageCount.Text = "of " + document.PageCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -249,13 +257,16 @@ internal sealed partial class PdfView : UserControl
         _search?.Cancel();
         var cancellation = _search = new CancellationTokenSource();
         _matches = [];
+        _boxes = null;
         _matchIndex = -1;
         _searching = false;
         _hasQuery = false;
         UpdateFindControls();
+        _renderer?.Highlight(null, [], -1);
         if (_locked) return;
         var query = _query.Text;
         var matchCase = _matchCase.IsChecked == true;
+        if (_findView && !PdfFind.IsSearchable(PdfFind.NormalizeQuery(query, matchCase))) LinkUi.Fire(LeaveFindViewAsync());
         LinkUi.Fire(SearchAsync(query, matchCase, cancellation.Token));
     }
 
@@ -279,8 +290,14 @@ internal sealed partial class PdfView : UserControl
             }
             var found = await Task.Run(() => PdfFind.Search(pages.Texts, query, matchCase, cancellation), cancellation);
             cancellation.ThrowIfCancellationRequested();
+            var password = _password;
+            var boxes = found.Count == 0 ? null : await Task.Run(() => PdfHighlights.Locate(_path, password, pages.Texts, found, cancellation), cancellation);
+            cancellation.ThrowIfCancellationRequested();
             _matches = found;
+            _boxes = boxes;
             _searching = false;
+            if (boxes is not null && _renderer is null) await EnterFindViewAsync();
+            cancellation.ThrowIfCancellationRequested();
             UpdateFindControls();
             if (_matchIndex == -1) MoveMatch(1);
         }
@@ -294,7 +311,50 @@ internal sealed partial class PdfView : UserControl
         if (_matches.Count == 0) return;
         _matchIndex = (_matchIndex + direction + _matches.Count) % _matches.Count;
         UpdateFindControls();
+        _renderer?.Highlight(_boxes, _matches, _matchIndex);
         GoToPage(_matches[_matchIndex].Page);
+        if (_renderer is not null && _boxes is { } boxes && _matchIndex < boxes.Count && boxes[_matchIndex].Count > 0)
+        {
+            _renderer.Reveal(_matches[_matchIndex].Page, boxes[_matchIndex][0]);
+        }
+    }
+
+    /// <summary>Draws an unlocked file's pages with Windows.Data.Pdf so its
+    /// matches can be highlighted (the viewer can't show them).</summary>
+    private async Task EnterFindViewAsync()
+    {
+        if (_renderer is not null || _locked) return;
+        Windows.Data.Pdf.PdfDocument document;
+        try
+        {
+            var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(_path);
+            document = await Windows.Data.Pdf.PdfDocument.LoadFromFileAsync(file);
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return;
+        }
+        if (_renderer is not null) return;
+        _findView = true;
+        _renderer = new PageRenderer(document, page => _page.Value = page);
+        _hint.Text = "Showing highlighted matches. Clear Find in PDF to return to the reader.";
+        _surface.Children.Clear();
+        _surface.Children.Add(_renderer.View);
+    }
+
+    /// <summary>Back to the viewer once the search is cleared.</summary>
+    private async Task LeaveFindViewAsync()
+    {
+        if (!_findView) return;
+        _findView = false;
+        _renderer?.Release();
+        _renderer = null;
+        _hint.Text = "Zoom, highlighted search (Ctrl+F) and printing are in the reader's toolbar.";
+        _surface.Children.Clear();
+        _surface.Children.Add(_view);
+        await Task.CompletedTask;
+        var number = ((int)Math.Max(1, double.IsNaN(_page.Value) ? 1 : _page.Value)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        _core?.Navigate(_uri + "?page=" + number + "#page=" + number);
     }
 
     private void UpdateFindControls()
@@ -340,6 +400,10 @@ internal sealed partial class PdfView : UserControl
         private readonly List<Border> _frames = [];
         private readonly HashSet<int> _rendered = [];
         private readonly HashSet<int> _rendering = [];
+        private readonly List<Canvas> _overlays = [];
+        private List<List<PdfBox>>? _boxes;
+        private List<PdfMatch> _matches = [];
+        private int _current = -1;
         private bool _released;
 
         public PageRenderer(Windows.Data.Pdf.PdfDocument document, Action<int> pageChanged)
@@ -358,6 +422,9 @@ internal sealed partial class PdfView : UserControl
                     BorderThickness = new Thickness(1),
                 };
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(frame, "Page " + (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                var overlay = new Canvas { IsHitTestVisible = false };
+                frame.Child = Layer(null, overlay);
+                _overlays.Add(overlay);
                 _frames.Add(frame);
                 _pages.Children.Add(frame);
             }
@@ -391,6 +458,62 @@ internal sealed partial class PdfView : UserControl
             foreach (var frame in _frames) frame.Child = null;
         }
 
+        /// <summary>A page: its rendered image (when in view) under the highlights.</summary>
+        private static Grid Layer(UIElement? image, Canvas overlay)
+        {
+            var grid = new Grid();
+            if (image is not null) grid.Children.Add(image);
+            grid.Children.Add(overlay);
+            return grid;
+        }
+
+        /// <summary>Highlights every match; <paramref name="current"/> stronger.</summary>
+        public void Highlight(List<List<PdfBox>>? boxes, List<PdfMatch> matches, int current)
+        {
+            _boxes = boxes;
+            _matches = matches;
+            _current = current;
+            for (var index = 0; index < _overlays.Count; index++) Draw(index);
+        }
+
+        /// <summary>Scrolls so a highlighted match is in view.</summary>
+        public void Reveal(int page, PdfBox box)
+        {
+            if (page < 1 || page > _frames.Count) return;
+            View.UpdateLayout();
+            var frame = _frames[page - 1];
+            var top = frame.TransformToVisual(_pages).TransformPoint(default).Y + box.Top * frame.Height;
+            View.ChangeView(null, Math.Max(0, (top - 80) * View.ZoomFactor), null, disableAnimation: true);
+        }
+
+        private void Draw(int index)
+        {
+            var overlay = _overlays[index];
+            overlay.Children.Clear();
+            if (_boxes is null) return;
+            var frame = _frames[index];
+            for (var match = 0; match < _matches.Count && match < _boxes.Count; match++)
+            {
+                if (_matches[match].Page != index + 1) continue;
+                var current = match == _current;
+                foreach (var box in _boxes[match])
+                {
+                    var mark = new Microsoft.UI.Xaml.Shapes.Rectangle
+                    {
+                        Width = Math.Max(2, box.Width * frame.Width) + 2,
+                        Height = Math.Max(2, box.Height * frame.Height) + 2,
+                        Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(current ? Windows.UI.Color.FromArgb(0x80, 0xFF, 0x9F, 0x0A) : Windows.UI.Color.FromArgb(0x60, 0xFF, 0xE0, 0x30)),
+                        RadiusX = 2,
+                        RadiusY = 2,
+                    };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(mark, current ? "Current match" : "Match");
+                    Canvas.SetLeft(mark, box.Left * frame.Width - 1);
+                    Canvas.SetTop(mark, box.Top * frame.Height - 1);
+                    overlay.Children.Add(mark);
+                }
+            }
+        }
+
         private void Refresh()
         {
             if (_released || _frames.Count == 0) return;
@@ -405,10 +528,18 @@ internal sealed partial class PdfView : UserControl
                 var visible = y + height >= top - 1200 && y <= bottom + 1200;
                 if (first == -1 && y + height > top + 1) first = index;
                 if (visible) LinkUi.Fire(RenderAsync(index));
-                else if (_rendered.Remove(index)) _frames[index].Child = null;
+                else if (_rendered.Remove(index)) _frames[index].Child = Layer(null, Detach(index));
                 y += height + Gap;
             }
             if (first >= 0) _pageChanged(first + 1);
+        }
+
+        /// <summary>The page's highlight layer, taken out of its old frame content.</summary>
+        private Canvas Detach(int index)
+        {
+            var overlay = _overlays[index];
+            if (overlay.Parent is Panel parent) parent.Children.Remove(overlay);
+            return overlay;
         }
 
         private async Task RenderAsync(int index)
@@ -425,7 +556,7 @@ internal sealed partial class PdfView : UserControl
                 stream.Seek(0);
                 await bitmap.SetSourceAsync(stream);
                 if (_released) return;
-                _frames[index].Child = new Image { Source = bitmap, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
+                _frames[index].Child = Layer(new Image { Source = bitmap, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform }, Detach(index));
                 _rendered.Add(index);
             }
             catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or ArgumentException)

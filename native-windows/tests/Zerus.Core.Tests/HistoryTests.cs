@@ -470,6 +470,59 @@ public sealed class HistoryTests : IDisposable
         Assert.True(File.Exists(Full(stray)), "Unrelated blobs wait for explicit cleanup");
     }
 
+    /// <summary>Automatic retention during saves reads this PC's recovery
+    /// drafts like metadata (<c>historyRecoveryDrafts</c>): an image a draft
+    /// names survives pruning, an unreadable draft keeps every image, and
+    /// without drafts the orphan is collected.</summary>
+    [Theory]
+    [InlineData("named")]
+    [InlineData("unreadable")]
+    [InlineData("none")]
+    public void AutomaticRetentionKeepsImagesNamedByRecoveryDraftsAndEverythingWhenADraftIsUnreadable(string draft)
+    {
+        Settings(true, 1);
+        var image = Encoding.UTF8.GetBytes("pixels " + draft);
+        WriteBytes("assets/live.png", image);
+        const string header = "---\nzerus-id: draft-note\n---\n# Note\n";
+        Write("Note.md", header + "![](assets/live.png)\n");
+        foreach (var value in new[] { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight" })
+        {
+            Save("Note.md", header + "![](assets/live.png)\n" + value + "\n");
+        }
+        var imageBlob = ".zerus/history/blobs/" + Hash(image);
+        Assert.True(File.Exists(Full(imageBlob)));
+        var folder = Path.Combine(_root + "-device", "TaskDrafts");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            if (draft == "named") File.WriteAllText(Path.Combine(folder, "task.json"), "{\"notes\":\"![](.zerus/history/blobs/" + Hash(image) + ")\"}");
+            if (draft == "unreadable") File.WriteAllBytes(Path.Combine(folder, "task.json"), [0x7B, 0xFF, 0xFE]);
+            using (HistoryMaintenance.UseDraftFoldersForTest(folder, Path.Combine(_root + "-device", "Drafts")))
+            {
+                var removed = 0;
+                foreach (var value in new[] { "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen" })
+                {
+                    removed += Save("Note.md", header + value + "\n").RemovedBlobs;
+                }
+                Assert.DoesNotContain(Records("draft-note").Values, bytes => Encoding.UTF8.GetString(bytes).Contains(Hash(image), StringComparison.Ordinal));
+                Assert.Equal(draft == "none", !File.Exists(Full(imageBlob)));
+                Assert.Equal(draft == "none" ? 1 : 0, removed);
+                if (draft == "named")
+                {
+                    // A reviewed cleanup reads the same drafts, and refuses once they change.
+                    var cleanup = HistoryMaintenance.PrepareCleanup(_root);
+                    Assert.DoesNotContain(imageBlob, cleanup.RemovedBlobs);
+                    File.WriteAllText(Path.Combine(folder, "later.json"), "{}");
+                    Assert.Throws<HistoryException>(() => HistoryMaintenance.Apply(_root, cleanup));
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(_root + "-device", recursive: true);
+        }
+    }
+
     [Fact]
     public void ImmediateVaultRetentionPrunesOrphansAndTrashWhileProtectingKeptSharedLiveRevisionAndRecoveryImages()
     {
@@ -562,6 +615,46 @@ public sealed class HistoryTests : IDisposable
         Assert.False(File.Exists(Full(unused)));
     }
 
+    /// <summary>MacHistoryManagementTests: recovery drafts on this device
+    /// protect the images they name, an unreadable draft protects all, and
+    /// a changed capture is detected.</summary>
+    [Fact]
+    public void RecoveryDraftsOnThisPcProtectNamedHistoryImagesAndUnreadableDraftsProtectAll()
+    {
+        Write("Note.md", "# Note\nCurrent\n");
+        var named = Blob("private draft image");
+        var other = Blob("unused image");
+        var drafts = Path.Combine(_root + "-drafts", "Drafts");
+        var external = Path.Combine(_root + "-drafts", "ExternalNotes", "Drafts");
+        Directory.CreateDirectory(drafts);
+        Directory.CreateDirectory(external);
+        try
+        {
+            File.WriteAllText(Path.Combine(drafts, "draft.json"), "{\"body\":\"![x](" + named + ")\"}");
+            File.WriteAllText(Path.Combine(external, "other.txt"), other);
+            var capture = HistoryMaintenance.CaptureDrafts([drafts, external, Path.Combine(_root + "-drafts", "Missing")]);
+            Assert.Single(capture);
+            var plan = HistoryMaintenance.ProtectDrafts(HistoryMaintenance.PrepareCleanup(_root), capture);
+            Assert.Equal([other], plan.RemovedBlobs);
+            Assert.Contains("1 history image file remains protected by recovery drafts on this PC.", plan.Warnings);
+            File.WriteAllBytes(Path.Combine(external, "opaque.json"), [0xFF, 0xFE, 0x00]);
+            var changed = HistoryMaintenance.CaptureDrafts([drafts, external]);
+            Assert.False(HistoryMaintenance.SameDrafts(capture, changed));
+            Assert.True(HistoryMaintenance.SameDrafts(changed, HistoryMaintenance.CaptureDrafts([drafts, external])));
+            var opaque = HistoryMaintenance.ProtectDrafts(HistoryMaintenance.PrepareCleanup(_root), changed);
+            Assert.Empty(opaque.RemovedBlobs);
+            Assert.False(opaque.HasChanges);
+            Assert.Contains("An unreadable recovery draft on this PC keeps all history images protected.", opaque.Warnings);
+            HistoryMaintenance.Apply(_root, plan);
+            Assert.Equal("private draft image", Read(named));
+            Assert.False(File.Exists(Full(other)));
+        }
+        finally
+        {
+            Directory.Delete(_root + "-drafts", recursive: true);
+        }
+    }
+
     // ---- MacHistoryDifferenceTests ----
 
     [Fact]
@@ -582,6 +675,30 @@ public sealed class HistoryTests : IDisposable
         }
         var highlight = HistoryDifference.Highlight("Status: 🧑🏽‍💻 café done", "Status: 🧑🏽‍🎨 tea done");
         Assert.Equal(new HistoryHighlight("Status: ", "🧑🏽‍💻 café", " done"), highlight);
+    }
+
+    [Fact]
+    public void RowHighlightsPairAChangedLineWithItsNeighbourChangedTheOtherWay()
+    {
+        // Added "b2" sits next to removed "b1" (the LCS prefers additions on ties): each highlights against the other.
+        var report = HistoryDifference.Compare("a\nkeep b1 end\nc\nonly gone\nd", "a\nkeep b2 end\nc\nd\nnew");
+        var kinds = report.Lines.Select(line => (line.Kind, line.Text, line.Before, line.After)).ToList();
+        Assert.Equal(
+        [
+            (HistoryDifferenceKind.Same, "a", (int?)1, (int?)1),
+            (HistoryDifferenceKind.Added, "keep b2 end", null, 2),
+            (HistoryDifferenceKind.Removed, "keep b1 end", 2, null),
+            (HistoryDifferenceKind.Same, "c", 3, 3),
+            (HistoryDifferenceKind.Removed, "only gone", 4, null),
+            (HistoryDifferenceKind.Same, "d", 5, 4),
+            (HistoryDifferenceKind.Added, "new", null, 5),
+        ], kinds);
+        Assert.Equal(new HistoryHighlight("keep b", "2", " end"), HistoryDifference.RowHighlight(report, 1));
+        Assert.Equal(new HistoryHighlight("keep b", "1", " end"), HistoryDifference.RowHighlight(report, 2));
+        Assert.Null(HistoryDifference.RowHighlight(report, 0));
+        Assert.Null(HistoryDifference.RowHighlight(report, 4));
+        Assert.Null(HistoryDifference.RowHighlight(report, 6));
+        Assert.Null(HistoryDifference.Counterpart(report, 99));
     }
 
     [Fact]

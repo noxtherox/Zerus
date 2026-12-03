@@ -38,13 +38,48 @@ public sealed partial class MainWindow
         SettingsWindow.ShowSingle();
     }
 
+    /// <summary>Why settings.json couldn't be used at launch (AppSettings.LoadIssue).</summary>
+    private string? _settingsIssue;
+
+    private void ShowSettingsIssue(bool keep = false)
+    {
+        if (_settingsIssue is not { } issue) return;
+        ShowStatus(InfoBarSeverity.Warning, "Settings couldn't be read", issue);
+        if (!keep) _settingsIssue = null;
+    }
+
+    /// <summary>True while a window showing <paramref name="root"/> is opening
+    /// another vault (its library, which Settings reads, is about to change)
+    /// or is busy with a vault operation or closing (<see cref="WindowBusy"/>).</summary>
+    internal static bool IsVaultBusy(string root) =>
+        App.OpenWindows.OfType<MainWindow>().Any(window => (window.Loading.IsActive || window.WindowBusy)
+            && window._library is { } library && string.Equals(library.Root, root, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Ctrl+, (also ZERUS_TEST_SIDEBAR=shortcut-settings).</summary>
+    private void OpenSettingsShortcut() => Settings_Click(this, new RoutedEventArgs());
+
     private void InitializePreferences()
     {
-        SettingsButton.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator
+        // Window-wide (on the content root, not the sidebar's Settings button,
+        // which is collapsed with the sidebar): Ctrl+, like Settings on macOS (⌘,).
+        if (Content is UIElement shortcutRoot)
         {
-            Modifiers = Windows.System.VirtualKeyModifiers.Control,
-            Key = (Windows.System.VirtualKey)188, // VK_OEM_COMMA: Ctrl+, like Settings on macOS (⌘,)
-        });
+            var settings = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
+            {
+                Modifiers = Windows.System.VirtualKeyModifiers.Control,
+                Key = (Windows.System.VirtualKey)188, // VK_OEM_COMMA
+            };
+            settings.Invoked += (_, args) =>
+            {
+                args.Handled = true;
+                OpenSettingsShortcut();
+            };
+            shortcutRoot.KeyboardAccelerators.Add(settings);
+        }
+        // Shown now (welcome screen) and again once the vault is shown, whose
+        // status reset would otherwise hide it (ShowSettingsIssue from VaultOpened).
+        _settingsIssue = AppSettings.TakeLoadIssue();
+        ShowSettingsIssue(keep: true);
         AppSettings.Changed += OnPreferencesChanged;
         Closed += (_, _) => AppSettings.Changed -= OnPreferencesChanged;
         // Interface zoom scales everything below the drawn title bar (row 0).

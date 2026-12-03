@@ -212,15 +212,26 @@ public static class InlineMarkdown
                 continue;
             }
 
-            if (c == '<' && string.CompareOrdinal(s, i, "<u>", 0, 3) == 0)
+            // Inline HTML the Apple apps write and read (NativeInlineHTML.paired):
+            // <u>, <b>/<strong>, <i>/<em>, <s>/<del>/<strike> and <br>.
+            if (c == '<' && HtmlTag(s, i, end) is { } tag)
             {
-                var close = s.IndexOf("</u>", i + 3, end - i - 3, StringComparison.Ordinal);
-                if (close > i + 3)
+                if (tag.Style == InlineStyle.None)
                 {
                     Flush();
-                    found?.Add(new Construct(i, i + 3, close, close + 4, ConstructKind.Marked, null));
-                    Scan(s, i + 3, close, style | InlineStyle.Underline, runs, found);
-                    i = close + 4;
+                    found?.Add(new Construct(i, i, i, tag.OpenEnd, ConstructKind.Atomic, null));
+                    runs.Add(new InlineRun("\n", style, null, [i]));
+                    i = tag.OpenEnd;
+                    continue;
+                }
+                var closing = "</" + tag.Name + ">";
+                var close = s.IndexOf(closing, tag.OpenEnd, end - tag.OpenEnd, StringComparison.OrdinalIgnoreCase);
+                if (close > tag.OpenEnd)
+                {
+                    Flush();
+                    found?.Add(new Construct(i, tag.OpenEnd, close, close + closing.Length, ConstructKind.Marked, null));
+                    Scan(s, tag.OpenEnd, close, style | tag.Style, runs, found);
+                    i = close + closing.Length;
                     continue;
                 }
             }
@@ -280,6 +291,30 @@ public static class InlineMarkdown
             i++;
         }
         Flush();
+    }
+
+    private readonly record struct HtmlSpan(string Name, InlineStyle Style, int OpenEnd);
+
+    /// <summary>An opening formatting tag or a <c>&lt;br&gt;</c> at
+    /// <paramref name="open"/> (case-insensitive, no attributes); a line
+    /// break has no style.</summary>
+    private static HtmlSpan? HtmlTag(string s, int open, int end)
+    {
+        var limit = Math.Min(end, open + 9);
+        if (limit <= open + 1) return null;
+        var close = s.IndexOf('>', open + 1, limit - open - 1);
+        if (close < 0) return null;
+        var name = s[(open + 1)..close].ToLowerInvariant();
+        if (name is "br" or "br/" or "br /") return new HtmlSpan("br", InlineStyle.None, close + 1);
+        InlineStyle? style = name switch
+        {
+            "u" => InlineStyle.Underline,
+            "b" or "strong" => InlineStyle.Bold,
+            "i" or "em" => InlineStyle.Italic,
+            "s" or "del" or "strike" => InlineStyle.Strike,
+            _ => null,
+        };
+        return style is { } found ? new HtmlSpan(name, found, close + 1) : null;
     }
 
     private readonly record struct LinkSpan(int LabelStart, int LabelEnd, string Url, int End);

@@ -1248,43 +1248,11 @@ internal static partial class MoveMarkdown
 
         // ---- Title heading (NativeNoteRename.content) ----
 
-        public (int FirstLine, int LastLine)? FirstTitleHeading()
-        {
-            // U+0085/U+2028/U+2029 are ordinary characters to cmark, so the
-            // line numbers returned here are cmark's; the caller maps them to
-            // NSString lines exactly as NativeNoteRename.content does.
-            for (var index = 0; index < _lines.Count; index++)
-            {
-                var content = LineText(_text, _lines[index]);
-                if (_uncertainLine[index])
-                {
-                    if (AtxTitle().IsMatch(content) || SetextTitle().IsMatch(content)) throw Unsupported();
-                    continue;
-                }
-                if (_kinds[index] != LineKind.Heading)
-                {
-                    continue;
-                }
-                if (AtxTitle().Match(content) is { Success: true } atx)
-                {
-                    if (atx.Groups[1].Length > 0 && _containerBefore[index]) throw Unsupported();
-                    return (index, index);
-                }
-                if (!SetextTitle().IsMatch(content))
-                {
-                    continue;
-                }
-                var first = index - 1;
-                while (first > 0 && _kinds[first - 1] == LineKind.Text) first--;
-                for (var line = first; line < index; line++)
-                {
-                    var text = LineText(_text, _lines[line]);
-                    if (_containerBefore[line] || ContainerMarker().IsMatch(text) || Definition().IsMatch(text.TrimStart(' '))) throw Unsupported();
-                }
-                return (first, index);
-            }
-            return null;
-        }
+        /// <remarks>U+0085/U+2028/U+2029 are ordinary characters to cmark,
+        /// so the line numbers returned here are cmark's; the caller maps
+        /// them to NSString lines exactly as NativeNoteRename.content does.
+        /// </remarks>
+        public (int FirstLine, int LastLine)? FirstTitleHeading() => BlockTitle();
 
         private static NoteOperationException Unsupported() =>
             new("This note’s title uses Markdown that Zerus on Windows can’t rename safely yet. Rename it in Zerus on Mac or iPhone for now.");
@@ -1302,14 +1270,8 @@ internal static partial class MoveMarkdown
     [GeneratedRegex(@"^ {0,3}#{1,6}(?:[ \t]|$)")]
     private static partial Regex AtxHeading();
 
-    [GeneratedRegex(@"^( {0,3})#(?:[ \t]|$)")]
-    private static partial Regex AtxTitle();
-
     [GeneratedRegex(@"^ {0,3}=+[ \t]*$")]
     private static partial Regex SetextUnderline();
-
-    [GeneratedRegex(@"^ {0,3}=+[ \t]*$")]
-    private static partial Regex SetextTitle();
 
     [GeneratedRegex(@"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")]
     private static partial Regex ThematicBreak();

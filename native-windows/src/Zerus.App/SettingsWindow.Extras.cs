@@ -447,33 +447,6 @@ internal sealed partial class SettingsWindow
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
-    /// <summary>Changed lines only: removed in red with "−", added in green with "+".</summary>
-    private static StackPanel Difference(string before, string after)
-    {
-        var old = before.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        var now = after.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        var lines = new StackPanel();
-        var start = 0;
-        while (start < old.Length && start < now.Length && old[start] == now[start]) start++;
-        var endOld = old.Length - 1;
-        var endNew = now.Length - 1;
-        while (endOld >= start && endNew >= start && old[endOld] == now[endNew])
-        {
-            endOld--;
-            endNew--;
-        }
-        TextBlock Line(string prefix, string text, Windows.UI.Color? color) => new()
-        {
-            Text = prefix + text,
-            FontFamily = new FontFamily("Consolas"),
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = true,
-            Foreground = color is { } value ? new SolidColorBrush(value) : ThemeBrush("TextFillColorSecondaryBrush"),
-        };
-        for (var i = Math.Max(0, start - 2); i < start; i++) lines.Children.Add(Line("  ", old[i], null));
-        for (var i = start; i <= endOld; i++) lines.Children.Add(Line("− ", old[i], Windows.UI.Color.FromArgb(255, 0xC4, 0x2B, 0x1C)));
-        for (var i = start; i <= endNew; i++) lines.Children.Add(Line("+ ", now[i], Windows.UI.Color.FromArgb(255, 0x10, 0x7C, 0x10)));
-        return lines;
-    }
+    /// <summary>The full line comparison (MacHistoryDifferenceView).</summary>
+    private static DifferenceView Difference(string before, string after) => new(before, after);
 }

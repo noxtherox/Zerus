@@ -43,43 +43,9 @@ internal static class BulkUi
         IsTextSelectionEnabled = true,
     };
 
-    /// <summary>A path with an expandable line diff (MacHistoryDifferenceView).</summary>
-    public static Expander Difference(string title, string before, string after)
-    {
-        var text = new RichTextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12 };
-        var paragraph = new Paragraph();
-        var report = HistoryDifference.Compare(before, after);
-        var shown = 0;
-        foreach (var line in report.Lines)
-        {
-            if (line.Kind == HistoryDifferenceKind.Same && report.Lines.Count > 60)
-            {
-                continue;
-            }
-            if (++shown > 400)
-            {
-                paragraph.Inlines.Add(new Run { Text = "…" });
-                break;
-            }
-            var run = new Run { Text = (line.Kind switch { HistoryDifferenceKind.Added => "+ ", HistoryDifferenceKind.Removed => "− ", _ => "  " }) + line.Text + "\n" };
-            if (line.Kind == HistoryDifferenceKind.Added) run.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x2F, 0x9E, 0x63));
-            if (line.Kind == HistoryDifferenceKind.Removed) run.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xD8, 0x4B, 0x40));
-            if (line.Kind == HistoryDifferenceKind.Same) run.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0x90, 0x80, 0x80, 0x80));
-            paragraph.Inlines.Add(run);
-        }
-        if (shown == 0)
-        {
-            paragraph.Inlines.Add(new Run { Text = before.Length == 0 ? "New file." : after.Length == 0 ? "Removed." : "No line changes." });
-        }
-        text.Blocks.Add(paragraph);
-        return new Expander
-        {
-            Header = title,
-            Content = text,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-        };
-    }
+    /// <summary>A path with an expandable line diff (MacHistoryDifferenceView):
+    /// every line, numbered, with in-line highlights.</summary>
+    public static Expander Difference(string title, string before, string after) => DifferenceView.Expandable(title, before, after);
 
     public static ScrollViewer Scroll(UIElement content, double maxHeight) => new()
     {

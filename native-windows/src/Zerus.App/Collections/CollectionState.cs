@@ -53,6 +53,16 @@ internal sealed class CollectionController(string root)
 
     public static NoteSort Preferred => CollectionFilters.Preferred(AppSettings.Current.DefaultSort);
 
+    /// <summary>The default sort changed (<c>MacWorkspace.adoptPreferredSort</c>):
+    /// a smart collection showing the previous default switches to the new
+    /// one. Folder views keep the sort saved in the vault. True when changed.</summary>
+    public bool AdoptPreferredSort(NoteSort previous, NoteSort next)
+    {
+        if (IsFolder || previous == next || Filters.Sort != previous) return false;
+        Filters.Sort = next;
+        return true;
+    }
+
     /// <summary>The quick filter text last used in this collection on this PC.</summary>
     public string Query => CollectionPrefs.Get(Root, Key)?.Query ?? string.Empty;
 
@@ -476,6 +486,36 @@ internal static class CollectionPrefs
 
     public static StoredFilters? Get(string root, string key) =>
         State.TryGetValue(root, out var vault) && vault.TryGetValue(key, out var stored) ? stored : null;
+
+    /// <summary><c>adoptPreferredSort</c>: smart collections ("view:" keys)
+    /// stored with the previous default sort follow the default again.</summary>
+    public static void AdoptPreferredSort(NoteSort previous)
+    {
+        var changed = false;
+        foreach (var vault in State.Values)
+        {
+            foreach (var (key, stored) in vault)
+            {
+                if (key.StartsWith("view:", StringComparison.Ordinal) && stored.Sort == (int)previous)
+                {
+                    stored.Sort = null;
+                    changed = true;
+                }
+            }
+        }
+        if (changed && FilePath is { } path)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                NoteEdit.AtomicWrite(path, JsonSerializer.Serialize(State, CollectionJsonContext.Default.DictionaryStringDictionaryStringStoredFilters), expectedRevision: null);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Device-local view state is a convenience.
+            }
+        }
+    }
 
     public static void Set(string root, string key, StoredFilters filters)
     {

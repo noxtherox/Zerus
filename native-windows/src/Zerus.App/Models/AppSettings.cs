@@ -57,6 +57,8 @@ public sealed partial class AppSettings
     public static readonly double[] ParagraphSpacings = [0, 0.25, 0.5, 0.75, 1, 1.5];
     public static readonly int[] TextSizes = [80, 90, 100, 110, 125, 150];
     public static readonly int[] NoteWidths = [100, 85, 75, 60];
+    private static readonly string[] Appearances = ["system", "light", "dark"];
+    private static readonly string[] NoteFonts = ["system", "serif", "rounded"];
 
     private static AppSettings? _current;
 
@@ -83,23 +85,70 @@ public sealed partial class AppSettings
         "WinUI",
         "settings.json");
 
+    /// <summary>Why settings.json couldn't be used at launch (shown once in a
+    /// main window); null when it was fine or missing.</summary>
+    public static string? LoadIssue { get; private set; }
+
+    /// <summary>The unreadable file couldn't be copied aside: saving would
+    /// destroy it, so <see cref="Save"/> writes nothing this session.</summary>
+    public static bool SaveBlocked { get; private set; }
+
+    /// <summary>Hands the launch issue to the first window that shows it.</summary>
+    public static string? TakeLoadIssue()
+    {
+        var issue = LoadIssue;
+        LoadIssue = null;
+        return issue;
+    }
+
     public static AppSettings Load()
     {
-        try
+        // Automation without a scratch file never writes next to the real settings.
+        if (App.Automation && TestPath is null)
         {
-            return File.Exists(FilePath)
-                ? JsonSerializer.Deserialize(File.ReadAllText(FilePath), AppJsonContext.Default.AppSettings) ?? new()
-                : new();
+            try
+            {
+                return (File.Exists(FilePath) ? JsonSerializer.Deserialize(File.ReadAllText(FilePath), AppJsonContext.Default.AppSettings) : null)?.Normalized() ?? new();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            {
+                return new();
+            }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return new();
-        }
+        // An unreadable file is copied aside before defaults are used, never silently overwritten.
+        var read = PreferenceFile.Read(FilePath, text => JsonSerializer.Deserialize(text, AppJsonContext.Default.AppSettings), DateTimeOffset.Now);
+        LoadIssue = read.Issue;
+        SaveBlocked = read.SaveBlocked;
+        return read.Value?.Normalized() ?? new();
+    }
+
+    /// <summary>Clamps stored values to the choices the Mac offers
+    /// (MacNoteLayout.widths, MacInterfaceZoom/MacInterfaceText.options,
+    /// MacTypography.nearest, MacNumericDateFormat.validated, NativeNoteSort
+    /// fallback), so a hand-edited or older file can't break layout.</summary>
+    public AppSettings Normalized()
+    {
+        Appearance = PreferenceFile.Choice(Appearance, Appearances, "light");
+        DefaultSort = PreferenceFile.Choice(DefaultSort, NoteSorts, "Newest");
+        DateFormat = PreferenceFile.Choice(DateFormat, DateFormats, "DD/MM/YYYY");
+        NoteFont = PreferenceFile.Choice(NoteFont, NoteFonts, "system");
+        LineHeight = PreferenceFile.Nearest(LineHeight, LineHeights, 1.5);
+        ParagraphSpacing = PreferenceFile.Nearest(ParagraphSpacing, ParagraphSpacings, 0.5);
+        NoteTextSize = PreferenceFile.Choice(NoteTextSize, TextSizes, 100);
+        NoteWidth = PreferenceFile.Choice(NoteWidth, NoteWidths, 100);
+        NoteAlignment = NoteAlignment == "left" ? "left" : "center";
+        LinkOption = LinkOption == "web" ? "web" : "note";
+        HiddenSidebarItems ??= string.Empty;
+        InterfaceZoom = PreferenceFile.Choice(InterfaceZoom, ZoomOptions, 100);
+        InterfaceTextSize = PreferenceFile.Choice(InterfaceTextSize, ZoomOptions, 100);
+        NoteFirstLineIndent = PreferenceFile.Nearest(NoteFirstLineIndent, FirstLineIndents, 0);
+        NoteHeadingSpacing = PreferenceFile.Nearest(NoteHeadingSpacing, HeadingSpacings, 0);
+        return this;
     }
 
     public void Save()
     {
-        if (App.Automation && TestPath is null)
+        if ((App.Automation && TestPath is null) || SaveBlocked)
         {
             return;
         }

@@ -11,12 +11,13 @@ namespace Zerus.Core.Links;
 /// parse and serialize with the WHATWG URL Standard (the <c>WebURL</c>
 /// package). Only <c>http</c>/<c>https</c> addresses with a host are valid.
 /// <para>
-/// The WHATWG parser is reimplemented for everything an ASCII web address can
-/// contain: userinfo, dotted and numeric IPv4 hosts, IPv6 literals,
-/// percent-encoded ASCII hosts, ports, dot segments, backslashes and the
-/// path/query/fragment percent-encode sets. Inputs whose result could differ
-/// between URL Standard revisions or needs IDNA (hosts that are or decode to
-/// non-ASCII text, <c>xn--</c> labels, <c>^</c> in a path) throw
+/// The WHATWG parser is reimplemented as WebURL 0.4.2 runs it: userinfo,
+/// dotted and numeric IPv4 hosts, IPv6 literals, percent-encoded hosts,
+/// ports, dot segments, backslashes and the path/query/fragment
+/// percent-encode sets. Non-ASCII hosts and <c>xn--</c> labels go through
+/// <see cref="WebIdna"/>, a port of WebURL's UTS #46 processing with its own
+/// Unicode 14 tables. Text the Mac can never receive (a lone UTF-16
+/// surrogate) or that the Windows normalizer rejects throws
 /// <see cref="NoteOperationException"/> instead of being guessed.
 /// </para>
 /// </summary>
@@ -167,10 +168,6 @@ public static partial class WebAddress
                 }
                 else
                 {
-                    if (buffer.Contains('^', StringComparison.Ordinal))
-                    {
-                        throw new NoteOperationException(Unsupported);
-                    }
                     segments.Add(Encode(buffer, PathSet));
                 }
             }
@@ -196,45 +193,89 @@ public static partial class WebAddress
     private static bool IsDoubleDot(string value) =>
         value is ".." || value.Equals(".%2e", StringComparison.OrdinalIgnoreCase) || value.Equals("%2e.", StringComparison.OrdinalIgnoreCase) || value.Equals("%2e%2e", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The host parser for special URLs restricted to ASCII text:
-    /// domains are lowercased, numeric hosts go through the IPv4 parser.</summary>
+    /// <summary>WebURL's host parser for special URLs: percent-decode, scan
+    /// the bytes, then lowercase a plain ASCII domain, parse a numeric one as
+    /// IPv4, or run IDNA on non-ASCII text and <c>xn--</c> labels and scan
+    /// its output the same way.</summary>
     private static string? ParseHost(string text)
     {
         if (text.StartsWith('['))
         {
             return text.EndsWith(']') && IPv6(text[1..^1]) is { } address ? "[" + address + "]" : null;
         }
-        if (text.Any(c => c > '\u007F'))
+        byte[] bytes;
+        try
         {
-            // IDNA (UTS #46) is not reproduced.
+            bytes = new UTF8Encoding(false, true).GetBytes(text);
+        }
+        catch (EncoderFallbackException)
+        {
             throw new NoteOperationException(Unsupported);
         }
-        if (text.Contains('%', StringComparison.Ordinal))
+        if (Array.IndexOf(bytes, (byte)'%') >= 0)
         {
-            // The host is percent-decoded before domain to ASCII; an ASCII
-            // result takes the same path as typed ASCII (lowercased, then
-            // checked for forbidden code points such as a remaining '%').
-            var decoded = PercentDecode(text);
-            if (decoded.Any(b => b > 0x7F))
+            bytes = PercentDecode(bytes);
+        }
+        switch (ScanHost(bytes))
+        {
+            case HostScan.Forbidden:
+                return null;
+            case HostScan.EndsInNumber:
+                return IPv4(Encoding.ASCII.GetString(bytes));
+            case HostScan.Domain when !HasPunycodeLabel(bytes):
+                return Encoding.ASCII.GetString(bytes).ToLowerInvariant();
+        }
+        string? normalized;
+        try
+        {
+            normalized = WebIdna.ToAscii(bytes);
+        }
+        catch (NotSupportedException)
+        {
+            throw new NoteOperationException(Unsupported);
+        }
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return null;
+        }
+        var ascii = Encoding.ASCII.GetBytes(normalized);
+        return ScanHost(ascii) switch
+        {
+            HostScan.Domain => normalized,
+            HostScan.EndsInNumber => IPv4(normalized),
+            _ => null,
+        };
+    }
+
+    private enum HostScan { Domain, EndsInNumber, NotAscii, Forbidden }
+
+    /// <summary>WebURL <c>_scanSpecialHostname</c>: the first non-ASCII byte
+    /// or forbidden domain code point decides, in byte order.</summary>
+    private static HostScan ScanHost(byte[] bytes)
+    {
+        foreach (var b in bytes)
+        {
+            if (b > 0x7F) return HostScan.NotAscii;
+            if (b < 0x20 || b is (byte)' ' or (byte)'#' or (byte)'/' or (byte)':' or (byte)'<' or (byte)'>' or (byte)'?' or (byte)'@' or (byte)'[' or (byte)'\\' or (byte)']' or (byte)'^' or (byte)'|' or (byte)'%' or 0x7F)
             {
-                throw new NoteOperationException(Unsupported);
+                return HostScan.Forbidden;
             }
-            text = Encoding.ASCII.GetString(decoded);
         }
-        var domain = text.ToLowerInvariant();
-        if (domain.Split('.').Any(label => label.StartsWith("xn--", StringComparison.Ordinal)))
+        return EndsInNumber(Encoding.ASCII.GetString(bytes)) ? HostScan.EndsInNumber : HostScan.Domain;
+    }
+
+    /// <summary>WebURL <c>hasIDNAPrefix</c> on the host or any label after a
+    /// dot: <c>xn--</c> in any letter case.</summary>
+    private static bool HasPunycodeLabel(byte[] bytes)
+    {
+        for (var index = 0; index + 4 <= bytes.Length; index++)
         {
-            throw new NoteOperationException(Unsupported);
+            if ((index == 0 || bytes[index - 1] == '.') && (bytes[index] | 0x20) == 'x' && (bytes[index + 1] | 0x20) == 'n' && bytes[index + 2] == '-' && bytes[index + 3] == '-')
+            {
+                return true;
+            }
         }
-        if (domain.Any(c => c < ' ' || c is ' ' or '#' or '/' or ':' or '<' or '>' or '?' or '@' or '[' or '\\' or ']' or '^' or '|' or '%' or '\u007F'))
-        {
-            return null;
-        }
-        if (domain.Length == 0)
-        {
-            return null;
-        }
-        return EndsInNumber(domain) ? IPv4(domain) : domain;
+        return false;
     }
 
     private static bool EndsInNumber(string domain)
@@ -309,9 +350,8 @@ public static partial class WebAddress
 
     /// <summary>The URL Standard percent-decode: <c>%XX</c> with two hex
     /// digits becomes that byte; anything else is kept.</summary>
-    private static byte[] PercentDecode(string text)
+    private static byte[] PercentDecode(byte[] bytes)
     {
-        var bytes = Encoding.UTF8.GetBytes(text);
         var output = new List<byte>(bytes.Length);
         for (var index = 0; index < bytes.Length; index++)
         {

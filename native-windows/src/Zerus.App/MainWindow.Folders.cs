@@ -191,6 +191,7 @@ public sealed partial class MainWindow
     private async Task NewNoteInAsync(string folder)
     {
         if (_library is not { } library) return;
+        using var busy = BeginBusy();
         try
         {
             var created = await Task.Run(() => NoteOperations.CreateNote(library.Root, folder));
@@ -238,6 +239,7 @@ public sealed partial class MainWindow
         var name = await AskForPathAsync("New folder", "Name", string.Empty, "Create",
             "Use / to create nested folders, e.g. Work/Projects. Hidden folders, assets, colons and backslashes are unavailable.");
         if (string.IsNullOrWhiteSpace(name)) return;
+        using var busy = BeginBusy();
         try
         {
             var path = FolderOperations.CleanForWindows(parent is null ? name : parent + "/" + name.Trim());
@@ -258,6 +260,7 @@ public sealed partial class MainWindow
         // Reviewed first (MacFolderReview): Bulk/FolderRenameDialog applies the reviewed plan.
         var plan = await Bulk.FolderRenameDialog.ShowAsync(Content.XamlRoot, library.Root, folder, () => SaveForBulkAsync("Couldn't rename the folder"));
         if (plan is null) return;
+        using var busy = BeginBusy();
         try
         {
             var target = plan.Destination;
@@ -291,6 +294,7 @@ public sealed partial class MainWindow
             RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
         };
         if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+        using var busy = BeginBusy();
         if (_session is { } session) await session.SaveAsync();
         try
         {
@@ -344,6 +348,7 @@ public sealed partial class MainWindow
             RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
         };
         if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+        using var busy = BeginBusy();
         try
         {
             if (_session is { } open && plan.DeletedNotes.Contains(open.RelativePath)) await CloseSessionAsync();
@@ -429,6 +434,7 @@ public sealed partial class MainWindow
             };
             if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
         }
+        using var busy = BeginBusy();
         try
         {
             await Task.Run(() =>

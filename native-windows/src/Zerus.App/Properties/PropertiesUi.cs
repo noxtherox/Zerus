@@ -110,35 +110,7 @@ internal static class PropertiesUi
         return panel;
     }
 
-    /// <summary>An expandable note row with its changed lines (MacHistoryDifferenceView).</summary>
-    public static Expander Difference(VaultFileChange change)
-    {
-        var text = new RichTextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap };
-        var expander = new Expander
-        {
-            Header = change.Path,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Content = text,
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(expander, change.Path);
-        expander.Expanding += (_, _) =>
-        {
-            if (text.Blocks.Count > 0) return;
-            var report = HistoryDifference.Compare(change.Before ?? string.Empty, change.After ?? string.Empty);
-            var paragraph = new Paragraph();
-            var shown = 0;
-            foreach (var line in report.Lines.Where(line => line.Kind != HistoryDifferenceKind.Same))
-            {
-                if (++shown > 400) break;
-                var run = new Run { Text = (line.Kind == HistoryDifferenceKind.Added ? "+ " : "− ") + line.Text };
-                run.Foreground = new SolidColorBrush(line.Kind == HistoryDifferenceKind.Added ? Microsoft.UI.Colors.SeaGreen : Microsoft.UI.Colors.IndianRed);
-                paragraph.Inlines.Add(run);
-                paragraph.Inlines.Add(new LineBreak());
-            }
-            if (shown == 0) paragraph.Inlines.Add(new Run { Text = "No line changes." });
-            text.Blocks.Add(paragraph);
-        };
-        return expander;
-    }
+    /// <summary>An expandable note row with its line comparison (MacHistoryDifferenceView).</summary>
+    public static Expander Difference(VaultFileChange change) =>
+        DifferenceView.Expandable(change.Path, change.Before ?? string.Empty, change.After ?? string.Empty);
 }

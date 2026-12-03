@@ -53,7 +53,8 @@ public sealed class HistoryMaintenancePlan
 /// <para>
 /// Windows cannot see the Mac's or iPhone's local recovery drafts, which the
 /// Apple apps also count as blob references; like an iPhone (which cannot see
-/// Mac drafts either) it collects blobs without them.
+/// Mac drafts either) it collects blobs without them. Drafts on this PC
+/// protect images in reviewed cleanups through <see cref="ProtectDrafts"/>.
 /// </para>
 /// </summary>
 public static partial class HistoryMaintenance
@@ -75,6 +76,10 @@ public static partial class HistoryMaintenance
         public required Dictionary<string, byte[]> Metadata { get; init; }
         public required List<Group> Groups { get; init; }
         public required HistoryConfiguration Configuration { get; init; }
+
+        /// <summary>This PC's recovery drafts (<c>localDrafts</c>), read as
+        /// references like metadata; empty when no folders are configured.</summary>
+        public IReadOnlyDictionary<string, byte[]> LocalDrafts { get; init; } = new Dictionary<string, byte[]>();
 
         public IEnumerable<string> Problems =>
             Inventory.Unexpected.Select(path => "Linked or unrecognized metadata file preserved: " + path).Concat(Groups.SelectMany(group => group.Problems));
@@ -266,7 +271,7 @@ public static partial class HistoryMaintenance
                 }
             }
         }
-        return new Snapshot { Root = root, Inventory = inventory, Notes = notes, Records = records, Metadata = metadata, Groups = groups, Configuration = configuration };
+        return new Snapshot { Root = root, Inventory = inventory, Notes = notes, Records = records, Metadata = metadata, Groups = groups, Configuration = configuration, LocalDrafts = LocalRecoveryDrafts() };
     }
 
     /// <summary><c>historyMaintenanceInventory</c>: every file under
@@ -347,6 +352,10 @@ public static partial class HistoryMaintenance
         {
             throw new HistoryException("History settings changed. Reload the history review before continuing.");
         }
+        if (!SameDrafts(LocalRecoveryDrafts(), snapshot.LocalDrafts))
+        {
+            throw new HistoryException("Recovery drafts changed. Reload the history review before removing files.");
+        }
     }
 
     /// <summary><c>historyBlobCleanup</c>: blobs among
@@ -392,7 +401,8 @@ public static partial class HistoryMaintenance
                 warnings.Add("Deeply nested history metadata keeps image files protected.");
             }
         }
-        foreach (var data in futureMetadata.Values)
+        // This PC's recovery drafts count like metadata: an unreadable one keeps every image.
+        foreach (var data in futureMetadata.Values.Concat(snapshot.LocalDrafts.Values))
         {
             if (data is null) continue;
             object? value;

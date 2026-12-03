@@ -167,7 +167,7 @@ public sealed partial class NoteEditor : UserControl
         {
             if (Blocks[index].Kind == BlockKind.Heading)
             {
-                var text = string.Concat(InlineMarkdown.Parse(Blocks[index].Text).Select(run => run.Text)).Trim();
+                var text = BlockDocument.OneLine(string.Concat(InlineMarkdown.Parse(Blocks[index].Text).Select(run => run.Text))).Trim();
                 result.Add((index, Blocks[index].HeadingLevel, text.Length == 0 ? "Untitled heading" : text));
             }
         }
@@ -234,30 +234,34 @@ public sealed partial class NoteEditor : UserControl
     }
 
     /// <summary>Replaces matches (one, or all when <paramref name="only"/> is
-    /// null) whose source is plain text, as one undo step. Returns how many
-    /// were replaced.</summary>
+    /// null), as one undo step. A match crossing formatting is replaced
+    /// keeping the formatting around it balanced (TextFind.ReplaceDisplayed);
+    /// matches in images are skipped. Returns how many were replaced.</summary>
     public int Replace(List<FindMatch> matches, int length, string replacement, int? only = null, (int StartBlock, int StartOffset, int EndBlock, int EndOffset)? scope = null)
     {
         if (_session is null || matches.Count == 0) return 0;
-        var edits = new List<(int Block, int Start, int Length)>();
+        var edits = new List<(int Block, int Start, int SourceStart)>();
         foreach (var (match, i) in matches.Select((match, i) => (match, i)))
         {
             if (only is { } single && single != i) continue;
             if (RowAt(match.Block) is { } row && Blocks[match.Block].IsEditable && row.SourceSpan(match.Start, length) is { } span)
             {
                 if (scope is { } within && !InScope(within, match.Block, span.Start, span.Start + span.Length)) continue;
-                edits.Add((match.Block, span.Start, span.Length));
+                edits.Add((match.Block, match.Start, span.Start));
             }
         }
         if (edits.Count == 0) return 0;
-        Record(ChangeKind.Structure, new CaretTarget(edits[0].Block, edits[0].Start));
-        // Later edits first so earlier offsets stay valid.
+        Record(ChangeKind.Structure, new CaretTarget(edits[0].Block, edits[0].SourceStart));
+        // Later matches first: replacing one keeps the displayed text before it.
         foreach (var group in edits.GroupBy(edit => edit.Block))
         {
+            var code = Blocks[group.Key].Kind == BlockKind.Code;
             var text = Blocks[group.Key].Text;
-            foreach (var (_, start, count) in group.OrderByDescending(edit => edit.Start))
+            foreach (var (_, start, sourceStart) in group.OrderByDescending(edit => edit.Start))
             {
-                text = text.Remove(start, count).Insert(start, replacement);
+                text = code
+                    ? text.Remove(sourceStart, length).Insert(sourceStart, replacement)
+                    : TextFind.ReplaceDisplayed(text, start, length, replacement) ?? text;
             }
             Document.SetText(group.Key, text, out _);
             RowAt(group.Key)?.Refresh();
@@ -336,6 +340,23 @@ public sealed partial class NoteEditor : UserControl
     {
         Document.CodeBlocksEnabled = Models.AppSettings.Current.CodeBlocks;
         Document.RecordChange(kind, caret, DateTimeOffset.UtcNow);
+        // Structural edits can change blocks other than the one at the caret
+        // (list renumbering, children moving with an item, range commands).
+        _sources = kind == ChangeKind.Structure ? Blocks.ToDictionary(block => block, block => block.Source) : null;
+    }
+
+    private Dictionary<Block, string>? _sources;
+
+    /// <summary>Re-renders rows whose block changed since the last structural
+    /// <see cref="Record"/> (other than <paramref name="skip"/>, handled by the caller).</summary>
+    private void RefreshStale(BlockRow? skip = null)
+    {
+        if (_sources is not { } before) return;
+        _sources = null;
+        foreach (var row in _rows.Children.OfType<BlockRow>())
+        {
+            if (row != skip && before.TryGetValue(row.Block, out var source) && source != row.Block.Source) row.Refresh();
+        }
     }
 
     // ---- Called by rows ----
@@ -388,10 +409,23 @@ public sealed partial class NoteEditor : UserControl
         var changed = outdent ? Document.Outdent(index) : Document.Indent(index);
         if (changed)
         {
-            // Only the marker's indentation changed; the text box and caret stay.
+            // The marker's indentation changed (and its children's, and list
+            // numbers); the text box and caret stay.
             _session!.MarkChanged();
             row.Refresh();
+            RefreshStale(row);
         }
+    }
+
+    /// <summary>Shift+Enter in a paragraph: a line break inside it.</summary>
+    internal void LineBreak(BlockRow row, int start, int length)
+    {
+        var index = IndexOf(row);
+        Record(ChangeKind.Structure, new CaretTarget(index, start));
+        if (Document.LineBreak(index, start, length) is not { } target) return;
+        _session!.MarkChanged();
+        row.Refresh();
+        row.BeginEdit(target.Offset);
     }
 
     /// <summary>Replaces a block's text as one undoable step (table grid edits).</summary>
@@ -416,6 +450,7 @@ public sealed partial class NoteEditor : UserControl
         Document.Convert(index, headingLevel == 0 ? BlockKind.Paragraph : BlockKind.Heading, headingLevel);
         _session!.MarkChanged();
         row.Refresh();
+        RefreshStale(row);
         row.BeginEdit(caret);
     }
 
@@ -492,6 +527,7 @@ public sealed partial class NoteEditor : UserControl
             origin.Refresh();
         }
         focus?.Refresh();
+        RefreshStale(focus);
         // Tables are edited in their grid; a new or restored table isn't opened as source.
         if (focus?.Block.Kind != BlockKind.Table) focus?.BeginEdit(target.Offset);
     }
@@ -586,6 +622,11 @@ public sealed partial class NoteEditor : UserControl
         {
             e.Handled = true;
             Undo(null);
+            return;
+        }
+        if (RangeShortcut(e.Key, ctrl, shift) is { } command && RangeCommand(command))
+        {
+            e.Handled = true;
             return;
         }
         if (TextRangeKey(e, ctrl, shift))

@@ -120,7 +120,13 @@ internal sealed partial class SettingsWindow : Window
             Choice(AppSettings.DateFormats.Select(format => (format, $"{format} · {Day(format)}")), Settings.DateFormat, value => Settings.DateFormat = value));
         Header(panel, "Notes");
         Row(panel, "Default sort", "Used by note lists that have no sort of their own.",
-            Choice(AppSettings.NoteSorts.Select(sort => (sort, sort)), Settings.DefaultSort, value => Settings.DefaultSort = value));
+            Choice(AppSettings.NoteSorts.Select(sort => (sort, sort)), Settings.DefaultSort, value =>
+            {
+                var previous = Settings.DefaultSort;
+                Settings.DefaultSort = value;
+                // Open lists showing the old default follow the new one (Apply then refreshes them).
+                MainWindow.AdoptPreferredSort(previous);
+            }));
         BuildFileAssociation(panel);
         Header(panel, "Import");
         // Applying can switch the theme, which rebuilds this page: the result survives in _importStatus.
@@ -284,18 +290,39 @@ internal sealed partial class SettingsWindow : Window
             box.Items.Add(new ComboBoxItem { Content = label, Tag = value });
         }
         box.SelectedIndex = Math.Max(0, options.FindIndex(option => option.Item1 == (stored ?? "")));
-        var issue = Caption(string.Empty);
+        // The vault this page reads and writes; a write never goes to another one.
+        panel.Children.Add(Caption("For the vault at " + vault.Root));
+        var issue = Caption(_newNotesNotice ?? string.Empty);
+        _newNotesNotice = null;
+        var selecting = false;
+        // The stored choice: a refused or failed write shows it again, so the
+        // box never claims a folder that wasn't saved.
+        var saved = box.SelectedItem;
+        void ShowSaved()
+        {
+            selecting = true;
+            box.SelectedItem = saved;
+            selecting = false;
+        }
         box.SelectionChanged += (_, _) =>
         {
-            if (box.SelectedItem is not ComboBoxItem { Tag: string value }) return;
+            if (selecting || box.SelectedItem is not ComboBoxItem { Tag: string value }) return;
+            if (DefaultFolderBlocked(vault.Root) is { } blocked)
+            {
+                issue.Text = blocked;
+                ShowSaved();
+                return;
+            }
             try
             {
                 Zerus.Core.NoteOperations.SetDefaultNoteFolder(vault.Root, value.Length == 0 ? null : value);
+                saved = box.SelectedItem;
                 issue.Text = "Saved in this vault (.zerus/note-defaults.json), shared with your other devices.";
             }
             catch (Exception error) when (error is Zerus.Core.NoteOperationException or IOException or UnauthorizedAccessException or Zerus.Core.EditException)
             {
                 issue.Text = error.Message;
+                ShowSaved();
             }
         };
         Row(panel, "Default folder", "Where New Note puts notes when no folder is selected. Automatic uses an Inbox folder if there is one, else Notes.", box);
@@ -307,6 +334,11 @@ internal sealed partial class SettingsWindow : Window
         typed.TextChanged += (_, _) => use.IsEnabled = typed.Text.Trim().Length > 0;
         void UseTyped()
         {
+            if (DefaultFolderBlocked(vault.Root) is { } blocked)
+            {
+                issue.Text = blocked;
+                return;
+            }
             try
             {
                 var folder = Zerus.Core.NoteOperations.CleanDefaultFolder(typed.Text);
@@ -317,7 +349,8 @@ internal sealed partial class SettingsWindow : Window
                     existing = new ComboBoxItem { Content = folder + " (new folder)", Tag = folder };
                     box.Items.Add(existing);
                 }
-                box.SelectedItem = existing;
+                saved = existing;
+                ShowSaved();
                 typed.Text = string.Empty;
                 issue.Text = "Saved in this vault (.zerus/note-defaults.json), shared with your other devices.";
             }
@@ -338,6 +371,33 @@ internal sealed partial class SettingsWindow : Window
         custom.Children.Add(use);
         Row(panel, "New folder", "Saved in this vault and shared by all your devices. A folder that does not exist yet is created when a note is first saved there. When you are browsing a folder, new notes stay in that folder. Explicit destinations such as Create linked note take precedence.", custom);
         panel.Children.Add(issue);
+    }
+
+    /// <summary>Shown once on the rebuilt New notes page.</summary>
+    private static string? _newNotesNotice;
+
+    /// <summary>Why the default folder can't be written to <paramref name="root"/>
+    /// now, or null. The page was built for <paramref name="root"/>: if the open
+    /// vault changed since (another window, or this one opened another vault),
+    /// nothing is written and the page is rebuilt for the vault now open; while
+    /// a window on <paramref name="root"/> is opening another vault, writing waits.</summary>
+    private static string? DefaultFolderBlocked(string root)
+    {
+        var current = Vault?.Invoke();
+        if (current is not { } open || !string.Equals(open.Root, root, StringComparison.OrdinalIgnoreCase))
+        {
+            var notice = "The open vault changed while this page was open, so nothing was saved for " + root + "."
+                + (current is { } now ? " This page now shows " + now.Root + "; choose its folder again." : " Open a vault to choose where its new notes go.");
+            _newNotesNotice = notice;
+            _open?.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
+            {
+                if (_currentPage == "New notes") _open?.Show("New notes");
+            });
+            return notice;
+        }
+        return MainWindow.IsVaultBusy(root)
+            ? "This vault's window is opening another vault or finishing an operation. Nothing was saved; wait until it has finished, then choose again."
+            : null;
     }
 
     /// <summary>MacCLISettingsView's button titles: Install…, Update… (different bytes) or Reinstall… (same bytes).</summary>

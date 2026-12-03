@@ -124,7 +124,7 @@ public sealed class CodeBlockTests
     [Fact]
     public void inserting_blocks_separates_them_with_blank_lines()
     {
-        var document = BlockDocument.Parse("one\ntwo\n");
+        var document = BlockDocument.Parse("one\n\ntwo\n");
         var target = document.InsertBlocks(0, "***");
         Assert.Equal("one\n\n***\n\ntwo\n", document.Serialize());
         Assert.Equal(BlockKind.Rule, document.Blocks[target.Block].Kind);

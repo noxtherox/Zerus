@@ -244,9 +244,60 @@ public sealed partial class NoteEditor
                             var caret = DeleteTextRange();
                             RowAt(caret.Block)?.InsertAt(caret.Offset, 0, typed[5..]);
                             break;
+                        case var command when command.StartsWith("command:", StringComparison.Ordinal):
+                            // Toolbar/menu commands on the range (NoteEditor.RangeCommands).
+                            foreach (var name in command[8..].Split(','))
+                            {
+                                Command(name);
+                                await Task.Delay(400);
+                            }
+                            Report("range body=" + Document.Body.Replace("\n", "\\n", StringComparison.Ordinal)
+                                + (_text is { } kept ? $" range {kept.Anchor.Block}:{kept.Anchor.Offset} -> {kept.Focus.Block}:{kept.Focus.Offset}" : " no range"));
+                            break;
                     }
                 }
                 break;
+            case ["structure", var verb, var needle] when RowWith(needle) is { } row:
+            {
+                // Enter, Shift+Enter, Backspace at the start, Tab at the needle's end.
+                var end = row.Block.Text.IndexOf(needle, StringComparison.Ordinal) + needle.Length;
+                row.BeginEdit(verb == "lift" ? 0 : end);
+                await Task.Delay(300);
+                switch (verb)
+                {
+                    case "linebreak": LineBreak(row, end, 0); break;
+                    case "enter": Split(row, end); break;
+                    case "lift": MergeBackward(row); break;
+                    case "indent": Indent(row, outdent: false, end); break;
+                    case "outdent": Indent(row, outdent: true, end); break;
+                }
+                await Task.Delay(500);
+                Report("structure " + verb + " body=" + Document.Body.Replace("\n", "\\n", StringComparison.Ordinal)
+                    + " shown=" + string.Join("|", _rows.Children.OfType<BlockRow>().Select(each => each.ShownTextForTest).Where(text => text.Length > 0)).Replace("\n", "\\n", StringComparison.Ordinal));
+                break;
+            }
+            case ["cell", var verb, var needle] when _rows.Children.OfType<BlockRow>().FirstOrDefault(row => row.Block.Kind == Zerus.Core.Editing.BlockKind.Table) is { } grid
+                && Zerus.Core.Editing.MarkdownTable.Parse(grid.Block.Text) is { } cellTable:
+            {
+                if (verb == "link")
+                {
+                    var link = grid.CellLinkForTest(needle);
+                    Report("cell link=" + (link?.Target ?? "none"));
+                    break;
+                }
+                var position = Enumerable.Range(0, cellTable.Rows.Count).SelectMany(r => Enumerable.Range(0, cellTable.Columns).Select(c => (r, c)))
+                    .FirstOrDefault(pair => cellTable.Rows[pair.r][pair.c].Contains(needle, StringComparison.Ordinal));
+                grid.ReplaceTable(grid.Block.Text, position);
+                await Task.Delay(1000);
+                Command(verb);
+                await Task.Delay(500);
+                Report("cell editor=" + (grid.CellEditor?.Text ?? "none"));
+                // Moving focus away commits the cell.
+                Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
+                await Task.Delay(800);
+                Report("cell body=" + Document.Body.Replace("\n", "\\n", StringComparison.Ordinal));
+                break;
+            }
         }
     }
 }

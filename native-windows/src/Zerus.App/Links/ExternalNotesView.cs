@@ -175,6 +175,33 @@ internal sealed partial class ExternalNotesView : UserControl
         return menu;
     }
 
+    /// <summary>Before the window closes (MacExternalNoteSession
+    /// <c>checkpoint</c>): saves to the original, and when that isn't
+    /// possible keeps the current text as this PC's recovery draft. Returns
+    /// the refusal when the draft can't be kept either; the editor stays open.</summary>
+    public async Task<string?> PrepareToCloseAsync()
+    {
+        if (_session is not { } session) return null;
+        await session.SaveAsync();
+        if (!ReferenceEquals(session, _session) || (session.State is SaveState.Saved && !session.HasUnsavedChanges)) return null;
+        if (_snapshot is not { } snapshot) return "The external draft could not be kept. Export it before closing.";
+        var content = session.Document.Serialize();
+        if (_draft is { } kept && kept.NoteId == snapshot.Entry.Id && kept.Content == content) return null;
+        try
+        {
+            var keep = ExternalDraft.Create(snapshot.Entry.Id, snapshot.Entry.Name, snapshot.Bytes, content);
+            var previous = _draft;
+            await Task.Run(() => _store.KeepDraft(keep, previous));
+            _draft = keep;
+            return null;
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            _editorIssue.Text = error.Message;
+            return "The external draft could not be kept. Export it before closing.";
+        }
+    }
+
     /// <summary>Saves pending edits before the view is hidden or the window closes.</summary>
     public async Task<string?> CloseAsync()
     {
@@ -351,7 +378,9 @@ internal sealed partial class ExternalNotesView : UserControl
     {
         _detail.Children.Clear();
         _detail.RowDefinitions.Clear();
-        if (_editor.Parent is Panel parent) parent.Children.Remove(_editor);
+        if (EditorHost.Parent is Panel parent) parent.Children.Remove(EditorHost);
+        if (_shownSession != _session) FindBar.Close();
+        _shownSession = _session;
         if (entry is null)
         {
             var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Spacing = 8, MaxWidth = 420 };
@@ -432,8 +461,8 @@ internal sealed partial class ExternalNotesView : UserControl
 
         if (_session is not null)
         {
-            Grid.SetRow(_editor, 4);
-            LinkUi.AddTo(_detail, _editor);
+            Grid.SetRow(EditorHost, 4);
+            LinkUi.AddTo(_detail, EditorHost);
         }
         else
         {

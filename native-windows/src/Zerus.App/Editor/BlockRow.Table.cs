@@ -73,13 +73,13 @@ internal sealed partial class BlockRow
     /// coordinates: the nearest line, then the nearest character edge on it.</summary>
     private static int? NearestCharacter(RichTextBlock text, Point point)
     {
-        if (CellRun(text) is not { } run) return null;
-        var length = run.Text.Length;
+        if (CellRuns(text) is not { Count: > 0 } runs) return null;
+        var length = runs.Sum(run => run.Text.Length);
         if (length == 0) return 0;
         var rects = new Rect[length + 1];
         for (var k = 0; k <= length; k++)
         {
-            var pointer = run.ContentStart.GetPositionAtOffset(k, LogicalDirection.Forward);
+            var pointer = CellPointer(runs, k);
             if (pointer is null) return null;
             // A caret box (zero width) at each position, the end included.
             rects[k] = pointer.GetCharacterRect(LogicalDirection.Forward);
@@ -101,8 +101,20 @@ internal sealed partial class BlockRow
         return best < 0 ? null : best;
     }
 
-    /// <summary>A cell's displayed text (TableView.Display: one paragraph of one run).</summary>
-    private static Run? CellRun(RichTextBlock text) => (text.Blocks.FirstOrDefault() as Paragraph)?.Inlines.FirstOrDefault() as Run;
+    /// <summary>A cell's displayed runs (TableView.Display: one paragraph of formatted runs).</summary>
+    private static List<Run>? CellRuns(RichTextBlock text) => (text.Blocks.FirstOrDefault() as Paragraph)?.Inlines.OfType<Run>().ToList();
+
+    /// <summary>The position before displayed character <paramref name="index"/> of a cell.</summary>
+    private static TextPointer? CellPointer(List<Run> runs, int index)
+    {
+        var start = 0;
+        foreach (var run in runs)
+        {
+            if (index <= start + run.Text.Length) return run.ContentStart.GetPositionAtOffset(index - start, LogicalDirection.Forward);
+            start += run.Text.Length;
+        }
+        return runs.Count == 0 ? null : runs[^1].ContentEnd;
+    }
 
     /// <summary>The display index of a cell's source offset (the first displayed
     /// character whose source is at or after it).</summary>
@@ -127,11 +139,27 @@ internal sealed partial class BlockRow
         if (_content.Child is not Grid grid) return null;
         foreach (var cell in grid.Children.OfType<Border>())
         {
-            if (cell.Child is not RichTextBlock text || CellRun(text) is not { } run) continue;
-            var at = run.Text.IndexOf(needle, StringComparison.Ordinal);
+            if (cell.Child is not RichTextBlock text || CellRuns(text) is not { } runs) continue;
+            var at = string.Concat(runs.Select(run => run.Text)).IndexOf(needle, StringComparison.Ordinal);
             if (at < 0 || needle.Length == 0) continue;
-            var rect = run.ContentStart.GetPositionAtOffset(at + needle.Length, LogicalDirection.Forward)!.GetCharacterRect(LogicalDirection.Forward);
+            var rect = CellPointer(runs, at + needle.Length)!.GetCharacterRect(LogicalDirection.Forward);
             return text.TransformToVisual(this).TransformPoint(new Point(rect.X - 1, rect.Top + rect.Height / 2));
+        }
+        return null;
+    }
+
+    /// <summary>Test hook: the link a click on the middle of <paramref name="needle"/>
+    /// in a displayed cell follows (TableView.LinkAt), or null.</summary>
+    internal (string Target, bool IsWiki)? CellLinkForTest(string needle)
+    {
+        if (_content.Child is not Grid grid || MarkdownTable.Parse(Block.Text) is not { } table) return null;
+        foreach (var cell in grid.Children.OfType<Border>())
+        {
+            if (cell.Child is not RichTextBlock text || CellRuns(text) is not { } runs) continue;
+            var at = string.Concat(runs.Select(run => run.Text)).IndexOf(needle, StringComparison.Ordinal);
+            if (at < 0 || needle.Length == 0) continue;
+            var rect = CellPointer(runs, at + needle.Length / 2)!.GetCharacterRect(LogicalDirection.Forward);
+            return TableView.LinkAt(text, table.Rows[Grid.GetRow(cell)][Grid.GetColumn(cell)], new Point(rect.X + 1, rect.Top + rect.Height / 2));
         }
         return null;
     }
@@ -146,10 +174,10 @@ internal sealed partial class BlockRow
         if (CellAt(grid, index / table.Columns, index % table.Columns) is not { Child: RichTextBlock text }) return null;
         var display = CellDisplayIndex(cells[index], inner);
         var rect = new Rect(0, 0, 0, Math.Max(text.ActualHeight, 1));
-        if (CellRun(text) is { } run && run.Text.Length > 0)
+        if (CellRuns(text) is { } runs && runs.Sum(run => run.Text.Length) is var length and > 0)
         {
-            var position = Math.Min(display, run.Text.Length);
-            var character = run.ContentStart.GetPositionAtOffset(position, LogicalDirection.Forward)?.GetCharacterRect(LogicalDirection.Forward);
+            var position = Math.Min(display, length);
+            var character = CellPointer(runs, position)?.GetCharacterRect(LogicalDirection.Forward);
             if (character is { } c) rect = new Rect(c.X, c.Y, 0, Math.Max(c.Height, 1));
         }
         var origin = text.TransformToVisual(relativeTo).TransformPoint(new Point(rect.X, rect.Y));

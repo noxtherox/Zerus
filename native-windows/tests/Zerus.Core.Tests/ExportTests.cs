@@ -177,6 +177,21 @@ public sealed class ExportTests : IDisposable
 
     // ---- ported Apple tests ------------------------------------------------
 
+    /// <summary>Printing a saved link whose body has blank lines (and
+    /// zero-width paragraphs) after the title places the address once,
+    /// after the blank lines, instead of failing.</summary>
+    [Fact]
+    public void Saved_link_address_follows_the_title_past_blank_lines()
+    {
+        const string url = "https://example.com/a?e=1";
+        var body = "# CST Dashboard\n\n\n<" + url + ">\n\n​\n\n​\n";
+        var result = NoteExport.WithSavedLink(body, url);
+        Assert.Equal(1, result.Split(url).Length - 1);
+        Assert.StartsWith("# CST Dashboard\n\n\n<" + url + ">\n\n", result, StringComparison.Ordinal);
+        var html = NoteExport.PrintHtml(_root, ".zerus/links/a.md", "---\nzerus-link-url: \"" + url + "\"\n---\n" + body, includeProperties: false);
+        Assert.Contains(url.Replace("&", "&amp;", StringComparison.Ordinal), html.Content, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Exported_files_contain_editable_structures_embedded_images_current_draft_and_only_visible_properties_without_changing_the_vault()
     {

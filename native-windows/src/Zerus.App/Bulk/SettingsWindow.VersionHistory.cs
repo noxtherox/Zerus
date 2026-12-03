@@ -108,8 +108,13 @@ internal sealed partial class SettingsWindow
                 issue.Text = notice.Text = string.Empty;
                 try
                 {
-                    var plan = await Task.Run(prepare);
-                    if (await ReviewHistoryAsync(button.XamlRoot, root, plan, heading))
+                    var (plan, drafts, refusal) = await PrepareHistoryAsync(root, prepare);
+                    if (refusal is not null)
+                    {
+                        issue.Text = refusal;
+                        return;
+                    }
+                    if (await ReviewHistoryAsync(button.XamlRoot, root, plan!, heading, drafts!))
                     {
                         await LoadVersionHistoryAsync(body, root);
                     }
@@ -144,9 +149,14 @@ internal sealed partial class SettingsWindow
             }
             try
             {
-                var plan = await Task.Run(() => HistoryMaintenance.PrepareSettings(root, on, checkpoints));
+                var (plan, drafts, refusal) = await PrepareHistoryAsync(root, () => HistoryMaintenance.PrepareSettings(root, on, checkpoints));
+                if (refusal is not null)
+                {
+                    issue.Text = refusal;
+                    return;
+                }
                 var heading = "Automatic history: " + (on ? "On" : "Off") + " · " + (checkpoints is { } count ? BulkUi.Plural(count, "checkpoint", "checkpoints") : "Unlimited checkpoints");
-                if (await ReviewHistoryAsync(review.XamlRoot, root, plan, heading))
+                if (await ReviewHistoryAsync(review.XamlRoot, root, plan!, heading, drafts!))
                 {
                     await LoadVersionHistoryAsync(body, root);
                 }
@@ -180,9 +190,25 @@ internal sealed partial class SettingsWindow
         body.Children.Add(issue);
     }
 
+    /// <summary>MacWorkspace <c>historyManagementSnapshot</c> and
+    /// <c>prepareHistoryManagement</c>: saves the vault's open notes, captures
+    /// this PC's recovery drafts, prepares the plan and protects the images
+    /// the drafts name. Returns the Mac's refusal instead when a note can't be
+    /// saved or the vault is busy.</summary>
+    private static async Task<(HistoryMaintenancePlan? Plan, IReadOnlyDictionary<string, byte[]>? Drafts, string? Refusal)> PrepareHistoryAsync(string root, Func<HistoryMaintenancePlan> prepare)
+    {
+        if (await MainWindow.SaveForHistoryManagementAsync(root) is { } refusal) return (null, null, refusal);
+        var drafts = await MainWindow.CaptureHistoryDraftsAsync();
+        var plan = await Task.Run(() => HistoryMaintenance.ProtectDrafts(prepare(), drafts));
+        if (MainWindow.HistoryManagementHeld(root) is { } held) return (null, null, held);
+        return (plan, drafts, null);
+    }
+
     /// <summary>The review sheet: counts, space freed, every removed
-    /// version and image; deletions need a second confirmation.</summary>
-    private static async Task<bool> ReviewHistoryAsync(XamlRoot xamlRoot, string root, HistoryMaintenancePlan plan, string heading)
+    /// version and image; deletions need a second confirmation. Applying
+    /// is refused when a note became unsaved or this PC's recovery drafts
+    /// changed since <paramref name="drafts"/> were captured.</summary>
+    private static async Task<bool> ReviewHistoryAsync(XamlRoot xamlRoot, string root, HistoryMaintenancePlan plan, string heading, IReadOnlyDictionary<string, byte[]> drafts)
     {
         var deletes = plan.RemovedRecords.Count > 0 || plan.RemovedBlobs.Count > 0;
         var panel = new StackPanel { Spacing = 8, MinWidth = 520 };
@@ -241,6 +267,11 @@ internal sealed partial class SettingsWindow
             var deferral = args.GetDeferral();
             try
             {
+                if (MainWindow.HistoryManagementHeld(root) is { } held) throw new HistoryException(held);
+                if (!HistoryMaintenance.SameDrafts(drafts, await MainWindow.CaptureHistoryDraftsAsync()))
+                {
+                    throw new HistoryException("Recovery drafts on this PC changed after review. No history files were removed; refresh the review.");
+                }
                 await Task.Run(() => HistoryMaintenance.Apply(root, plan));
                 applied = true;
             }

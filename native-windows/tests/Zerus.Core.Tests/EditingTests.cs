@@ -209,7 +209,7 @@ public sealed class BlockEditingTests
     [Fact]
     public void joining_the_last_line_keeps_a_missing_final_newline()
     {
-        var document = Edit("a\nb", d => d.MergeBackward(1));
+        var document = Edit("a\n\nb", d => d.MergeBackward(2));
         Assert.Equal("ab", document.Serialize());
     }
 
@@ -217,7 +217,8 @@ public sealed class BlockEditingTests
     public void tab_nests_under_the_previous_item_and_shift_tab_undoes_it()
     {
         var document = Edit("1. one\n2. two\n", d => Assert.True(d.Indent(1)));
-        Assert.Equal("1. one\n   2. two\n", document.Serialize());
+        // A new sublist counts from 1; lifted back out, the item is numbered on.
+        Assert.Equal("1. one\n   1. two\n", document.Serialize());
         Assert.False(document.Indent(1));
         Assert.True(document.Outdent(1));
         Assert.Equal("1. one\n2. two\n", document.Serialize());

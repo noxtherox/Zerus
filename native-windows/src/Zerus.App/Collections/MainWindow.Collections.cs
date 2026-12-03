@@ -57,6 +57,25 @@ public sealed partial class MainWindow
     private IReadOnlyList<ScannedNote> CollectionScope() =>
         _library?.Collection(FolderList.SelectedItem as FolderItem, string.Empty, new CollectionFilters(CollectionController.Preferred) { IncludeArchived = true }) ?? [];
 
+    /// <summary>Settings › Default sort changed from <paramref name="previous"/>
+    /// (<c>MacWorkspace.adoptPreferredSort</c>): every open window's smart
+    /// collection that showed the old default takes the new one. Call before
+    /// <see cref="AppSettings.Apply"/>, whose Changed event refreshes the lists.</summary>
+    internal static void AdoptPreferredSort(string previous)
+    {
+        var old = CollectionFilters.Preferred(previous);
+        var next = CollectionController.Preferred;
+        if (old == next) return;
+        CollectionPrefs.AdoptPreferredSort(old);
+        foreach (var window in App.OpenWindows.OfType<MainWindow>())
+        {
+            if (window._collection?.AdoptPreferredSort(old, next) == true)
+            {
+                window._listToolbar?.Rebuild();
+            }
+        }
+    }
+
     private void CollectionChanged()
     {
         _listToolbar?.Rebuild();

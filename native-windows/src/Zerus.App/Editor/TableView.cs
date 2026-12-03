@@ -59,6 +59,12 @@ internal static class TableView
                         e.Handled = true;
                         // Shift+click extends a text range into the cell (BlockRow.SourceOffsetAt).
                         if (BlockRow.IsDown(VirtualKey.Shift)) return;
+                        // A link in the cell is followed, as in a text block (MacRichTable).
+                        if (cell.Child is RichTextBlock shown && LinkAt(shown, table.Rows[r][c], e.GetPosition(shown)) is { } link)
+                        {
+                            owner.FollowLink(link.Target, link.IsWiki);
+                            return;
+                        }
                         Edit(owner, grid, table, r, c);
                     };
                     cell.ContextFlyout = Menu(owner, table, r, c);
@@ -72,15 +78,71 @@ internal static class TableView
         return grid;
     }
 
-    /// <summary>A cell's text: a RichTextBlock (one paragraph, one run) so a text
-    /// range can hit-test and highlight characters in it (BlockRow.Table).</summary>
+    /// <summary>A cell's text with its inline formatting and links
+    /// (MacRichTable renderTableCell): a RichTextBlock of one paragraph, one
+    /// run per formatted stretch, so a text range can hit-test and highlight
+    /// characters in it (BlockRow.Table).</summary>
     private static RichTextBlock Display(MarkdownTable table, int row, int column)
     {
         var text = DisplayBlock(table, row, column);
         var paragraph = new Microsoft.UI.Xaml.Documents.Paragraph();
-        paragraph.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = string.Concat(InlineMarkdown.Parse(table.Rows[row][column]).Select(run => run.Text)) });
+        foreach (var inline in InlineMarkdown.Parse(table.Rows[row][column]))
+        {
+            paragraph.Inlines.Add(BlockRow.StyledRun(inline));
+        }
+        if (paragraph.Inlines.Count == 0) paragraph.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = string.Empty });
         text.Blocks.Add(paragraph);
         return text;
+    }
+
+    /// <summary>The link under a point of a displayed cell, if any.</summary>
+    internal static (string Target, bool IsWiki)? LinkAt(RichTextBlock shown, string cell, Windows.Foundation.Point point)
+    {
+        if (point.X < 0 || point.Y < 0 || point.X > shown.ActualWidth || point.Y > shown.ActualHeight) return null;
+        var position = shown.GetPositionFromPoint(point);
+        if (position is null || (shown.Blocks.FirstOrDefault() as Microsoft.UI.Xaml.Documents.Paragraph)?.Inlines is not { } inlines) return null;
+        var runs = InlineMarkdown.Parse(cell);
+        for (var index = 0; index < inlines.Count && index < runs.Count; index++)
+        {
+            if (inlines[index] is Microsoft.UI.Xaml.Documents.Run run
+                && position.Offset >= run.ContentStart.Offset && position.Offset < run.ContentEnd.Offset
+                && runs[index].Target is { Length: > 0 } target && !runs[index].Style.HasFlag(InlineStyle.Image))
+            {
+                return (target, runs[index].Style.HasFlag(InlineStyle.WikiLink));
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Inline formatting in a cell being edited (toolbar or shortcut):
+    /// wraps the selection, or unwraps it when already wrapped.</summary>
+    internal static void Format(TextBox box, string name)
+    {
+        var (open, close) = name switch
+        {
+            "bold" => ("**", "**"),
+            "italic" => ("*", "*"),
+            "underline" => ("<u>", "</u>"),
+            "code" => ("`", "`"),
+            "link" => ("[", "]()"),
+            _ => (string.Empty, string.Empty),
+        };
+        if (open.Length == 0) return;
+        var text = box.Text;
+        var start = box.SelectionStart;
+        var length = box.SelectionLength;
+        if (start >= open.Length && start + length + close.Length <= text.Length
+            && string.CompareOrdinal(text, start - open.Length, open, 0, open.Length) == 0
+            && string.CompareOrdinal(text, start + length, close, 0, close.Length) == 0)
+        {
+            box.Text = text.Remove(start + length, close.Length).Remove(start - open.Length, open.Length);
+            box.Select(start - open.Length, length);
+            return;
+        }
+        box.Text = text[..start] + open + text[start..(start + length)] + close + text[(start + length)..];
+        // A new link puts the caret where its address goes.
+        if (name == "link") box.Select(start + open.Length + length + 2, 0);
+        else box.Select(start + open.Length, length);
     }
 
     private static RichTextBlock DisplayBlock(MarkdownTable table, int row, int column) => new()
@@ -111,11 +173,13 @@ internal static class TableView
             AcceptsReturn = false,
         };
         host.Child = box;
+        owner.CellEditor = box;
         var finished = false;
         void Finish(bool commit, int nextRow, int nextColumn)
         {
             if (finished) return;
             finished = true;
+            if (owner.CellEditor == box) owner.CellEditor = null;
             if (commit && box.Text != table.Rows[row][column])
             {
                 // Cells are one line; pipes are escaped when written.
@@ -127,6 +191,23 @@ internal static class TableView
             }
             owner.ReplaceTable(table.Markdown, nextRow >= 0 ? (nextRow, nextColumn) : null);
         }
+        box.PreviewKeyDown += (_, e) =>
+        {
+            // Formatting shortcuts in the cell (Ctrl+B/I/U/E/K).
+            if (!BlockRow.IsDown(VirtualKey.Control) || BlockRow.IsDown(VirtualKey.Shift) || BlockRow.IsDown(VirtualKey.Menu)) return;
+            var name = e.Key switch
+            {
+                VirtualKey.B => "bold",
+                VirtualKey.I => "italic",
+                VirtualKey.U => "underline",
+                VirtualKey.E => "code",
+                VirtualKey.K => "link",
+                _ => null,
+            };
+            if (name is null) return;
+            e.Handled = true;
+            Format(box, name);
+        };
         box.KeyDown += (_, e) =>
         {
             switch (e.Key)

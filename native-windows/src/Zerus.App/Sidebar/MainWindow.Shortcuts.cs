@@ -36,6 +36,8 @@ public sealed partial class MainWindow
         {
             view = CreateLinkView(shown, library);
             _specialViews[shown] = view;
+            // Image changes in a Links/Files note pane keep the window busy (MainWindow.WindowClose).
+            if (view switch { Links.LinksView links => links.NotePane, Links.FilesView files => files.NotePane, _ => null } is { } pane) pane.Editor.BeginBusy = BeginBusy;
         }
         SpecialHost.Content = view;
         SpecialHost.Visibility = Visibility.Visible;

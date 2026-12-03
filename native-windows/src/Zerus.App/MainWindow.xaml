@@ -172,9 +172,7 @@
                     </Button>
                     <Button x:Name="NewNoteButton" Grid.Column="1" Click="NewNote_Click" ToolTipService.ToolTip="New note (Ctrl+N)"
                             AutomationProperties.Name="New note" Padding="9,7">
-                        <Button.KeyboardAccelerators>
-                            <KeyboardAccelerator Modifiers="Control" Key="N" />
-                        </Button.KeyboardAccelerators>
+                        <!-- Ctrl+N is a window-wide accelerator (AddFileShortcuts). -->
                         <FontIcon Glyph="&#xE70B;" FontSize="16" />
                     </Button>
                 </Grid>

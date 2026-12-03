@@ -263,6 +263,13 @@ public sealed class BlockDocument
     /// </summary>
     public CaretTarget DeleteText(int from, int fromOffset, int to, int toOffset)
     {
+        var caret = DeleteTextCore(from, fromOffset, to, toOffset);
+        RenumberNear(caret.Block, caret.Block);
+        return caret;
+    }
+
+    private CaretTarget DeleteTextCore(int from, int fromOffset, int to, int toOffset)
+    {
         var first = _blocks[from];
         var last = _blocks[to];
         fromOffset = IsRangeEnd(from) ? Math.Clamp(fromOffset, 0, RangeLength(from)) : 0;
@@ -344,6 +351,7 @@ public sealed class BlockDocument
             _blocks.Add(new Block(BlockKind.Paragraph, string.Empty, string.Empty, string.Empty, null));
         }
         EnsureTrailingParagraph();
+        RenumberNear(Math.Min(from, _blocks.Count - 1), Math.Min(from, _blocks.Count - 1));
         var index = Math.Min(from, _blocks.Count - 1);
         while (index < _blocks.Count - 1 && !_blocks[index].IsEditable) index++;
         return new CaretTarget(index, 0);
@@ -370,6 +378,7 @@ public sealed class BlockDocument
         _blocks.InsertRange(index, pasted);
         var last = index + pasted.Count - 1;
         EnsureTrailingParagraph();
+        RenumberNear(index, last);
         return new CaretTarget(last, Math.Max(_blocks[last].Text.Length - right.Length, 0));
     }
 
@@ -386,10 +395,17 @@ public sealed class BlockDocument
             block.SetText(text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'));
             return false;
         }
-        text = text.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' ');
+        // Paragraphs and setext headings keep their line breaks (Shift+Enter, a
+        // paragraph wrapped over source lines); other line blocks are one line.
+        var keepsLines = block.Kind is BlockKind.Paragraph or BlockKind.Blank || block.Underline is not null;
+        text = keepsLines
+            ? text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
+            : text.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' ');
+        if (text.Contains('\n') && !block.Text.Contains('\n')) block.InnerNewline = Newline;
         if (block.Kind is BlockKind.Paragraph or BlockKind.Blank)
         {
             var (kind, prefix, rest) = MarkdownBlocks.ClassifyLine(block.Prefix + text);
+            rest = kind is BlockKind.Paragraph or BlockKind.Blank ? rest : OneLine(rest);
             // Convert only once the space after the marker is typed: "#" alone is
             // a valid empty heading, but converting then would turn "##" into an
             // H1 whose text starts with "#".
@@ -399,6 +415,7 @@ public sealed class BlockDocument
             {
                 caretShift = -(prefix.Length - block.Prefix.Length);
                 block.Reshape(kind, prefix, rest);
+                Renumber(index);
                 return true;
             }
             block.Reshape(text.Length == 0 && block.Prefix.Trim().Length == 0 ? BlockKind.Paragraph : BlockKind.Paragraph, block.Prefix, text);
@@ -410,6 +427,7 @@ public sealed class BlockDocument
         {
             caretShift = -inner.Prefix.Length;
             block.Reshape(inner.Kind, inner.Prefix, inner.Text, quote: block.Prefix);
+            Renumber(index);
             return true;
         }
         if (block.Kind == BlockKind.Bullet && TaskShortcut(text) is { } length)
@@ -420,6 +438,26 @@ public sealed class BlockDocument
         }
         block.SetText(text);
         return false;
+    }
+
+    /// <summary>Text joined onto one line: each line break (with the
+    /// indentation around it) becomes a space.</summary>
+    public static string OneLine(string text) =>
+        text.Contains('\n') ? System.Text.RegularExpressions.Regex.Replace(text, @"[ \t]*\n[ \t]*", " ") : text;
+
+    /// <summary>Shift+Enter in a paragraph: a hard line break (two spaces and
+    /// a newline, as the Mac writes a typed line break). Returns the caret, or
+    /// null for other blocks.</summary>
+    public CaretTarget? LineBreak(int index, int start, int length)
+    {
+        var block = _blocks[index];
+        if (block.Kind != BlockKind.Paragraph) return null;
+        start = Math.Clamp(start, 0, block.Text.Length);
+        length = Math.Clamp(length, 0, block.Text.Length - start);
+        var left = block.Text[..start].TrimEnd(' ');
+        if (!block.Text.Contains('\n')) block.InnerNewline = Newline;
+        block.SetText(left + "  \n" + block.Text[(start + length)..]);
+        return new CaretTarget(index, left.Length + 3);
     }
 
     private static int? TaskShortcut(string text) =>
@@ -469,6 +507,8 @@ public sealed class BlockDocument
             block.SetText(left);
             Insert(index + 1, block, NextListPrefix(block), right, block.Kind);
             _blocks[index + 1].Quote = block.Quote;
+            // Enter mid-list numbers the items after it on (MacMarkdown.normalizingOrderedLists).
+            Renumber(index + 1);
             return new CaretTarget(index + 1, 0);
         }
 
@@ -502,6 +542,13 @@ public sealed class BlockDocument
             }
             return new CaretTarget(index, 0);
         }
+        if (right.StartsWith('\n') || left.EndsWith('\n'))
+        {
+            // Enter at a line break: the break (and its hard-break spaces) goes.
+            if (right.StartsWith('\n')) right = right[1..].TrimStart(' ', '\t');
+            else left = left[..^1];
+            left = left.TrimEnd(' ', '\\');
+        }
         block.SetText(left);
         var ending = block.Ending;
         block.Ending = Newline;
@@ -526,14 +573,22 @@ public sealed class BlockDocument
     public CaretTarget? MergeBackward(int index)
     {
         var block = _blocks[index];
+        // A nested item lifts one level with its children (MacListEditing.lift).
+        if (block.IsListItem && block.Indent > 0 && Outdent(index))
+        {
+            return new CaretTarget(index, 0);
+        }
         if (block.IsListItem && block.Quote.Length > 0)
         {
             block.Reshape(BlockKind.Quote, block.Quote, block.Text, quote: string.Empty);
+            RenumberAfter(index);
             return new CaretTarget(index, 0);
         }
         if (block.Kind is BlockKind.Heading or BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task or BlockKind.Quote)
         {
+            var wasItem = block.IsListItem;
             block.Reshape(BlockKind.Paragraph, string.Empty, block.Text);
+            if (wasItem) RenumberAfter(index);
             return new CaretTarget(index, 0);
         }
         if (block.Kind is not BlockKind.Paragraph)
@@ -571,7 +626,8 @@ public sealed class BlockDocument
             return new CaretTarget(previous, target.Text.Length);
         }
         var caret = target.Text.Length;
-        target.SetText(target.Text + block.Text);
+        if (block.Text.Contains('\n') && !target.Text.Contains('\n')) target.InnerNewline = block.InnerNewline;
+        target.SetText(target.Text + (target.Kind is BlockKind.Paragraph || target.Underline is not null ? block.Text : OneLine(block.Text)));
         RemoveJoined(previous, index);
         return new CaretTarget(previous, caret);
     }
@@ -591,7 +647,8 @@ public sealed class BlockDocument
         EnsureTrailingParagraph();
     }
 
-    /// <summary>Tab on a list item: nest it under the item above.</summary>
+    /// <summary>Tab on a list item: nest it under the item above, carrying
+    /// its children along (MacListEditing.indent).</summary>
     public bool Indent(int index)
     {
         var block = _blocks[index];
@@ -601,19 +658,264 @@ public sealed class BlockDocument
         var contentColumn = parent.Prefix.Length - parent.Prefix.TrimStart(' ', '\t').Length + parent.ListMarker.Length + 1;
         var whitespace = new string(' ', Math.Max(contentColumn, block.Indent + 2));
         if (Block.IndentWidth(whitespace) <= block.Indent) return false;
+        var end = DescendantsEnd(index);
+        var delta = Block.IndentWidth(whitespace) - block.Indent;
+        var next = NextSibling(index);
         block.Reshape(block.Kind, whitespace + block.Prefix.TrimStart(' ', '\t'), block.Text);
+        ShiftBlocks(index + 1, end, delta);
+        // The first item of a new numbered sublist starts at 1.
+        if (IsNumbered(block) && RunStart(index) == index) SetNumber(index, 1);
+        Renumber(index);
+        if (next is { } sibling) Renumber(sibling);
         return true;
     }
 
-    /// <summary>Shift+Tab on a list item.</summary>
+    /// <summary>Shift+Tab on a list item: it moves out one level with its
+    /// children (MacListEditing.indent, lift).</summary>
     public bool Outdent(int index)
     {
         var block = _blocks[index];
         if (!block.IsListItem || block.Indent == 0) return false;
         var parent = PreviousListItem(index, block.Indent, sameOrDeeper: false);
         var whitespace = parent is null ? string.Empty : Block.LeadingWhitespace(parent.Prefix);
+        var end = DescendantsEnd(index);
+        var delta = Block.IndentWidth(whitespace) - block.Indent;
+        var next = NextSibling(index);
         block.Reshape(block.Kind, whitespace + block.Prefix.TrimStart(' ', '\t'), block.Text);
+        ShiftBlocks(index + 1, end, delta);
+        Renumber(index);
+        if (next is { } sibling) Renumber(sibling);
         return true;
+    }
+
+    /// <summary>
+    /// Inline formatting over a text range spanning blocks (MacMarkdown.action
+    /// on a multi-paragraph selection): the selected text of every text block
+    /// is wrapped in <paramref name="open"/>…<paramref name="close"/>, or, when
+    /// every part already is, unwrapped. Code, tables, rules and blank lines
+    /// are left alone. Returns the range's new end offsets (the markers move
+    /// them), or null when nothing changed.
+    /// </summary>
+    public (int FromOffset, int ToOffset)? FormatRange(int from, int fromOffset, int to, int toOffset, string open, string close)
+    {
+        var parts = new List<(int Index, int Start, int End)>();
+        for (var index = from; index <= to && index < _blocks.Count; index++)
+        {
+            if (!IsTextBlock(index)) continue;
+            var length = _blocks[index].Text.Length;
+            var start = index == from ? Math.Clamp(fromOffset, 0, length) : 0;
+            var end = index == to ? Math.Clamp(toOffset, start, length) : length;
+            // Leading and trailing spaces stay outside the markers.
+            while (start < end && _blocks[index].Text[start] is ' ' or '\t') start++;
+            while (end > start && _blocks[index].Text[end - 1] is ' ' or '\t') end--;
+            if (end > start) parts.Add((index, start, end));
+        }
+        if (parts.Count == 0) return null;
+        // The markers already around a part, just outside or just inside its
+        // ends (a range made by an earlier wrap includes them at block edges).
+        (int OpenAt, int InnerEnd)? Markers((int Index, int Start, int End) part)
+        {
+            var text = _blocks[part.Index].Text;
+            int openAt, innerStart;
+            if (part.Start >= open.Length && string.CompareOrdinal(text, part.Start - open.Length, open, 0, open.Length) == 0) (openAt, innerStart) = (part.Start - open.Length, part.Start);
+            else if (text.AsSpan(part.Start, part.End - part.Start).StartsWith(open)) (openAt, innerStart) = (part.Start, part.Start + open.Length);
+            else return null;
+            if (part.End + close.Length <= text.Length && string.CompareOrdinal(text, part.End, close, 0, close.Length) == 0) return (openAt, part.End);
+            if (part.End - close.Length >= innerStart && text.AsSpan(innerStart, part.End - innerStart).EndsWith(close)) return (openAt, part.End - close.Length);
+            return null;
+        }
+        var unwrap = parts.All(part => Markers(part) is not null);
+        int newFrom = fromOffset, newTo = toOffset;
+        foreach (var part in parts)
+        {
+            var (index, start, end) = part;
+            var block = _blocks[index];
+            var text = block.Text;
+            Func<int, int> map;
+            if (unwrap)
+            {
+                var (openAt, innerEnd) = Markers(part)!.Value;
+                block.SetText(text[..openAt] + text[(openAt + open.Length)..innerEnd] + text[(innerEnd + close.Length)..]);
+                map = x => x
+                    - (x >= openAt + open.Length ? open.Length : Math.Max(0, x - openAt))
+                    - (x >= innerEnd + close.Length ? close.Length : Math.Max(0, x - innerEnd));
+            }
+            else
+            {
+                block.SetText(text[..start] + open + text[start..end] + close + text[end..]);
+                map = x => x + (x >= start ? open.Length : 0) + (x > end ? close.Length : 0);
+            }
+            if (index == from) newFrom = map(fromOffset);
+            if (index == to) newTo = map(toOffset);
+        }
+        return (newFrom, newTo);
+    }
+
+    /// <summary>Indent or outdent every list item of blocks
+    /// <paramref name="from"/>..<paramref name="to"/> (a selection, MacListEditing.indent).
+    /// Items whose parent is in the range move with it as its children.</summary>
+    public bool IndentRange(int from, int to, bool outdent)
+    {
+        var changed = false;
+        var moved = new HashSet<Block>();
+        for (var index = from; index <= to && index < _blocks.Count; index++)
+        {
+            var block = _blocks[index];
+            if (!block.IsListItem || moved.Contains(block)) continue;
+            var end = DescendantsEnd(index);
+            if (outdent ? Outdent(index) : Indent(index))
+            {
+                changed = true;
+                for (var child = index + 1; child < end; child++) moved.Add(_blocks[child]);
+            }
+        }
+        return changed;
+    }
+
+    /// <summary>The index after a list item's children: the blank lines,
+    /// deeper items, continuation paragraphs and nested code after it.</summary>
+    private int DescendantsEnd(int index)
+    {
+        var item = _blocks[index];
+        var end = index + 1;
+        for (var cursor = index + 1; cursor < _blocks.Count; cursor++)
+        {
+            var block = _blocks[cursor];
+            if (block.Kind == BlockKind.Blank) continue;
+            if (block.Quote != item.Quote || block.Indent <= item.Indent
+                || !(block.IsListItem || block.Kind == BlockKind.Paragraph || (block.Kind == BlockKind.Code && block.CodeIndent is null)))
+            {
+                break;
+            }
+            end = cursor + 1;
+        }
+        return end;
+    }
+
+    /// <summary>Moves blocks <paramref name="from"/>..<paramref name="end"/>
+    /// (exclusive) <paramref name="delta"/> columns, continuation lines included.</summary>
+    private void ShiftBlocks(int from, int end, int delta)
+    {
+        if (delta == 0) return;
+        for (var cursor = from; cursor < end; cursor++)
+        {
+            var block = _blocks[cursor];
+            if (block.Kind == BlockKind.Blank) continue;
+            if (block.Kind == BlockKind.Code)
+            {
+                block.ShiftCode(delta);
+                continue;
+            }
+            var text = block.Text.Contains('\n')
+                ? string.Join('\n', block.Text.Split('\n').Select((line, at) => at == 0 || line.Length == 0 ? line : Block.Shifted(line, delta)))
+                : block.Text;
+            block.Reshape(block.Kind, Block.Shifted(block.Prefix, delta), text);
+        }
+    }
+
+    private static bool IsNumbered(Block block) =>
+        block.Kind == BlockKind.Ordered || (block.Kind == BlockKind.Task && char.IsAsciiDigit(block.ListMarker.FirstOrDefault()));
+
+    private enum Member { Skip, Sibling, Stop }
+
+    /// <summary>How a block relates to a numbered list at
+    /// <paramref name="indent"/>: a sibling item, something inside an item
+    /// (children, blank lines, continuation text), or the list's end.</summary>
+    private static Member RunMember(Block block, int indent, string quote)
+    {
+        if (block.Kind == BlockKind.Blank) return Member.Skip;
+        if (block.Quote != quote) return Member.Stop;
+        if (block.IsListItem)
+        {
+            if (block.Indent > indent) return Member.Skip;
+            return block.Indent == indent && IsNumbered(block) ? Member.Sibling : Member.Stop;
+        }
+        return block.Kind is BlockKind.Paragraph or BlockKind.Code && block.Indent > indent ? Member.Skip : Member.Stop;
+    }
+
+    /// <summary>The first item of the numbered list holding item <paramref name="index"/>.</summary>
+    private int RunStart(int index)
+    {
+        var item = _blocks[index];
+        var first = index;
+        for (var cursor = index - 1; cursor >= 0; cursor--)
+        {
+            var member = RunMember(_blocks[cursor], item.Indent, item.Quote);
+            if (member == Member.Stop) break;
+            if (member == Member.Sibling) first = cursor;
+        }
+        return first;
+    }
+
+    /// <summary>The next item at the same level after <paramref name="index"/>'s children.</summary>
+    private int? NextSibling(int index)
+    {
+        var item = _blocks[index];
+        for (var cursor = index + 1; cursor < _blocks.Count; cursor++)
+        {
+            var block = _blocks[cursor];
+            if (block.IsListItem && block.Quote == item.Quote && block.Indent <= item.Indent) return block.Indent == item.Indent ? cursor : null;
+            if (RunMember(block, item.Indent, item.Quote) == Member.Stop) return null;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Numbers the ordered list holding block <paramref name="index"/> on from
+    /// its first item's number (MacMarkdown.normalizingOrderedLists), so an
+    /// item inserted, removed, nested or lifted leaves no gap or duplicate.
+    /// Only that list changes, and only items whose number is wrong; when a
+    /// marker gets wider or narrower its children move with its text.
+    /// </summary>
+    internal void Renumber(int index)
+    {
+        if (index < 0 || index >= _blocks.Count || !IsNumbered(_blocks[index])) return;
+        var item = _blocks[index];
+        var first = RunStart(index);
+        var number = _blocks[first].Number;
+        for (var cursor = first; cursor < _blocks.Count; cursor++)
+        {
+            var member = RunMember(_blocks[cursor], item.Indent, item.Quote);
+            if (member == Member.Stop) break;
+            if (member != Member.Sibling) continue;
+            SetNumber(cursor, number);
+            number++;
+        }
+    }
+
+    /// <summary>Renumbers the list that continues after block <paramref name="index"/>
+    /// (an item removed or turned into text).</summary>
+    private void RenumberAfter(int index)
+    {
+        for (var cursor = index + 1; cursor < _blocks.Count; cursor++)
+        {
+            if (_blocks[cursor].Kind == BlockKind.Blank) continue;
+            Renumber(cursor);
+            return;
+        }
+    }
+
+    /// <summary>Renumbers the lists around blocks <paramref name="from"/>..<paramref name="to"/>.</summary>
+    private void RenumberNear(int from, int to)
+    {
+        to = Math.Min(_blocks.Count - 1, to);
+        for (var cursor = Math.Max(0, from); cursor <= to; cursor++)
+        {
+            Renumber(cursor);
+        }
+        if (to >= 0) RenumberAfter(to);
+    }
+
+    private void SetNumber(int index, int number)
+    {
+        var block = _blocks[index];
+        var marker = block.ListMarker;
+        var next = number.ToString(System.Globalization.CultureInfo.InvariantCulture) + marker[^1];
+        if (next == marker) return;
+        var at = Block.LeadingWhitespace(block.Prefix).Length;
+        var end = DescendantsEnd(index);
+        block.Reshape(block.Kind, block.Prefix[..at] + next + block.Prefix[(at + marker.Length)..], block.Text);
+        ShiftBlocks(index + 1, end, next.Length - marker.Length);
     }
 
     private Block? PreviousListItem(int index, int indent, bool sameOrDeeper)
@@ -642,6 +944,58 @@ public sealed class BlockDocument
     {
         var block = _blocks[index];
         if (!block.IsEditable || block.Kind is BlockKind.Code or BlockKind.Table) return;
+        var wasNumbered = IsNumbered(block);
+        ConvertBlock(index, kind, headingLevel);
+        if (IsNumbered(block)) Renumber(index);
+        else if (wasNumbered) RenumberAfter(index);
+    }
+
+    /// <summary>
+    /// Changes the type of every text block in <paramref name="from"/>..<paramref name="to"/>
+    /// (a selection spanning blocks; MacMarkdown.action, MacListEditing.formatting).
+    /// Like the Mac, when every text block already has that type it is
+    /// turned off instead. Returns false when nothing changed.
+    /// </summary>
+    public bool ConvertRange(int from, int to, BlockKind kind, int headingLevel = 1)
+    {
+        var targets = Enumerable.Range(from, Math.Max(0, Math.Min(to, _blocks.Count - 1) - from + 1))
+            .Where(index => _blocks[index].IsEditable && _blocks[index].Kind is not (BlockKind.Code or BlockKind.Table)
+                // Not the empty line kept at the end to type into.
+                && !(index == _blocks.Count - 1 && _blocks[index].Text.Length == 0 && _blocks[index].Ending.Length == 0))
+            .ToList();
+        if (targets.Count == 0) return false;
+        var before = SerializeBody();
+        bool Has(Block block) => kind == BlockKind.Heading
+            ? block.HeadingLevel == headingLevel
+            : kind == BlockKind.Quote ? block.Kind == BlockKind.Quote || block.Quote.Length > 0 : block.Kind == kind;
+        var off = kind != BlockKind.Paragraph && targets.All(index => Has(_blocks[index]));
+        foreach (var index in targets)
+        {
+            var block = _blocks[index];
+            if (off)
+            {
+                // As one block's toggle does: the type itself off, or a quoted item's quote.
+                ConvertBlock(index, block.Kind == kind || kind == BlockKind.Heading ? BlockKind.Paragraph : kind, headingLevel);
+            }
+            else if (!Has(block))
+            {
+                ConvertBlock(index, kind, headingLevel);
+            }
+        }
+        // A new numbered list counts on from its first item.
+        RenumberNear(targets[0], targets[^1]);
+        return SerializeBody() != before;
+    }
+
+    private void ConvertBlock(int index, BlockKind kind, int headingLevel)
+    {
+        var block = _blocks[index];
+        if (!block.IsEditable || block.Kind is BlockKind.Code or BlockKind.Table) return;
+        if (kind != BlockKind.Paragraph && block.Text.Contains('\n') && !(kind == BlockKind.Heading && block.Underline is not null && block.HeadingLevel == headingLevel))
+        {
+            // Line blocks other than paragraphs are one line.
+            block.Reshape(block.Kind, block.Prefix, OneLine(block.Text));
+        }
         var indent = block.IsListItem && kind is BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task ? Block.LeadingWhitespace(block.Prefix) : string.Empty;
         var quote = block.Kind == BlockKind.Quote ? block.Prefix : block.Quote;
         if (quote.Length > 0 && kind is BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task)
@@ -740,7 +1094,7 @@ public sealed class BlockDocument
         }
         var fence = new string(mark, length);
         var closing = block.ClosingFence is { } close ? Block.LeadingWhitespace(close) + fence : null;
-        var replacement = Block.Code(indent + fence + language, openingEnding.Length > 0 ? openingEnding : block.InnerNewline, code, closing, block.Ending, block.InnerNewline, null);
+        var replacement = Block.Code(indent + fence + language, openingEnding.Length > 0 ? openingEnding : block.InnerNewline, code, closing, block.Ending, block.InnerNewline, null, block.ContentIndent);
         replacement.Quote = block.Quote;
         _blocks[index] = replacement;
         return true;

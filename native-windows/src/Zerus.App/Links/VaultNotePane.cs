@@ -41,6 +41,9 @@ internal sealed partial class VaultNotePane : UserControl
         _status.HorizontalAlignment = HorizontalAlignment.Right;
         top.Children.Add(statusRow);
         top.Children.Add(_conflict);
+        FindBar = new NoteFindBar(Editor);
+        FindBar.Notice += (_, message) => _status.Text = message;
+        top.Children.Add(FindBar);
         layout.Children.Add(top);
         Grid.SetRow(Editor, 1);
         layout.Children.Add(Editor);
@@ -48,6 +51,9 @@ internal sealed partial class VaultNotePane : UserControl
     }
 
     public NoteEditor Editor { get; } = new();
+
+    /// <summary>Find and replace in this note (Ctrl+Shift+F, the toolbar's Find).</summary>
+    internal NoteFindBar FindBar { get; }
 
     public NoteSession? Session { get; private set; }
 
@@ -81,6 +87,7 @@ internal sealed partial class VaultNotePane : UserControl
         Session = session;
         session.StateChanged += (_, _) => UpdateStatus();
         session.Saved += (_, note) => Saved?.Invoke(this, note);
+        FindBar.Close();
         Editor.Load(session);
         UpdateStatus();
         return true;

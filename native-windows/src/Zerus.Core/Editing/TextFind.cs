@@ -52,6 +52,46 @@ public static class TextFind
         return wrapAround ? (next % count + count) % count : null;
     }
 
+    /// <summary>The source range <c>[Start, End)</c> of displayed characters
+    /// <paramref name="displayStart"/>..+<paramref name="length"/> of a line
+    /// block's Markdown, or null when the match touches an image (shown as a
+    /// label, not as its source text).</summary>
+    public static (int Start, int End)? SourceRange(string source, int displayStart, int length)
+    {
+        if (length <= 0) return null;
+        var runs = InlineMarkdown.Parse(source);
+        var at = 0;
+        foreach (var run in runs)
+        {
+            if (run.Style.HasFlag(InlineStyle.Image) && displayStart < at + run.Text.Length && displayStart + length > at) return null;
+            at += run.Text.Length;
+        }
+        if (displayStart + length > at) return null;
+        var start = InlineMarkdown.SourceOffset(runs, displayStart);
+        var end = InlineMarkdown.SourceOffset(runs, displayStart + length - 1) + 1;
+        return end > start ? (start, Math.Min(end, source.Length)) : null;
+    }
+
+    /// <summary>
+    /// Replaces a displayed match in a line block's Markdown (MacNoteFind
+    /// replace on the attributed text). A match in plain text is replaced in
+    /// place; one that crosses formatting replaces the displayed characters
+    /// the way cutting them would (<see cref="InlineMarkdown.Slice"/>):
+    /// formatting the match cuts stays closed on each side, so the Markdown
+    /// stays balanced and the rest of the text keeps its look. Returns null
+    /// when the match can't be replaced (it touches an image).
+    /// </summary>
+    public static string? ReplaceDisplayed(string source, int displayStart, int length, string replacement)
+    {
+        if (SourceRange(source, displayStart, length) is not var (start, end)) return null;
+        var display = string.Concat(InlineMarkdown.Parse(source).Select(run => run.Text));
+        if (end - start == length && string.CompareOrdinal(source, start, display, displayStart, length) == 0)
+        {
+            return source[..start] + replacement + source[end..];
+        }
+        return InlineMarkdown.Slice(source, 0, start) + replacement + InlineMarkdown.Slice(source, end, source.Length);
+    }
+
     private static bool Fits(string text, int at, int length, FindMatchMode mode)
     {
         if (mode == FindMatchMode.Contains) return true;

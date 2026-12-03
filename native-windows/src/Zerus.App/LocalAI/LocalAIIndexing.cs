@@ -78,7 +78,7 @@ internal static class LocalAIIndexing
                 var final = index.Status();
                 Report(root, new LocalAIIndexProgress(final.IndexedNotes, final.Notes, false, null));
             }
-            catch (OperationCanceledException)
+            catch (Exception error) when (error is OperationCanceledException or ObjectDisposedException)
             {
                 var current = Progress(root);
                 Report(root, current with { Running = false });
@@ -109,6 +109,52 @@ internal static class LocalAIIndexing
             return;
         }
         Sync(root, notes);
+    }
+
+    /// <summary>The folder with every vault's index on this PC.</summary>
+    public static string IndexFolder => Path.Combine(LinkUi.DeviceDirectory, "LocalAI", "Index");
+
+    /// <summary>Whether any index is stored on this PC (macOS diskUsage &gt; 0).</summary>
+    public static bool HasStoredIndexes()
+    {
+        try
+        {
+            return Directory.Exists(IndexFolder) && Directory.EnumerateFileSystemEntries(IndexFolder).Any();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Delete (macOS deleteModels' index part): stops indexing, closes
+    /// and removes every vault's index on this PC. Notes are not touched; an
+    /// index is built again when its notes change or with Rebuild Index.</summary>
+    public static async Task<string?> DeleteAllAsync()
+    {
+        _running?.Cancel();
+        List<string> roots;
+        lock (Sync_)
+        {
+            foreach (var index in Indexes.Values) index.Dispose();
+            Indexes.Clear();
+            roots = [.. States.Keys];
+            States.Clear();
+        }
+        string? issue = null;
+        await Task.Run(() =>
+        {
+            try
+            {
+                if (Directory.Exists(IndexFolder)) Directory.Delete(IndexFolder, recursive: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                issue = "The search indexes couldn't be deleted: " + error.Message;
+            }
+        });
+        foreach (var root in roots) Changed?.Invoke(root);
+        return issue;
     }
 
     /// <summary>Notes for Ask (macOS askSources): the best hits with their

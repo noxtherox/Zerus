@@ -87,6 +87,7 @@ public sealed partial class MainWindow
     private async Task LinkDocumentAsync(ScannedNote note)
     {
         if (_library is not { } library) return;
+        using var busy = BeginBusy();
         if (_session is { } open && open.RelativePath == note.Path)
         {
             await LinkDocumentAsync(open);
@@ -113,6 +114,7 @@ public sealed partial class MainWindow
     private async Task LinkDocumentAsync(NoteSession session)
     {
         if (_library is not { } library) return;
+        using var busy = BeginBusy();
         await session.SaveAsync();
         if (!ReferenceEquals(session, _session) || session.State != SaveState.Saved)
         {

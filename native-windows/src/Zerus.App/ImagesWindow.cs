@@ -20,6 +20,10 @@ internal sealed partial class ImagesWindow : Window
     private readonly Func<Task> _changed;
     private readonly StackPanel _panel = new() { Spacing = 8, Padding = new Thickness(20) };
     private ImagePlan? _lastRemoval;
+
+    /// <summary>Marks the note's main window busy while a reviewed plan is
+    /// applied, so it isn't closed meanwhile (MainWindow.WindowClose).</summary>
+    public Func<IDisposable>? Busy { get; init; }
     // "Reattach restored images to their notes" (on by default, as on the Mac).
     private bool _reattach = true;
 
@@ -170,6 +174,7 @@ internal sealed partial class ImagesWindow : Window
             understood.Unchecked += (_, _) => confirm.IsPrimaryButtonEnabled = false;
         }
         if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+        using var busy = Busy?.Invoke();
         try
         {
             await Task.Run(() => ImageLifecycle.Apply(_root, plan));

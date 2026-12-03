@@ -60,6 +60,9 @@ public sealed partial class NoteSession
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>Export text… was used for this retained text (it may be out of date).</summary>
+    public bool HasRetainedExport => DiskChange is not null && _retainedExport is not null;
+
     /// <summary>MacWorkspace.retainedExportIsCurrent: the current text was
     /// exported and the exported file still holds exactly that text.</summary>
     public bool RetainedExportReady

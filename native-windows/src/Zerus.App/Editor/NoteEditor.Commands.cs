@@ -125,6 +125,15 @@ public sealed partial class NoteEditor
                 if (AppSettings.Current.CodeBlocks) InsertMarkdown("```\n```");
                 return;
         }
+        // A table cell being edited takes inline formatting (MacRichTable).
+        if (name is "bold" or "italic" or "underline" or "code" or "link"
+            && _rows.Children.OfType<BlockRow>().FirstOrDefault(each => each.CellEditor is not null)?.CellEditor is { } cell)
+        {
+            TableView.Format(cell, name);
+            return;
+        }
+        // A selection spanning blocks: the command applies to each of them.
+        if (RangeCommand(name)) return;
         if (CommandRow() is not { } row) return;
         var index = IndexOf(row);
         var block = Blocks[index];
@@ -185,6 +194,7 @@ public sealed partial class NoteEditor
         Document.Convert(index, block.Kind == kind ? BlockKind.Paragraph : kind);
         _session!.MarkChanged();
         row.Refresh();
+        RefreshStale(row);
         row.BeginEdit(caret);
     }
 
@@ -239,9 +249,14 @@ public sealed partial class NoteEditor
     /// <summary>Insert image's "Choose project folder…" for an external note (MacImageInsertView chooseProject).</summary>
     public Func<Task>? ChooseImageProject { get; set; }
 
+    /// <summary>Marks the owning window busy (MainWindow.WindowClose) while an
+    /// image is inserted, edited or removed.</summary>
+    public Func<IDisposable>? BeginBusy { get; set; }
+
     private async Task InsertImageAsync()
     {
         if (_session is not { } session) return;
+        using var busy = BeginBusy?.Invoke();
         var index = CommandIndex();
         var caret = _lastCaret;
         var image = await ImageDialog.ShowAsync(this, null, session, ChooseImageProject);
@@ -265,6 +280,7 @@ public sealed partial class NoteEditor
         var literal = ImageMarkup.Find(row.Block.Text).FirstOrDefault(found => found.Start == sourceStart);
         if (literal.Image is null) return;
         var text = row.Block.Text;
+        using var busy = BeginBusy?.Invoke();
         var edited = await ImageDialog.ShowAsync(this, literal.Image, session, ChooseImageProject);
         if (edited is null || !ReferenceEquals(session, _session) || row.Block.Text != text || IndexOf(row) < 0) return;
         ReplaceBlockText(row, text.Remove(literal.Start, literal.Length).Insert(literal.Start, edited.Markdown));
@@ -275,6 +291,7 @@ public sealed partial class NoteEditor
     internal async Task RemoveImageAsync(BlockRow row, int sourceStart)
     {
         if (_session is not { } session || XamlRoot is null) return;
+        using var busy = BeginBusy?.Invoke();
         var text = row.Block.Text;
         var literal = ImageMarkup.Find(text).FirstOrDefault(found => found.Start == sourceStart);
         if (literal.Image is null) return;

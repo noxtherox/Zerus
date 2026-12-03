@@ -7,8 +7,10 @@ namespace Zerus.App;
 /// <summary>
 /// The On-device AI settings page (macOS MacLocalAISettingsPane). The Mac
 /// downloads MLX models; Windows uses the system language model, so this
-/// page shows whether it can run here, offers the model download through
-/// Windows Update when the PC supports it, and explains what is missing.
+/// page lists the model, offers its download through Windows Update (with
+/// progress and Cancel Download) when the PC supports it, deletes the search
+/// indexes, and explains what Windows manages itself (removing the model, the
+/// metered-network rule) and what is missing.
 /// </summary>
 internal sealed partial class SettingsWindow
 {
@@ -38,38 +40,7 @@ internal sealed partial class SettingsWindow
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(status, "On-device AI status");
         panel.Children.Add(status);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
-        if (state == OnDeviceAIState.NotInstalled)
-        {
-            var download = new Button { Content = "Download Model…", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-            download.Click += async (_, _) =>
-            {
-                var dialog = new ContentDialog
-                {
-                    XamlRoot = download.XamlRoot,
-                    Title = "Download the language model?",
-                    Content = new TextBlock
-                    {
-                        Text = "An optional Windows language model will be downloaded (several GB of storage). The download runs in the background through Windows Update; you can follow it in Settings › Windows Update and remove the model later in Settings › System › AI components.",
-                        TextWrapping = TextWrapping.Wrap,
-                    },
-                    PrimaryButtonText = "Download",
-                    CloseButtonText = "Cancel",
-                    DefaultButton = ContentDialogButton.Close,
-                };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-                download.IsEnabled = false;
-                status.Text = "Downloading the language model through Windows Update…";
-                var issue = await OnDeviceAI.InstallAsync();
-                status.Text = issue ?? "Ready: Ask Your Notes (Ctrl+J), summaries and edits are available.";
-                download.IsEnabled = issue is not null;
-            };
-            actions.Children.Add(download);
-        }
-        var refresh = new Button { Content = "Check Again" };
-        refresh.Click += (_, _) => Show("On-device AI");
-        actions.Children.Add(refresh);
-        panel.Children.Add(actions);
+        BuildLocalAIModels(panel, state, status);
 
         if (state == OnDeviceAIState.Ready && Vault?.Invoke() is { Root: var root })
         {
@@ -84,6 +55,128 @@ internal sealed partial class SettingsWindow
         }
         Header(panel, "Ask Your Notes");
         panel.Children.Add(Caption("Finds the most relevant notes with the vault's search index (keyword ranking until it is built), then answers only from them and quotes the passages it used. Changes are always shown for review before they are saved."));
+    }
+
+    /// <summary>macOS "Models" section: the Windows language model and its
+    /// embeddings with their state, Download Model… / Cancel Download with
+    /// progress, Delete Search Indexes…, and the Windows equivalents of the
+    /// Mac's model removal and "Download on any network".</summary>
+    private void BuildLocalAIModels(StackPanel panel, OnDeviceAIState state, TextBlock status)
+    {
+        Header(panel, "Models");
+        var models = new (string Name, string Detail)[]
+        {
+            ("Windows language model (Phi Silica)", "Ask, summaries and edits · several GB · managed by Windows"),
+            ("Windows text embeddings", "Semantic search · included with the language model"),
+        };
+        var states = new List<(TextBlock Text, ProgressBar Bar)>();
+        foreach (var (name, detail) in models)
+        {
+            var text = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(text, name + " state");
+            var bar = new ProgressBar { Width = 140, Minimum = 0, Maximum = 1, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(bar, name + " download progress");
+            var cell = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            cell.Children.Add(bar);
+            cell.Children.Add(text);
+            Row(panel, name, detail, cell);
+            states.Add((text, bar));
+        }
+        var download = new Button { Content = "Download Model…", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        var cancel = new Button { Content = "Cancel Download" };
+        var delete = new Button { Content = "Delete Search Indexes…" };
+        var refresh = new Button { Content = "Check Again" };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
+        actions.Children.Add(download);
+        actions.Children.Add(cancel);
+        actions.Children.Add(delete);
+        actions.Children.Add(refresh);
+        panel.Children.Add(actions);
+        var issue = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Firebrick), Visibility = Visibility.Collapsed };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(issue, "ModelDownloadIssue");
+        panel.Children.Add(issue);
+        string? deleteIssue = null;
+
+        void Render()
+        {
+            var current = OnDeviceAI.Downloading ? state : OnDeviceAI.Check().State;
+            foreach (var (text, bar) in states)
+            {
+                text.Text = OnDeviceAI.Downloading
+                    ? OnDeviceAI.DownloadProgress is { } fraction ? "Downloading " + fraction.ToString("P0", System.Globalization.CultureInfo.CurrentCulture) : "Downloading…"
+                    : current switch
+                    {
+                        OnDeviceAIState.Ready => "Installed",
+                        OnDeviceAIState.NotInstalled => "Not downloaded",
+                        _ => "Unavailable",
+                    };
+                bar.Visibility = OnDeviceAI.Downloading ? Visibility.Visible : Visibility.Collapsed;
+                bar.IsIndeterminate = OnDeviceAI.DownloadProgress is null;
+                bar.Value = OnDeviceAI.DownloadProgress ?? 0;
+            }
+            download.Visibility = !OnDeviceAI.Downloading && current == OnDeviceAIState.NotInstalled ? Visibility.Visible : Visibility.Collapsed;
+            cancel.Visibility = OnDeviceAI.Downloading ? Visibility.Visible : Visibility.Collapsed;
+            delete.Visibility = current == OnDeviceAIState.Ready || LocalAIIndexing.HasStoredIndexes() ? Visibility.Visible : Visibility.Collapsed;
+            delete.IsEnabled = !OnDeviceAI.Downloading;
+            var message = deleteIssue ?? OnDeviceAI.DownloadIssue;
+            issue.Text = message ?? string.Empty;
+            issue.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+            if (!OnDeviceAI.Downloading && current != state)
+            {
+                Show("On-device AI");
+                return;
+            }
+            status.Text = OnDeviceAI.Downloading ? "Downloading the language model through Windows Update…"
+                : current == OnDeviceAIState.Ready ? "Ready: Ask Your Notes (Ctrl+J), summaries and edits are available." : OnDeviceAI.Limitation(current);
+        }
+
+        void OnDownload() => Render();
+        OnDeviceAI.DownloadChanged += OnDownload;
+        actions.Unloaded += (_, _) => OnDeviceAI.DownloadChanged -= OnDownload;
+        download.Click += async (_, _) =>
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = download.XamlRoot,
+                Title = "Download the language model?",
+                Content = new TextBlock
+                {
+                    Text = "An optional Windows language model will be downloaded (several GB of storage). The download runs in the background through Windows Update; you can follow it here or in Settings › Windows Update, and remove the model later in Settings › System › AI components.",
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = "Download",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+            };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            deleteIssue = null;
+            await OnDeviceAI.InstallAsync();
+        };
+        cancel.Click += (_, _) => OnDeviceAI.CancelDownload();
+        delete.Click += async (_, _) =>
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = delete.XamlRoot,
+                Title = "Delete the on-device search indexes?",
+                Content = new TextBlock
+                {
+                    Text = "Your notes are not affected. Each vault's index is built again when its notes change or with Rebuild Index. Windows manages the language model itself: remove it in Settings › System › AI components.",
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = "Delete",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+            };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            deleteIssue = await LocalAIIndexing.DeleteAllAsync();
+            Render();
+        };
+        refresh.Click += (_, _) => Show("On-device AI");
+        Render();
+
+        Row(panel, "Download on any network", "Windows Update decides this for the model: over a metered connection it downloads only when \u201cDownload updates over metered connections\u201d is on in Windows Update › Advanced options.",
+            new HyperlinkButton { Content = "Windows Update options", NavigateUri = new Uri("ms-settings:windowsupdate-options") });
     }
 
     /// <summary>macOS "This vault" section: the semantic index's progress and Rebuild Index.</summary>

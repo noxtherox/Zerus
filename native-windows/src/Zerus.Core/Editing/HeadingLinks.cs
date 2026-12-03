@@ -26,7 +26,7 @@ public static class HeadingLinks
             var block = document.Blocks[index];
             if (block.Kind == BlockKind.Heading)
             {
-                var title = string.Concat(InlineMarkdown.Parse(block.Text).Select(run => run.Text)).Trim();
+                var title = BlockDocument.OneLine(string.Concat(InlineMarkdown.Parse(block.Text).Select(run => run.Text))).Trim();
                 var root = Slug(title) is { Length: > 0 } slug ? slug : "section";
                 var id = root;
                 for (var suffix = 1; used.Contains(id); suffix++) id = root + "-" + suffix.ToString(CultureInfo.InvariantCulture);
