@@ -131,10 +131,12 @@ public sealed class NavigationTabs
 
     // ---- Persistence (per vault, device-local) ----
 
-    private static string StatePath(string root)
+    /// <summary>The per-vault state file in the device folder, or null during
+    /// UI tests without <c>ZERUS_DEVICE_DIR</c>, so tests never touch real tab state.</summary>
+    private static string? StatePath(string root)
     {
         var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(root).ToUpperInvariant())))[..16];
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zerus", "WinUI", "navigation", hash + ".json");
+        return DeviceStore.PathFor("navigation", hash + ".json");
     }
 
     public static NavigationTabs Load(string root)
@@ -143,7 +145,7 @@ public sealed class NavigationTabs
         try
         {
             var path = StatePath(root);
-            if (File.Exists(path) && JsonSerializer.Deserialize(File.ReadAllText(path), NavigationJsonContext.Default.NavigationState) is { } state)
+            if (path is not null && File.Exists(path) && JsonSerializer.Deserialize(File.ReadAllText(path), NavigationJsonContext.Default.NavigationState) is { } state)
             {
                 tabs.Tabs = state.Tabs.Distinct().ToList();
                 tabs.Pinned = state.Pinned.Where(tabs.Tabs.Contains).ToHashSet();
@@ -160,10 +162,9 @@ public sealed class NavigationTabs
 
     public void Save(string root)
     {
-        if (App.Automation) return;
         try
         {
-            var path = StatePath(root);
+            if (StatePath(root) is not { } path) return;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, JsonSerializer.Serialize(new NavigationState(Tabs, [.. Pinned], Active, [.. CollapsedFolders], SearchRecents), NavigationJsonContext.Default.NavigationState));
         }

@@ -91,6 +91,10 @@ public sealed class NoteExtrasTests : IDisposable
         NoteOperations.SetDefaultNoteFolder(_root, null);
         Assert.Equal("{\n  \"other\" : \"kept\",\n  \"version\" : 1\n}", File.ReadAllText(file));
         Assert.Throws<NoteOperationException>(() => NoteOperations.SetDefaultNoteFolder(_root, ".hidden"));
+        // JSONSerialization pretty-prints empty containers with a blank line.
+        File.WriteAllText(file, "{\"other\": [], \"more\": {}, \"version\": 1}");
+        NoteOperations.SetDefaultNoteFolder(_root, "X");
+        Assert.Equal("{\n  \"defaultFolder\" : \"X\",\n  \"more\" : {\n\n  },\n  \"other\" : [\n\n  ],\n  \"version\" : 1\n}", File.ReadAllText(file));
     }
 
     [Theory]

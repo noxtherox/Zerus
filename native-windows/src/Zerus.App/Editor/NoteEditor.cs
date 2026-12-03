@@ -77,6 +77,8 @@ public sealed partial class NoteEditor : UserControl
         Grid.SetRow(_scroller, 1);
         root.Children.Add(_scroller);
         InitializeSource(root);
+        InitializePasteBusy(root);
+        InitializeVisibleHeading();
         Content = root;
         _preview = new NotePreview(this);
         IsTabStop = true;
@@ -113,6 +115,47 @@ public sealed partial class NoteEditor : UserControl
             RunEditTestHook();
         }
         _scroller.ChangeView(null, 0, null, disableAnimation: true);
+        _visibleHeading = null;
+        ScheduleVisibleHeading();
+    }
+
+    /// <summary>A tab's editor state kept across tab switches (MacEditorSessions):
+    /// scroll offset and caret/selection. Undo lives in the session's document.</summary>
+    public readonly record struct ViewState(double Offset, int Block, int Start, int Length, bool Editing);
+
+    /// <summary>The current scroll position and caret, to restore with <see cref="RestoreView"/>.</summary>
+    public ViewState? CaptureView()
+    {
+        if (_session is null) return null;
+        if (EditingRow is { } row && IndexOf(row) is var index and >= 0)
+        {
+            return new ViewState(_scroller.VerticalOffset, index, row.Caret, row.SelectionLength, Editing: true);
+        }
+        var (block, start, length) = _lastCaret ?? (-1, 0, 0);
+        return new ViewState(_scroller.VerticalOffset, block, start, length, Editing: false);
+    }
+
+    /// <summary>Restores a tab's scroll position and caret after <see cref="Load"/>.</summary>
+    public void RestoreView(ViewState view)
+    {
+        if (_session is null) return;
+        var session = _session;
+        if (view.Block >= 0 && view.Block < Blocks.Count) _lastCaret = (view.Block, view.Start, view.Length);
+        // Rows lay out first; then the caret comes back without moving the scroll position.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
+        {
+            if (!ReferenceEquals(session, _session)) return;
+            _scroller.UpdateLayout();
+            if (view.Editing && view.Block >= 0 && view.Block < Blocks.Count && Blocks[view.Block].IsEditable && RowAt(view.Block) is { } row)
+            {
+                var length = Math.Max(0, Blocks[view.Block].Text.Length);
+                var start = Math.Min(view.Start, length);
+                row.BeginEdit(start);
+                row.SelectRange(start, Math.Min(view.Length, length - start));
+            }
+            _scroller.UpdateLayout();
+            _scroller.ChangeView(null, view.Offset, null, disableAnimation: true);
+        });
     }
 
     /// <summary>Headings for the outline: block index, level and text.</summary>
@@ -140,7 +183,7 @@ public sealed partial class NoteEditor : UserControl
     /// <summary>A match: block index and its offset in the displayed text.</summary>
     public readonly record struct FindMatch(int Block, int Start);
 
-    public List<FindMatch> Find(string query)
+    public List<FindMatch> Find(string query, FindOptions? options = null)
     {
         var matches = new List<FindMatch>();
         if (query.Length == 0 || _session is null) return matches;
@@ -148,13 +191,32 @@ public sealed partial class NoteEditor : UserControl
         for (var index = 0; index < _rows.Children.Count; index++)
         {
             if (RowAt(index)?.DisplayText is not { } text) continue;
-            for (var at = text.IndexOf(query, StringComparison.CurrentCultureIgnoreCase); at >= 0; at = text.IndexOf(query, at + query.Length, StringComparison.CurrentCultureIgnoreCase))
+            foreach (var at in TextFind.Matches(text, query, options ?? FindOptions.Default))
             {
                 matches.Add(new FindMatch(index, at));
             }
         }
         return matches;
     }
+
+    /// <summary>The selected text (source positions) for Replace All "In
+    /// Selection": the text range across blocks, else the last selection in a block.</summary>
+    public (int StartBlock, int StartOffset, int EndBlock, int EndOffset)? SelectionScope()
+    {
+        if (_session is null) return null;
+        if (_text is not null)
+        {
+            var (start, end) = TextRange;
+            if (start != end) return (start.Block, start.Offset, end.Block, end.Offset);
+        }
+        if (EditingRow is { SelectionLength: > 0 } row && IndexOf(row) is var index and >= 0) return (index, row.Caret, index, row.Caret + row.SelectionLength);
+        if (_lastCaret is { Length: > 0 } caret && caret.Block < Blocks.Count) return (caret.Block, caret.Start, caret.Block, caret.Start + caret.Length);
+        return null;
+    }
+
+    private static bool InScope((int StartBlock, int StartOffset, int EndBlock, int EndOffset) scope, int block, int start, int end) =>
+        (block > scope.StartBlock || (block == scope.StartBlock && start >= scope.StartOffset))
+        && (block < scope.EndBlock || (block == scope.EndBlock && end <= scope.EndOffset));
 
     /// <summary>Highlights every match and scrolls the current one into view.</summary>
     public void ShowMatches(List<FindMatch> matches, int current, int length)
@@ -174,7 +236,7 @@ public sealed partial class NoteEditor : UserControl
     /// <summary>Replaces matches (one, or all when <paramref name="only"/> is
     /// null) whose source is plain text, as one undo step. Returns how many
     /// were replaced.</summary>
-    public int Replace(List<FindMatch> matches, int length, string replacement, int? only = null)
+    public int Replace(List<FindMatch> matches, int length, string replacement, int? only = null, (int StartBlock, int StartOffset, int EndBlock, int EndOffset)? scope = null)
     {
         if (_session is null || matches.Count == 0) return 0;
         var edits = new List<(int Block, int Start, int Length)>();
@@ -183,6 +245,7 @@ public sealed partial class NoteEditor : UserControl
             if (only is { } single && single != i) continue;
             if (RowAt(match.Block) is { } row && Blocks[match.Block].IsEditable && row.SourceSpan(match.Start, length) is { } span)
             {
+                if (scope is { } within && !InScope(within, match.Block, span.Start, span.Start + span.Length)) continue;
                 edits.Add((match.Block, span.Start, span.Length));
             }
         }
@@ -502,6 +565,13 @@ public sealed partial class NoteEditor : UserControl
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        // A paste being prepared locks the editor; Esc cancels it.
+        if (Pasting)
+        {
+            if (e.Key == VirtualKey.Escape) CancelPaste();
+            e.Handled = true;
+            return;
+        }
         // Source mode is plain text with its own undo.
         if (_session is null || _sourceMode) return;
         var ctrl = BlockRow.IsDown(VirtualKey.Control);

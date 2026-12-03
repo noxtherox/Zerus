@@ -231,9 +231,8 @@
                     <InfoBar x:Name="ConflictBar" Grid.Row="1" Margin="16,0,16,8" Severity="Warning" IsClosable="False" IsOpen="False"
                              Title="Changed outside Zerus">
                         <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,12">
-                            <Button Content="Reload from disk" Click="ReloadNote_Click" />
-                            <Button Content="Keep my version" Click="OverwriteNote_Click" />
                             <Button Content="Export text…" Click="ExportRetained_Click" />
+                            <Button x:Name="UseSavedButton" Content="Use saved version" Click="UseSavedNote_Click" IsEnabled="False" />
                         </StackPanel>
                     </InfoBar>
                     <!-- Find in note (Ctrl+Shift+F), MacNoteFind -->
@@ -241,6 +240,7 @@
                           CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
@@ -264,13 +264,18 @@
                                       Checked="ReplaceToggle_Changed" Unchecked="ReplaceToggle_Changed">
                             <FontIcon Glyph="&#xE8AB;" FontSize="12" />
                         </ToggleButton>
-                        <Button Grid.Column="5" Click="FindClose_Click" Padding="8,6" ToolTipService.ToolTip="Close (Esc)" AutomationProperties.Name="Close find">
+                        <DropDownButton x:Name="FindOptionsButton" Grid.Column="5" Padding="8,6" ToolTipService.ToolTip="Find options" AutomationProperties.Name="Find options">
+                            <FontIcon Glyph="&#xE71C;" FontSize="12" />
+                        </DropDownButton>
+                        <Button Grid.Column="6" Click="FindClose_Click" Padding="8,6" ToolTipService.ToolTip="Close (Esc)" AutomationProperties.Name="Close find">
                             <FontIcon Glyph="&#xE711;" FontSize="12" />
                         </Button>
                         <TextBox x:Name="ReplaceBox" Grid.Row="1" PlaceholderText="Replace with" Visibility="Collapsed" KeyDown="FindBox_KeyDown" />
-                        <StackPanel x:Name="ReplaceButtons" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="5" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                        <StackPanel x:Name="ReplaceButtons" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="6" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
                             <Button Content="Replace" Click="ReplaceOne_Click" />
                             <Button Content="Replace All" Click="ReplaceAll_Click" />
+                            <CheckBox x:Name="ReplaceInSelection" Content="In Selection" MinWidth="0" IsEnabled="False"
+                                      ToolTipService.ToolTip="Replace All only inside the selected text" />
                         </StackPanel>
                     </Grid>
                     <editor:NoteEditor x:Name="Editor" Grid.Row="3" xmlns:editor="using:Zerus.App.Editor" />

@@ -116,6 +116,9 @@ internal sealed partial class LinksView : UserControl
     /// <summary>Saves pending edits (before the view is hidden or the window closes).</summary>
     public Task<string?> CloseAsync() => _pane.CloseAsync();
 
+    /// <summary>The note open in the view's pane (CLI setup saves it first).</summary>
+    internal VaultNotePane NotePane => _pane;
+
     private void Fill(string? select = null)
     {
         select ??= _selected?.Path;

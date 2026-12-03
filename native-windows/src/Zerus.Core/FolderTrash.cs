@@ -101,13 +101,13 @@ public static partial class FolderOperations
                 metadata.Add(change);
             }
         }
-        if (metadata.Any(change => new FolderMetadata(change.Before!).RequiresNewReceipt))
-        {
-            throw new NoteOperationException("This folder’s settings use numbers or names that Zerus on iPhone could only restore from a newer record. " + Elsewhere);
-        }
+        // macOS prepareFolderTrash: settings that a JSONSerialization round
+        // trip would change need the version-2 receipt (restored exactly by
+        // the Mac and Windows; iPhone, which reads only version 1, keeps it).
+        var version = metadata.Any(change => new FolderMetadata(change.Before!).RequiresNewReceipt) ? 2 : 1;
         var notes = NotePaths(root).Where(path => path.StartsWith(folder + "/", StringComparison.Ordinal)).Select(path => path[(folder.Length + 1)..]).Order(RecordJson.Swift).ToList();
         var seconds = Math.Round((now - FolderTrashRecord.ReferenceDate).TotalSeconds, 3);
-        var record = new FolderTrashRecord(1, id, folder, seconds, tree, notes, metadata, FolderTrashRecord.MovingToTrash);
+        var record = new FolderTrashRecord(version, id, folder, seconds, tree, notes, metadata, FolderTrashRecord.MovingToTrash);
         changes.Add(new FileChange(record.PendingPath, null, record.Encode()));
         var effective = NoteOperations.DefaultNoteFolder(root);
         VaultTransaction.Apply(root, changes, () =>

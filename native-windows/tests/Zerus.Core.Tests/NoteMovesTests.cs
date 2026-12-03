@@ -420,8 +420,8 @@ public sealed class NoteMovesTests : IDisposable
         Assert.Equal("The Owner relation has unsupported settings and is preserved without changes.", Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", "Archive/Note.md")).Message);
         File.Delete(Full(".zerus/properties.json"));
 
-        Write(".zerus/tasks.json", """{"tasks":[{"id":"t","linkedNoteIds":["Work/Note.md"],"rank":1.5}]}""");
-        Assert.Contains("the number 1.5", Assert.Throws<NoteOperationException>(() => Rename("Work/Note.md", "Renamed")).Message, StringComparison.Ordinal);
+        Write(".zerus/tasks.json", """{"tasks":[{"id":"t","linkedNoteIds":["Work/Note.md"],"rank":0.1}]}""");
+        Assert.Contains("the number 0.1", Assert.Throws<NoteOperationException>(() => Rename("Work/Note.md", "Renamed")).Message, StringComparison.Ordinal);
         Write(".zerus/tasks.json", """{"tasks":[{"id":"t","linkedNoteIds":"Work/Note.md"}]}""");
         Assert.StartsWith("A task has unsupported supporting-note links.", Assert.Throws<NoteOperationException>(() => Rename("Work/Note.md", "Renamed")).Message, StringComparison.Ordinal);
         // Title-only renames and moves leave tasks alone, as on Apple devices.
@@ -435,9 +435,14 @@ public sealed class NoteMovesTests : IDisposable
         Assert.Equal(
             ["Customer Feedback", "Documents", "Documents/TLDraw", "Item 2", "Item 10", "People", "Products", "Work", "Work Items", "Work/Epics", "Work/User Stories"],
             AppleJson.SortedKeys(["Work/User Stories", "Work", "Products", "Item 10", "People", "Work/Epics", "Customer Feedback", "Work Items", "Documents/TLDraw", "Documents", "Item 2"]));
-        Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.SortedKeys(["a_b", "a-b"]));
+        // ICU root collation at secondary strength with numeric ordering (NSLocale.system).
+        Assert.Equal(["a_b", "a-b"], AppleJson.SortedKeys(["a-b", "a_b"]));
+        Assert.Equal(["Acao", "Ação", "Acapulco"], AppleJson.SortedKeys(["Ação", "Acapulco", "Acao"]));
+        Assert.Equal(["a b", "ab", "Área", "Item 2", "item 10", "Zebra"], AppleJson.SortedKeys(["Zebra", "item 10", "Área", "ab", "Item 2", "a b"]));
+        // Only forced ordering would separate these; emoji collation depends on the Unicode version.
         Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.SortedKeys(["work", "Work"]));
-        Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.SortedKeys(["Ação", "Acao"]));
+        Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.SortedKeys(["x1", "x01"]));
+        Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.SortedKeys(["😀", "a"]));
         var value = AppleJson.Parse("""{"b":[1,true,null,"a/\"é\t"],"A":{"x":-2}}"""u8.ToArray());
         Assert.Equal("""{"A":{"x":-2},"b":[1,true,null,"a/\"é\t"]}""", AppleJson.Write(value, pretty: false));
         Assert.Equal("""
@@ -453,11 +458,23 @@ public sealed class NoteMovesTests : IDisposable
               ]
             }
             """, AppleJson.Write(value, pretty: true));
-        Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.Write(AppleJson.Parse("""["\u0001"]"""u8.ToArray()), pretty: false));
+        // JSONWriter.serializeString: \b and \f, other C0 controls as lowercase \u00xx, DEL as is.
+        Assert.Equal("[\"\\b\\f\\u0001\\u001f\u007F\"]", AppleJson.Write(AppleJson.Parse("""["\b\f\u0001\u001F\u007f"]"""u8.ToArray()), pretty: false));
+        Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.Write(new List<object?> { "a\ud800" }, pretty: false));
+        // Fractions: written when the Double (%.17g) and NSDecimalNumber spellings agree.
+        Assert.Equal("""[1.5,-0.25,1000,0.0001,817238154.24803197]""", AppleJson.Write(AppleJson.Parse("""[1.50,-2.5e-1,1e3,0.0001,817238154.24803197]"""u8.ToArray()), pretty: false));
+        foreach (var raw in new[] { "0.1", "1e20", "0.00001", "-0.0", "817238154.248032" })
+        {
+            Assert.Throws<AppleJsonUnsupportedException>(() => AppleJson.Write(AppleJson.Parse(System.Text.Encoding.UTF8.GetBytes("[" + raw + "]")), pretty: false));
+        }
+        Assert.Equal("0.10000000000000001", AppleJson.PrintfG17(0.1));
+        Assert.Equal("1e+20", AppleJson.PrintfG17(1e20));
+        Assert.Equal("1.0000000000000001e-05", AppleJson.PrintfG17(0.00001));
+        Assert.Equal("-0", AppleJson.PrintfG17(-0.0));
     }
 
     [Fact]
-    public void TrashedNotesAndSavedLinkRenamesAreRefusedAndLinkEditsKeepTheIndex()
+    public void TrashedNotesAreRefusedAndLinkEditsKeepTheIndex()
     {
         Write("Work/Note.md", "# Note\n");
         Write(".trash/Old.md", "# Old\n");
@@ -466,12 +483,52 @@ public sealed class NoteMovesTests : IDisposable
         var plan = Move("Work/Note.md", "Archive/Note.md");
         Assert.Contains(plan.Changes, change => change.Path == ".zerus/links/abc.md" && change.After!.Contains("[[zerus:", StringComparison.Ordinal));
         Assert.Contains(plan.Changes, change => change.Path == ".zerus/links.json" && change.Before is null && change.After is null);
-        Assert.Contains("Saved links", Assert.Throws<NoteOperationException>(() => Rename(".zerus/links/abc.md", "New")).Message, StringComparison.Ordinal);
+        Write(".zerus/other/x.md", "# Other\n");
+        Assert.Throws<NoteOperationException>(() => Rename(".zerus/other/x.md", "New"));
         Assert.Equal("Choose a regular note and another folder.", Assert.Throws<NoteOperationException>(() => Move(".trash/Old.md", "Old.md")).Message);
         Assert.Equal("Restore the note before renaming it.", Assert.Throws<NoteOperationException>(() => Rename(".trash/Old.md", "New")).Message);
         Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", ".zerus/Note.md"));
         Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", "Work/Note.md"));
         Assert.Throws<NoteOperationException>(() => Move("Work/Note.md", "../Note.md"));
+    }
+
+    /// <summary>NativeNoteRenameTests: a saved link (or file note) is renamed
+    /// in place; its managed path, address, identity and the shared index
+    /// stay as they were, and links to it become stable.</summary>
+    [Fact]
+    public void SavedLinksAndFileNotesAreRetitledInPlace()
+    {
+        const string header = "---\nzerus-id: abc\nzerus-link-id: abc\nzerus-link-url: https://example.com/path\n---\n";
+        Write(".zerus/links/abc.md", header + "# Original link\n\n<https://example.com/path>\n");
+        const string index = "[\n  \".zerus/links/abc.md\"\n]";
+        Write(".zerus/links.json", index);
+        Write("Work/Refers.md", "See [[Original link]].\n");
+        Write(".zerus/files/report.md", "---\nzerus-id: rep\n---\n# Report\n\nNotes.\n");
+
+        var plan = Rename(".zerus/links/abc.md", "A clearer link title");
+        Assert.Equal(".zerus/links/abc.md", plan.Destination);
+        Assert.Contains(plan.Changes, change => change.Path == ".zerus/links.json" && change.Before == index && change.After == index);
+        NoteMoves.Apply(_root, plan);
+        Assert.Equal(header + "# A clearer link title\n\n<https://example.com/path>\n", Read(".zerus/links/abc.md"));
+        Assert.Equal("See [[zerus:abc|Original link]].\n", Read("Work/Refers.md"));
+        Assert.Equal(index, Read(".zerus/links.json"));
+
+        var file = Rename(".zerus/files/report.md", "Quarterly report", renameFile: true);
+        Assert.Equal(".zerus/files/report.md", file.Destination);
+        NoteMoves.Apply(_root, file);
+        Assert.Equal("---\nzerus-id: rep\n---\n# Quarterly report\n\nNotes.\n", Read(".zerus/files/report.md"));
+    }
+
+    /// <summary>NativeNoteRename.content maps cmark's line numbers (which do
+    /// not count U+2028) onto NSString lines (which do), so a separator before
+    /// the title shifts the replaced line exactly as on the Mac.</summary>
+    [Theory]
+    [InlineData("Intro\u2028more\n# Old\nBody\n", "Intro\u2028# New\n# Old\nBody\n")]
+    [InlineData("# Old\nA\u2028B\n", "# New\nA\u2028B\n")]
+    [InlineData("A\u2029\n# Old\n", "A\u2029# New\n# Old\n")]
+    public void TitleRenamesFollowTheAppleLineMappingAroundUnicodeSeparators(string body, string expected)
+    {
+        Assert.Equal(expected, NoteMoves.TitledContent(body, "New"));
     }
 
     [Fact]

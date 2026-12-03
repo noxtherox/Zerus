@@ -21,7 +21,11 @@ public enum SaveState
 /// </summary>
 public sealed partial class NoteSession : IDisposable
 {
-    private static readonly TimeSpan SaveDelay = TimeSpan.FromMilliseconds(700);
+    // ZERUS_TEST_SAVE_DELAY (seconds, UI automation only) holds edits unsaved so
+    // outside-change scenarios can be scripted.
+    private static readonly TimeSpan SaveDelay = App.Automation && double.TryParse(Environment.GetEnvironmentVariable("ZERUS_TEST_SAVE_DELAY"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+        ? TimeSpan.FromSeconds(seconds)
+        : TimeSpan.FromMilliseconds(700);
 
     private readonly DispatcherQueueTimer _timer;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -85,6 +89,10 @@ public sealed partial class NoteSession : IDisposable
     {
         if (State == SaveState.Conflict)
         {
+            // Retained text keeps its recovery draft current; a new edit also
+            // invalidates an earlier export (the banner re-checks it).
+            TrackDraft();
+            StateChanged?.Invoke(this, EventArgs.Empty);
             return;
         }
         SetState(HasUnsavedChanges ? SaveState.Pending : SaveState.Saved);
@@ -96,11 +104,13 @@ public sealed partial class NoteSession : IDisposable
         TrackDraft();
     }
 
-    /// <summary>Writes pending changes now (note switch, window close).</summary>
-    public async Task SaveAsync(bool overwriteExternalChanges = false)
+    /// <summary>Writes pending changes now (note switch, window close). Never
+    /// writes over an outside change: retained text stays in the editor until
+    /// it is exported (<see cref="DiskChange"/>).</summary>
+    public async Task SaveAsync()
     {
         _timer.Stop();
-        if (State == SaveState.Conflict && !overwriteExternalChanges)
+        if (State == SaveState.Conflict)
         {
             return;
         }
@@ -119,8 +129,7 @@ public sealed partial class NoteSession : IDisposable
                 await SaveExternalAsync(content).ConfigureAwait(true);
                 return;
             }
-            var expected = overwriteExternalChanges ? null : _revision;
-            var path = AbsolutePath;
+            var expected = _revision;
             try
             {
                 var root = Root;
@@ -129,16 +138,9 @@ public sealed partial class NoteSession : IDisposable
                 {
                     // Record version history like the Apple apps (.zerus/history), so
                     // edits made here appear in Version History on every device.
-                    if (expected is not null)
-                    {
-                        var (revision, history) = Zerus.Core.History.NoteHistory.SaveNote(root, relative, content, expected);
-                        if (history.Skipped is { } reason) App.Log(new IOException($"History not recorded for {relative}: {reason}"));
-                        return revision;
-                    }
-                    var before = File.Exists(path) ? VaultFiles.ReadText(path) : string.Empty;
-                    var skipped = Zerus.Core.History.NoteHistory.RecordSave(root, relative, before, content).Skipped;
-                    if (skipped is not null) App.Log(new IOException($"History not recorded for {relative}: {skipped}"));
-                    return NoteEdit.AtomicWrite(path, content, null);
+                    var (revision, history) = Zerus.Core.History.NoteHistory.SaveNote(root, relative, content, expected);
+                    if (history.Skipped is { } reason) App.Log(new IOException($"History not recorded for {relative}: {reason}"));
+                    return revision;
                 }).ConfigureAwait(true);
                 _savedContent = content;
                 LastError = null;
@@ -152,8 +154,11 @@ public sealed partial class NoteSession : IDisposable
             }
             catch (EditException error) when (error.Kind == EditErrorKind.Conflict)
             {
-                LastError = "This note changed outside Zerus since it was opened.";
+                // The file changed since it was read: keep the text (MacNoteDiskChange.modified).
+                if (DiskChange is null) DiskChange = NoteDiskChange.Modified;
+                LastError = DiskChangeMessage;
                 SetState(SaveState.Conflict);
+                TrackDraft();
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -179,6 +184,7 @@ public sealed partial class NoteSession : IDisposable
         _revision = Metadata.ContentRevision(content);
         Document = BlockDocument.Parse(content);
         LastError = null;
+        ClearRetained();
         SetState(SaveState.Saved);
         if (keepDraft && KeepsDrafts) NoteDraftQueue.Retire(Root, RelativePath);
         else TrackDraft();

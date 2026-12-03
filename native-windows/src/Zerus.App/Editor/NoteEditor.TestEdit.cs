@@ -38,7 +38,18 @@ public sealed partial class NoteEditor
             // ZERUS_TEST_EDITOR_DELAY: seconds before the action (default 1.5).
             later.Interval = TimeSpan.FromSeconds(double.TryParse(Environment.GetEnvironmentVariable("ZERUS_TEST_EDITOR_DELAY"), System.Globalization.CultureInfo.InvariantCulture, out var delay) ? delay : 1.5);
             later.IsRepeating = false;
-            later.Tick += async (_, _) => await RunEditorActionAsync(action.Split('|'));
+            later.Tick += async (_, _) =>
+            {
+                try
+                {
+                    await RunEditorActionAsync(action.Split('|'));
+                }
+                catch (Exception error)
+                {
+                    // A failing hook reports instead of ending the test run.
+                    Report("hook error " + error);
+                }
+            };
             later.Start();
             return;
         }
@@ -92,6 +103,21 @@ public sealed partial class NoteEditor
         BlockRow? ImageRow() => _rows.Children.OfType<BlockRow>().FirstOrDefault(row => ImageMarkup.Find(row.Block.Text).Count > 0);
         switch (parts)
         {
+            case ["matchpaste", var needle, var pasted] when RowWith(needle) is { } target:
+            {
+                // Paste and Match Style of multi-line text (a literal \n in the argument) after the needle.
+                var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                package.SetText(pasted.Replace("\\n", "\n", StringComparison.Ordinal));
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                var after = target.Block.Text.IndexOf(needle, StringComparison.Ordinal) + needle.Length;
+                target.BeginEdit(after);
+                await PasteAsync(target, after, 0, matchStyle: true);
+                Report("matchpaste kinds=" + string.Join(",", Blocks.Select(block => block.Kind)));
+                break;
+            }
+            case ["slowpaste", var mode, ..]:
+                await SlowPasteForTestAsync(mode == "cancel", parts.Length > 2 ? parts[2] : "PASTED TEXT");
+                break;
             case ["linksheet", var needle] when RowWith(needle) is { } row:
                 row.BeginEdit(row.Block.Text.IndexOf(needle, StringComparison.Ordinal) + 1);
                 await EditLinkAsync(row, row.Caret, 0);
@@ -107,6 +133,12 @@ public sealed partial class NoteEditor
                 break;
             case ["follow", var target]:
                 FollowLink(target, isWiki: true);
+                break;
+            case ["imagedoubleclick"] when ImageRow() is { } row:
+                await row.DoubleClickImageForTest();
+                break;
+            case ["expandimage"] when ImageRow() is { } row:
+                row.ExpandImageForTest();
                 break;
             case ["imagemenu"] when ImageRow() is { } row:
                 row.ShowImageMenuForTest();
@@ -159,15 +191,33 @@ public sealed partial class NoteEditor
                 if (parts.Length > 3 && (parts[3] is "copy" or "cut"))
                 {
                     await Task.Delay(800);
-                    var markdown = Document.CopyText(start.Block, start.Offset, end.Block, end.Offset);
-                    var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-                    package.SetText(markdown);
-                    AddFragment(package, markdown);
-                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(RangePackage());
                     // Rendered now, so the report survives the app closing.
                     Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
                     if (parts[3] == "cut") DeleteTextRange();
                 }
+                break;
+            }
+            case ["cellrange", var fromCell, var toCell, ..] when _rows.Children.OfType<BlockRow>().FirstOrDefault(row => row.Block.Kind == Zerus.Core.Editing.BlockKind.Table) is { } grid
+                && Zerus.Core.Editing.MarkdownTable.Parse(grid.Block.Text) is { } parsed:
+            {
+                // Whole cells from the one containing fromCell to the one containing
+                // toCell, copied as Ctrl+C would (MacTableClipboard.selection).
+                var cells = Zerus.Core.Editing.TableRange.Cells(parsed);
+                var a = cells.FindIndex(cell => cell.Contains(fromCell, StringComparison.Ordinal));
+                var b = cells.FindIndex(cell => cell.Contains(toCell, StringComparison.Ordinal));
+                if (a < 0 || b < 0) break;
+                var index = IndexOf(grid);
+                var startAt = cells.Take(a).Sum(cell => cell.Length + 1);
+                var endAt = cells.Take(b).Sum(cell => cell.Length + 1) + cells[b].Length;
+                SelectText(new TextEnd(index, startAt), new TextEnd(index, endAt));
+                await Task.Delay(800);
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(RangePackage());
+                Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+                Report("cellrange text=" + (await content.GetTextAsync()).Replace("\t", "<TAB>", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal)
+                    + " html=" + content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Html)
+                    + " table=" + (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Html) && (await content.GetHtmlFormatAsync()).Contains("<table", StringComparison.Ordinal)));
                 break;
             }
             case ["range", var from, var to, ..] when RowWith(from) is { } first && RowWith(to) is { } last:

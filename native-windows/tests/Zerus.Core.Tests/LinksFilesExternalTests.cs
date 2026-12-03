@@ -69,6 +69,16 @@ public sealed class LinksFilesExternalTests : IDisposable
     [InlineData("https://ex.com/a/%2e%2E/b", "https://ex.com/b")]
     [InlineData("https://example.com/new?q=one&two=2", "https://example.com/new?q=one&two=2")]
     [InlineData("https://esab.sharepoint.com/:f:/s/Group/IgAa?e=kvO2fj", "https://esab.sharepoint.com/:f:/s/Group/IgAa?e=kvO2fj")]
+    // IPv6 literals and percent-encoded ASCII hosts (WPT urltestdata, which WebURL passes).
+    [InlineData("http://[::1]/", "http://[::1]/")]
+    [InlineData("https://[0:0:0:0:0:0:0:1]:8080/x", "https://[::1]:8080/x")]
+    [InlineData("http://[1:0::]", "http://[1::]/")]
+    [InlineData("http://[::127.0.0.1]", "http://[::7f00:1]/")]
+    [InlineData("http://[0:0:0:0:0:ffff:1.2.3.4]/", "http://[::ffff:102:304]/")]
+    [InlineData("http://[2001:DB8:0:0:1:0:0:1]/", "http://[2001:db8::1:0:0:1]/")]
+    [InlineData("http://[1:2:3:4:5:6:7:8]:80/", "http://[1:2:3:4:5:6:7:8]/")]
+    [InlineData("http://%30%78%63%30%2e%30%32%35%30.01/", "http://192.168.0.1/")]
+    [InlineData("https://ex%41mple.com/a", "https://example.com/a")]
     public void WebAddressesUseTheBrowserSerialization(string raw, string canonical) =>
         Assert.Equal(canonical, WebAddress.Canonical(raw));
 
@@ -82,12 +92,19 @@ public sealed class LinksFilesExternalTests : IDisposable
     [InlineData("localhost:3000")]
     [InlineData("https://exa mple.com/")]
     [InlineData("http://256.256.256.256/")]
+    [InlineData("http://[::1]x/")]
+    [InlineData("http://[1:2]/")]
+    [InlineData("http://[::1.2.3.]/")]
+    [InlineData("http://[1::2::3]/")]
+    [InlineData("http://[::1/")]
+    [InlineData("http://ex%2525.com/")]
+    [InlineData("http://[::1%25eth0]/")]
     public void InvalidWebAddressesAreRejected(string raw) => Assert.Null(WebAddress.Canonical(raw));
 
     [Theory]
     [InlineData("https://bücher.example/")]
     [InlineData("https://xn--bcher-kva.example/")]
-    [InlineData("https://[::1]/")]
+    [InlineData("https://%C3%BC.example/")]
     [InlineData("https://ex.com/a^b")]
     public void AddressesNeedingIdnaOrUnsettledRulesAreRefused(string raw) =>
         Assert.Throws<NoteOperationException>(() => WebAddress.Canonical(raw));
@@ -808,5 +825,27 @@ public sealed class LinksFilesExternalTests : IDisposable
             Assert.Equal(expected.ToString(), File.ReadAllText(Path.Combine(copy, ".zerus", "file-locations.json")));
             Assert.Equal(locations.Locations.Count.ToString(CultureInfo.InvariantCulture), FileLocations.Read(copy).Locations.Count.ToString(CultureInfo.InvariantCulture));
         }
+    }
+
+    /// <summary>URL(string:) on iOS 17/macOS 14 encodes invalid characters
+    /// and relativePath decodes them, so they read as written.</summary>
+    [Theory]
+    [InlineData("my image.png", "my image.png")]
+    [InlineData("caf%C3%A9 é.png", "café é.png")]
+    [InlineData("a%20b.png?x=1#top", "a b.png")]
+    [InlineData("images/a{b}|c.png", "images/a{b}|c.png")]
+    [InlineData("file:///C:/Images/a%20b.png", "C:/Images/a b.png")]
+    [InlineData("https://example.com/a.png", null)]
+    public void LocalPathsDecodeLikeAppleUrls(string value, string? expected)
+    {
+        Assert.Equal(expected, ExternalTransfer.LocalPath(value));
+    }
+
+    [Theory]
+    [InlineData("50%.png")]
+    [InlineData("1:2/c.png")]
+    public void LocalPathsWithUncertainAddressesAreRefused(string value)
+    {
+        Assert.Throws<NoteOperationException>(() => ExternalTransfer.LocalPath(value));
     }
 }

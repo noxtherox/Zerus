@@ -18,12 +18,13 @@ internal static class EditorClipboard
         Timeout = TimeSpan.FromSeconds(15),
     };
 
-    public static async Task<Dictionary<string, byte[]>> FetchImagesAsync(HtmlPaste paste)
+    public static async Task<Dictionary<string, byte[]>> FetchImagesAsync(HtmlPaste paste, CancellationToken cancel = default)
     {
         var result = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var remote = paste.Images.Where(image => image.Bytes is null && image.Url is { Scheme: "http" or "https" }).ToList();
         if (remote.Count == 0) return result;
-        using var overall = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var overall = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        overall.CancelAfter(TimeSpan.FromSeconds(60));
         using var gate = new SemaphoreSlim(4);
         long budget = ClipboardFragment.Limit;
         var tasks = remote.Select(async image =>

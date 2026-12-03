@@ -467,10 +467,16 @@ public sealed class CollectionTests : IDisposable
             + "      \"propertyMatch\" : \"all\",\n      \"showArchived\" : false,\n      \"sort\" : \"title-asc\",\n      \"typeKeys\" : [\n\n      ]\n    },\n    \"groupBy\" : null,\n    \"mode\" : \"calendar\",\n    \"visibleProperties\" : [\n\n    ]\n  }\n}",
             Read(".zerus/views.json"));
 
-        // Refusals: fractional numbers, unfinished filters, unsupported shapes.
-        var before = Read(".zerus/views.json");
+        // Fractional numbers are Swift Doubles, printed with %.17g.
         var fraction = new CollectionFilters { Properties = [new PropertyFilter("Points") { Condition = PropertyCondition.Number, Number = "2.5" }] };
-        Assert.Throws<NoteOperationException>(() => CollectionViews.SaveFilters(_root, "Docs", fraction));
+        CollectionViews.SaveFilters(_root, "Docs", fraction);
+        Assert.Contains("\"value\" : 2.5\n", Read(".zerus/views.json"), StringComparison.Ordinal);
+        fraction.Properties[0].Number = "0.1";
+        CollectionViews.SaveFilters(_root, "Docs", fraction);
+        Assert.Contains("\"value\" : 0.10000000000000001\n", Read(".zerus/views.json"), StringComparison.Ordinal);
+
+        // Refusals: unfinished filters, unsupported shapes.
+        var before = Read(".zerus/views.json");
         fraction.Properties[0].Number = "";
         Assert.Throws<NoteOperationException>(() => CollectionViews.SaveFilters(_root, "Docs", fraction));
         Assert.Equal(before, Read(".zerus/views.json"));

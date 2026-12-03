@@ -346,7 +346,7 @@ internal sealed partial class SettingsWindow
     private static void BuildCliMetadata(StackPanel panel, string root)
     {
         Header(panel, "Prepare note metadata");
-        panel.Children.Add(Caption("Give notes stable IDs and update older reserved metadata. Review every changed note before applying. Note text and other properties stay in place. Invalid, duplicate or noncanonical IDs block preparation."));
+        panel.Children.Add(Caption("Give notes stable IDs and update older reserved metadata. Review every changed note before applying. Note text and other properties stay in place. Invalid, duplicate or noncanonical IDs block preparation. Open drafts are saved first; conflicts and retained recovery drafts must be resolved."));
         var result = Caption(string.Empty);
         var review = new Button { Content = "Review metadata changes…" };
         review.Click += async (_, _) =>
@@ -356,10 +356,22 @@ internal sealed partial class SettingsWindow
             result.Text = "Reviewing…";
             try
             {
+                // MacWorkspace.cliSetupHeld: open drafts are saved first; busy
+                // windows and unresolved conflicts refuse setup.
+                if (await MainWindow.SaveForCliSetupAsync(root) is { } held)
+                {
+                    result.Text = held;
+                    return;
+                }
                 var prepared = await Task.Run(() => Zerus.Core.CliMetadata.Prepare(root));
                 result.Text = string.Empty;
                 if (await ShowMetadataReviewAsync(prepared))
                 {
+                    if (await MainWindow.SaveForCliSetupAsync(root) is { } heldAgain)
+                    {
+                        result.Text = heldAgain;
+                        return;
+                    }
                     await Task.Run(() => Zerus.Core.CliMetadata.Apply(prepared));
                     result.Text = "CLI note metadata prepared.";
                     MetadataApplied?.Invoke(root);

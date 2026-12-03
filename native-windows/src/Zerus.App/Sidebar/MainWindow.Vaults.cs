@@ -8,8 +8,9 @@ namespace Zerus.App;
 
 /// <summary>
 /// Recent vaults (macOS <c>MacRecentVaults</c>): the vault name at the top
-/// of the sidebar opens a menu with Open Vault…, New Vault…, Change Vault
-/// Icon…, Manage Vaults… and the recent vaults; the welcome screen lists the
+/// of the sidebar opens a menu with Open Vault…, New Vault…, Note Recovery
+/// Drafts…, HTML Downloads…, Change Vault Icon…, Manage Vaults… and the
+/// recent vaults; the welcome screen lists the
 /// recent vaults too. Recents and icons stay on this PC
 /// (<see cref="RecentVaults"/>), never in a vault.
 /// </summary>
@@ -194,6 +195,8 @@ public sealed partial class MainWindow
         Add("Open Vault…", "", () => OpenVault_Click(this, new RoutedEventArgs()));
         Add("New Vault…", "", () => _ = NewVaultAsync());
         Add("Note Recovery Drafts…", "", ShowNoteRecovery, current is not null);
+        // A global command, after Note Recovery Drafts… as in the Mac's File menu; enabled without a vault.
+        Add("HTML Downloads…", "", Links.HtmlDownloads.Show);
         Add("Change Vault Icon…", "", () => { if (current is not null) _ = ChangeVaultIconAsync(current); }, current is not null);
         Add("Manage Vaults…", "", () => _ = ManageVaultsAsync());
         var recents = RecentVaults.Stored();

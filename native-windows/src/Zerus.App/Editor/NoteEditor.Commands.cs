@@ -329,7 +329,24 @@ public sealed partial class NoteEditor
     /// </summary>
     internal async Task PasteAsync(BlockRow row, int start, int length, bool matchStyle)
     {
-        if (_session is not { } session) return;
+        if (_session is not { } session || BeginPaste() is not { } cancel) return;
+        try
+        {
+            await PasteAsync(session, row, start, length, matchStyle, cancel);
+        }
+        catch (OperationCanceledException)
+        {
+            // Esc: the note is unchanged.
+        }
+        finally
+        {
+            EndPaste();
+        }
+    }
+
+    private async Task PasteAsync(NoteSession session, BlockRow row, int start, int length, bool matchStyle, CancellationToken cancel)
+    {
+        if (_testPasteDelay > TimeSpan.Zero) await Task.Delay(_testPasteDelay, cancel);
         string? markdown = null;
         try
         {
@@ -338,15 +355,20 @@ public sealed partial class NoteEditor
                 && await content.GetDataAsync(ClipboardFragment.Format) is string json
                 && ClipboardFragment.FromJson(json) is { } fragment)
             {
-                markdown = await Task.Run(() => fragment.Import(session.Root, session.RelativePath));
+                markdown = await Task.Run(() => fragment.Import(session.Root, session.RelativePath), cancel);
+                cancel.ThrowIfCancellationRequested();
             }
             if (markdown is null && !matchStyle && content.Contains(StandardDataFormats.Html))
             {
                 try
                 {
-                    var paste = HtmlClipboard.Convert(await content.GetHtmlFormatAsync());
-                    var fetched = await EditorClipboard.FetchImagesAsync(paste);
-                    markdown = await Task.Run(() => HtmlClipboard.ImportImages(session.Root, paste, fetched));
+                    var html = await content.GetHtmlFormatAsync();
+                    cancel.ThrowIfCancellationRequested();
+                    var paste = await Task.Run(() => HtmlClipboard.Convert(html), cancel);
+                    var fetched = await EditorClipboard.FetchImagesAsync(paste, cancel);
+                    cancel.ThrowIfCancellationRequested();
+                    markdown = await Task.Run(() => HtmlClipboard.ImportImages(session.Root, paste, fetched), cancel);
+                    cancel.ThrowIfCancellationRequested();
                 }
                 catch (HtmlClipboardException error)
                 {
@@ -360,7 +382,9 @@ public sealed partial class NoteEditor
                 try
                 {
                     var rtf = await content.GetRtfAsync();
-                    markdown = await Task.Run(() => RtfClipboard.Convert(rtf));
+                    cancel.ThrowIfCancellationRequested();
+                    markdown = await Task.Run(() => RtfClipboard.Convert(rtf), cancel);
+                    cancel.ThrowIfCancellationRequested();
                 }
                 catch (HtmlClipboardException error)
                 {
@@ -370,6 +394,7 @@ public sealed partial class NoteEditor
             if (markdown is null && content.Contains(StandardDataFormats.Text))
             {
                 var text = await content.GetTextAsync();
+                cancel.ThrowIfCancellationRequested();
                 if (!matchStyle && text.Contains('\t', StringComparison.Ordinal) && MarkdownTable.Spreadsheet(text) is { Columns: > 1 } table)
                 {
                     if (!ReferenceEquals(session, _session) || IndexOf(row) < 0) return;
@@ -388,6 +413,7 @@ public sealed partial class NoteEditor
             if (markdown is null && !matchStyle && content.Contains(StandardDataFormats.Bitmap))
             {
                 markdown = await BlockRow.PastedImageAsync(content, session);
+                cancel.ThrowIfCancellationRequested();
             }
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException)
@@ -403,12 +429,18 @@ public sealed partial class NoteEditor
             return;
         }
         if (markdown is null || !ReferenceEquals(session, _session) || IndexOf(row) < 0) return;
+        // Code blocks off (MacClipboard.withoutCodeBlocks): pasted code (from HTML, RTF,
+        // a Zerus copy or Markdown text) arrives as literal prose, not a code block.
+        if (!matchStyle && !AppSettings.Current.CodeBlocks && row.Block.Kind != BlockKind.Code) markdown = CodeBlockPaste.WithoutCodeBlocks(markdown);
         markdown = markdown.TrimEnd('\r', '\n');
         if (markdown.IndexOfAny(['\r', '\n']) < 0)
         {
             row.InsertAt(start, length, markdown);
             return;
         }
+        // Paste and Match Style: the lines stay literal text in the block's style
+        // (a code block takes them as code).
+        if (matchStyle && row.Block.Kind is not (BlockKind.Code or BlockKind.Table)) markdown = PlainPaste.Markdown(row.Block, start, markdown);
         Paste(row, start, length, markdown);
     }
 }

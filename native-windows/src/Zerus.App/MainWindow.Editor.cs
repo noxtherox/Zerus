@@ -115,38 +115,21 @@ public sealed partial class MainWindow
     }
 
     /// <summary>MacRetainedNoteBanner "Export text…": saves the editor's text
-    /// (which was not written to the note) to a file outside the vault.</summary>
+    /// (which was not written to the note) to a file outside the vault; Use saved
+    /// version / Close retained note unlock once it is written.</summary>
     private async void ExportRetained_Click(object sender, RoutedEventArgs e)
     {
         if (_session is not { } session || _library is not { } library) return;
-        var content = session.Document.Serialize();
-        var title = Zerus.Core.NoteOperations.AppleTitle(session.RelativePath, content);
-        var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id) { SuggestedFileName = (title.Length == 0 ? "Note" : title) + " retained" };
-        picker.FileTypeChoices.Add("Markdown", [".md"]);
-        var file = await picker.PickSaveFileAsync();
-        if (file is null) return;
-        var full = Path.GetFullPath(file.Path);
-        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(library.Root)) + Path.DirectorySeparatorChar;
-        if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-        {
-            ShowStatus(InfoBarSeverity.Warning, "Choose a folder outside the vault", "Export the retained text outside this vault so its saved files stay unchanged.");
-            return;
-        }
         try
         {
-            var vault = library.Root;
-            var drafts = Recovery.NoteDraftQueue.Store;
-            await Task.Run(() =>
-            {
-                // Refuses the private drafts folder too, and verifies the written bytes.
-                if (drafts is not null) drafts.ExportText(vault, content, full);
-                else Zerus.Core.NoteEdit.AtomicWrite(full, content, expectedRevision: null);
-            });
+            var full = await RetainedExport.ExportAsync(AppWindow.Id, session, library.Root);
+            if (full is null) return;
             ShowStatus(InfoBarSeverity.Success, "Your current text was exported", full);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Zerus.Core.EditException)
+        catch (IOException error)
         {
             ShowStatus(InfoBarSeverity.Error, "Couldn't export the text", error.Message);
         }
+        if (ReferenceEquals(session, _session)) UpdateSaveStatus();
     }
 }

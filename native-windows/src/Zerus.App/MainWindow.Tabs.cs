@@ -52,6 +52,7 @@ public sealed partial class MainWindow
         }
         OpenTestTabs(library);
         RenderTabs();
+        RunTestTabCommands();
     }
 
     /// <summary>UI tests: <c>ZERUS_TEST_TABS=kind:value|…</c> (note, folder or
@@ -97,7 +98,7 @@ public sealed partial class MainWindow
             };
             root.KeyboardAccelerators.Add(accelerator);
         }
-        Shortcut(VirtualKeyModifiers.Control, VirtualKey.W, () => { if (_tabs.Active is { } tab) CloseTab(tab); });
+        Shortcut(VirtualKeyModifiers.Control, VirtualKey.W, CloseTabCommand);
         Shortcut(VirtualKeyModifiers.Control, VirtualKey.Tab, () => CycleTab(1));
         Shortcut(VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, VirtualKey.Tab, () => CycleTab(-1));
         for (var number = 1; number <= 9; number++)
@@ -203,6 +204,7 @@ public sealed partial class MainWindow
 
     private void SaveTabs()
     {
+        PruneTabSessions();
         if (_library is { } library)
         {
             _tabs.Save(library.Root);
@@ -477,6 +479,88 @@ public sealed partial class MainWindow
         SaveTabs();
     }
 
+    /// <summary>Ctrl+W (macOS Close Tab, ⌘W): closes the active tab like a
+    /// browser; with no tabs it closes the window through the normal close
+    /// path (unsaved changes and HTML downloads still ask); a pinned tab
+    /// stays open and the system beeps (NSSound.beep).</summary>
+    private void CloseTabCommand()
+    {
+        if (_tabs.Tabs.Count == 0)
+        {
+            RequestWindowClose();
+            return;
+        }
+        if (_tabs.Active is not { } tab || _tabs.Pinned.Contains(tab))
+        {
+            Beep();
+            return;
+        }
+        CloseTab(tab);
+    }
+
+    /// <summary>Closes the window as its title bar's Close button does
+    /// (WM_CLOSE), so <c>AppWindow.Closing</c> runs its confirmations;
+    /// <c>Window.Close()</c> skips them.</summary>
+    private void RequestWindowClose() =>
+        PostMessage(WinRT.Interop.WindowNative.GetWindowHandle(this), 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
+
+    /// <summary>The system alert sound. Under automation each beep is also
+    /// appended to <c>ZERUS_TEST_BEEPS</c> so tests can check it without sound.</summary>
+    private static void Beep()
+    {
+        MessageBeep(0xFFFFFFFF);
+        if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_BEEPS") is { Length: > 0 } log)
+        {
+            try
+            {
+                File.AppendAllText(log, "beep" + Environment.NewLine);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    /// <summary>UI tests: <c>ZERUS_TEST_TAB_COMMANDS=pin|close|…</c> runs tab
+    /// commands once the vault is shown, since Ctrl+W can't be pressed
+    /// without synthesizing input: <c>pin</c> toggles the active tab's pin,
+    /// <c>close</c> is Ctrl+W (the sequence stops once it closes the window),
+    /// <c>wait:&lt;seconds&gt;</c> pauses.</summary>
+    private void RunTestTabCommands()
+    {
+        if (!App.Automation || Environment.GetEnvironmentVariable("ZERUS_TEST_TAB_COMMANDS") is not { Length: > 0 } request) return;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, async () =>
+        {
+            foreach (var command in request.Split('|', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (command.StartsWith("wait:", StringComparison.Ordinal) && int.TryParse(command[5..], out var seconds))
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(seconds));
+                }
+                else if (command == "pin" && _tabs.Active is { } active)
+                {
+                    _tabs.TogglePin(active);
+                    RenderTabs();
+                    SaveTabs();
+                }
+                else if (command == "close")
+                {
+                    var closesWindow = _tabs.Tabs.Count == 0;
+                    CloseTabCommand();
+                    if (closesWindow) return;
+                }
+            }
+        });
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool MessageBeep(uint type);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
     private void CloseTab(NavTab tab)
     {
         var wasActive = tab == _tabs.Active;
@@ -619,7 +703,9 @@ public sealed partial class MainWindow
     private void PruneTabs()
     {
         if (_library is not { } library) return;
-        var gone = _tabs.Tabs.Where(tab => !TabExists(tab, library)).ToList();
+        // A note whose text is retained after an outside move or removal keeps its tab.
+        var retained = _session is { DiskChange: not null } session ? session.RelativePath : null;
+        var gone = _tabs.Tabs.Where(tab => !TabExists(tab, library) && !(tab.Kind == NavTab.NoteKind && tab.Value == retained)).ToList();
         if (gone.Count == 0)
         {
             RenderTabs();

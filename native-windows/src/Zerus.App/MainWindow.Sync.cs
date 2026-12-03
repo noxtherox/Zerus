@@ -72,6 +72,10 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>Set while outside changes refresh the list, so a retained note
+    /// silently stays open instead of warning about leaving it.</summary>
+    private bool _applyingOutsideChanges;
+
     private async Task ApplyOutsideChangesAsync(VaultLibrary library, VaultChanges changes)
     {
         var session = _session;
@@ -85,34 +89,38 @@ public sealed partial class MainWindow
         string? follow = null;
         if (session is not null && openPath is not null)
         {
+            // MacWorkspace.reconcileRefreshedNote: typed text that isn't saved yet is
+            // retained in the editor and nothing is written to disk. Writing it back
+            // would overwrite the outside change or duplicate a moved note's zerus-id.
+            var dirty = session.HasUnsavedChanges || session.DiskChange is not null || session.State is SaveState.Saving or SaveState.Pending or SaveState.Conflict;
             if (changes.Removed.Contains(openPath))
             {
                 // Moved elsewhere (same zerus-id) or deleted.
                 var moved = openNote?.Id is { } id ? changes.Updated.FirstOrDefault(note => note.Id == id) : null;
-                if (session.HasUnsavedChanges)
+                if (dirty)
                 {
-                    // Never drop typed text: write it back where it was.
-                    await session.SaveAsync(overwriteExternalChanges: true);
+                    if (moved is not null) session.Retain(NoteDiskChange.Moved, moved.Path);
+                    else session.Retain(NoteDiskChange.Missing);
                     follow = openPath;
-                    ShowStatus(InfoBarSeverity.Warning, "Note deleted or moved outside Zerus", moved is null
-                        ? $"Your unsaved changes were saved to {openPath}."
-                        : $"It is now {moved.Path}. Your unsaved changes were saved separately to {openPath}.");
+                    if (ReferenceEquals(session, _session)) UpdateSaveStatus();
                 }
                 else
                 {
                     follow = moved?.Path;
-                }
-                if (moved is not null)
-                {
-                    RetargetTab(openPath, moved.Path);
+                    if (moved is not null)
+                    {
+                        RetargetTab(openPath, moved.Path);
+                    }
                 }
             }
             else if (changes.Updated.FirstOrDefault(note => note.Path == openPath) is { } changed && changed.Revision != session.Revision)
             {
                 follow = openPath;
-                if (session.HasUnsavedChanges || session.State is SaveState.Saving or SaveState.Pending)
+                if (dirty)
                 {
-                    session.MarkExternalChange("This note changed outside Zerus while you were editing it.");
+                    var replaced = openNote?.Id is { } before && changed.Id is { } after && before != after;
+                    session.Retain(replaced ? NoteDiskChange.Replaced : NoteDiskChange.Modified);
+                    if (ReferenceEquals(session, _session)) UpdateSaveStatus();
                 }
                 else
                 {
@@ -127,14 +135,27 @@ public sealed partial class MainWindow
             else
             {
                 follow = openPath;
+                if (dirty && changes.Unreadable.Any(item => item.Path == openPath))
+                {
+                    session.Retain(NoteDiskChange.Unavailable);
+                    if (ReferenceEquals(session, _session)) UpdateSaveStatus();
+                }
             }
         }
 
-        PruneTabs();
-        RefreshSidebar(selectKey: null);
-        var index = NoteList.SelectedIndex;
-        RefreshInspector();
-        // A note moved elsewhere stays open at its new path (shown above the editor).
-        RefreshNotes(selectPath: follow ?? (NoteList.SelectedItem as NoteItem)?.Note.Path, fallbackIndex: index);
+        _applyingOutsideChanges = true;
+        try
+        {
+            PruneTabs();
+            RefreshSidebar(selectKey: null);
+            var index = NoteList.SelectedIndex;
+            RefreshInspector();
+            // A note moved elsewhere stays open at its new path (shown above the editor).
+            RefreshNotes(selectPath: follow ?? (NoteList.SelectedItem as NoteItem)?.Note.Path, fallbackIndex: index);
+        }
+        finally
+        {
+            _applyingOutsideChanges = false;
+        }
     }
 }

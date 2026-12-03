@@ -140,6 +140,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
             _library = library;
+            PruneTabSessions(all: true);
             _folderIcons = null;
             StartWatching(library);
             _settings.LastVaultPath = root;
@@ -354,17 +355,43 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        _reopenRequested = _reopenSelected;
         _reopenSelected = false;
         _ = ShowNoteAsync(note);
     }
 
     private bool _reopenSelected;
 
+    /// <summary>The selection asked for the note fresh from disk (after an operation rewrote it).</summary>
+    private bool _reopenRequested;
+
     /// <summary>Saves the open note, then opens <paramref name="note"/> fresh from disk.</summary>
     private async Task ShowNoteAsync(ScannedNote? note)
     {
+        // Retained text stays open until it is exported (MacWorkspace prepareToLeave).
+        if (_session is { DiskChange: not null } retained && !retained.RetainedExportReady && note?.Path != retained.RelativePath)
+        {
+            // The list shows the retained note again (re-selecting the open note is a no-op).
+            if (NoteList.Items.OfType<NoteItem>().FirstOrDefault(item => item.Note.Path == retained.RelativePath) is { } item)
+            {
+                DispatcherQueue.TryEnqueue(() => NoteList.SelectedItem = item);
+            }
+            else
+            {
+                DispatcherQueue.TryEnqueue(() => NoteList.SelectedItem = null);
+            }
+            if (!_applyingOutsideChanges)
+            {
+                ShowStatus(InfoBarSeverity.Warning, "Export the retained text first", "This note's text was kept after an outside change. Use Export text… before opening another note.");
+            }
+            return;
+        }
         var version = ++_noteVersion;
-        await CloseSessionAsync();
+        // A note with a tab keeps its session (undo, scroll, caret) for when it comes back.
+        var fresh = _reopenRequested;
+        _reopenRequested = false;
+        if (fresh) await CloseSessionAsync();
+        else await LeaveSessionAsync();
         if (version != _noteVersion)
         {
             return;
@@ -376,9 +403,25 @@ public sealed partial class MainWindow : Window
             return;
         }
         NoteSession session;
+        NoteEditor.ViewState? view = null;
+        var kept = fresh ? null : TakeTabSession(note);
         try
         {
-            session = await NoteSession.OpenAsync(_library.Root, note.Path, DispatcherQueue);
+            if (kept is { } reuse)
+            {
+                (session, view) = reuse;
+            }
+            else
+            {
+                session = await NoteSession.OpenAsync(_library.Root, note.Path, DispatcherQueue);
+                session.StateChanged += (_, _) =>
+                {
+                    if (!ReferenceEquals(session, _session)) return;
+                    UpdateSaveStatus();
+                    if (session.State == SaveState.Saved) RefreshInspector();
+                };
+                session.Saved += (_, saved) => NoteSaved(saved);
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
         {
@@ -394,15 +437,10 @@ public sealed partial class MainWindow : Window
         }
         _session = session;
         _openedTitles.TryAdd(session.RelativePath, NoteOperations.AppleTitle(session.RelativePath, session.Document.Serialize()));
-        session.StateChanged += (_, _) =>
-        {
-            UpdateSaveStatus();
-            if (session.State == SaveState.Saved) RefreshInspector();
-        };
-        session.Saved += (_, saved) => NoteSaved(saved);
         CloseFind();
         NotePath.Text = note.Path;
         Editor.Load(session);
+        if (view is { } restore) Editor.RestoreView(restore);
         RevealPendingHeading();
         TrackOpenedNote(note.Path);
         RefreshInspector();
@@ -446,10 +484,25 @@ public sealed partial class MainWindow : Window
         };
         var words = Zerus.Core.Editing.WordCount.Count(session.Document);
         SaveStatus.Text = string.Create(CultureInfo.CurrentCulture, $"{words:N0} {(words == 1 ? "word" : "words")}  ·  {state}");
-        // The editor keeps the unsaved text (MacRetainedNoteBanner); Export text… saves a copy.
+        // The editor keeps the unsaved text (MacRetainedNoteBanner); Export text… saves a
+        // copy, and only then can the saved version replace it. Nothing overwrites the file.
         ConflictBar.IsOpen = session.State is SaveState.Conflict or SaveState.Failed;
-        ConflictBar.Title = session.State == SaveState.Failed ? "Couldn't save – your text is kept here" : "Changed outside Zerus – your text is kept here";
-        ConflictBar.Message = session.LastError ?? string.Empty;
+        if (session.DiskChange is { } change)
+        {
+            var ready = session.RetainedExportReady;
+            ConflictBar.Title = session.DiskChangeMessage;
+            ConflictBar.Message = ready ? "Your current text was exported." : "Export a copy before leaving this retained text.";
+            UseSavedButton.Visibility = change == NoteDiskChange.Unavailable ? Visibility.Collapsed : Visibility.Visible;
+            UseSavedButton.Content = change == NoteDiskChange.Missing ? "Close retained note" : "Use saved version";
+            UseSavedButton.IsEnabled = ready;
+            SaveStatus.Text = string.Create(CultureInfo.CurrentCulture, $"{words:N0} {(words == 1 ? "word" : "words")}  ·  {(change == NoteDiskChange.Unavailable ? "Original unavailable — text retained" : "Outside change — text retained")}");
+        }
+        else
+        {
+            ConflictBar.Title = session.State == SaveState.Failed ? "Couldn't save – your text is kept here" : "Changed outside Zerus – your text is kept here";
+            ConflictBar.Message = session.LastError ?? string.Empty;
+            UseSavedButton.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void NoteSaved(ScannedNote saved)
@@ -465,23 +518,45 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void ReloadNote_Click(object sender, RoutedEventArgs e)
+    /// <summary>MacRetainedNoteBanner "Use saved version" / "Close retained
+    /// note": only after the retained text was exported (retainedExportReady).
+    /// Drops the retained text and opens what is saved now: the same note
+    /// re-read, the note at its new path, or nothing when it is gone.</summary>
+    private async void UseSavedNote_Click(object sender, RoutedEventArgs e)
     {
-        if (_session is { } session)
+        if (_session is not { DiskChange: { } change, RetainedExportReady: true } session || _library is not { } library) return;
+        var path = session.RelativePath;
+        var moved = session.MovedTo;
+        session.DiscardRetained();
+        if (change is NoteDiskChange.Modified or NoteDiskChange.Replaced && File.Exists(session.AbsolutePath))
         {
-            await session.ReloadAsync();
+            try
+            {
+                await session.ReloadAsync();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+            {
+                ShowStatus(InfoBarSeverity.Error, "Couldn't read the saved version", error.Message);
+                return;
+            }
+            if (!ReferenceEquals(session, _session)) return;
             Editor.Reload();
             UpdateSaveStatus();
             NoteSaved(Vault.ReadNote(session.Root, session.RelativePath));
+            return;
         }
-    }
-
-    private async void OverwriteNote_Click(object sender, RoutedEventArgs e)
-    {
-        if (_session is { } session)
+        // Moved or removed: close the retained note without writing anything.
+        _session = null;
+        Editor.Load(null);
+        session.Dispose();
+        if (moved is not null && library.Find(moved) is not null)
         {
-            await session.SaveAsync(overwriteExternalChanges: true);
+            RetargetTab(path, moved);
+            ActivateNotePath(moved);
+            return;
         }
+        PruneTabs();
+        RefreshNotes(selectPath: null, fallbackIndex: NoteList.SelectedIndex);
     }
 
     private async void Editor_LinkInvoked(object? sender, (string Target, bool IsWiki) link)

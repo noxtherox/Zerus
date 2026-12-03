@@ -39,6 +39,27 @@ public sealed partial class NoteEditor
         }
     }
 
+    /// <summary>The clipboard for the text range: its Markdown (plain, Zerus
+    /// fragment, HTML and RTF), or for whole cells or rows of one table
+    /// (MacTableClipboard.selection) tab-separated cells plus the copied table.</summary>
+    private DataPackage RangePackage()
+    {
+        var (start, end) = TextRange;
+        var package = new DataPackage();
+        if (start.Block == end.Block && Blocks[start.Block].Kind == BlockKind.Table
+            && MarkdownTable.Parse(Blocks[start.Block].Text) is { } table
+            && TableRange.Grid(table, start.Offset, end.Offset) is { } grid)
+        {
+            package.SetText(grid.Tsv);
+            AddFragment(package, grid.Table.Markdown);
+            return package;
+        }
+        var markdown = Document.CopyText(start.Block, start.Offset, end.Block, end.Offset);
+        package.SetText(markdown);
+        AddFragment(package, markdown);
+        return package;
+    }
+
     /// <summary>Selects text from <paramref name="anchor"/> to
     /// <paramref name="focus"/>; within one block that is the text box's own selection.</summary>
     internal void SelectText(TextEnd anchor, TextEnd focus, bool keepGoal = false)
@@ -127,11 +148,7 @@ public sealed partial class NoteEditor
             case VirtualKey.C when ctrl:
             case VirtualKey.X when ctrl:
             {
-                var markdown = Document.CopyText(start.Block, start.Offset, end.Block, end.Offset);
-                var package = new DataPackage();
-                package.SetText(markdown);
-                AddFragment(package, markdown);
-                Clipboard.SetContent(package);
+                Clipboard.SetContent(RangePackage());
                 if (e.Key == VirtualKey.X) DeleteTextRange();
                 return true;
             }

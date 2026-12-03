@@ -635,6 +635,9 @@ internal sealed partial class ExternalNotesView : UserControl
 
     // ---- Copy / move into the vault ----
 
+    /// <summary>Copy / Move into vault (MacExternalTransferView): a folder
+    /// or an optional new folder, the review with a Markdown preview, then
+    /// the result with Open vault copy.</summary>
     private async Task TransferAsync(ExternalTransferMode mode)
     {
         if (_vaultRoot() is not { } root || _snapshot is null || _session is not { } session) return;
@@ -644,56 +647,102 @@ internal sealed partial class ExternalNotesView : UserControl
             _editorIssue.Text = "Save this file before importing it.";
             return;
         }
-        var folder = new ComboBox { Header = "Destination folder", MinWidth = 300 };
+        var folder = new ComboBox { Header = "Folder", MinWidth = 300 };
         folder.Items.Add(new ComboBoxItem { Content = "Vault root", Tag = string.Empty });
-        foreach (var path in _folders().Order(StringComparer.CurrentCultureIgnoreCase))
+        foreach (var path in _folders().Where(path => !path.Split('/').Any(part => part.StartsWith('.')) && path.Split('/')[0] != "assets").Order(StringComparer.CurrentCultureIgnoreCase))
         {
             folder.Items.Add(new ComboBoxItem { Content = path.Replace("/", " › ", StringComparison.Ordinal), Tag = path });
         }
         folder.SelectedIndex = 0;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(folder, "Destination folder");
+        var newFolder = new TextBox { PlaceholderText = "New folder (optional, e.g. Projects/Research)", MinWidth = 300 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(newFolder, "New folder");
         var review = LinkUi.Caption(string.Empty, 0.9);
-        var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
+        review.IsTextSelectionEnabled = true;
+        var markdown = new TextBlock
+        {
+            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 12,
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(markdown, "Markdown preview");
+        var preview = new Expander
+        {
+            Header = "Preview Markdown",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = new ScrollViewer { Content = markdown, MaxHeight = 180 },
+            Visibility = Visibility.Collapsed,
+        };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 460, MaxWidth = 560 };
+        panel.Children.Add(new TextBlock { Text = snapshot.Entry.Name, Style = LinkUi.Style("BodyStrongTextBlockStyle") });
         panel.Children.Add(LinkUi.Caption(mode == ExternalTransferMode.Copy
-            ? "Creates an independent vault note with a new identity. The original stays in place."
-            : "The vault note keeps this file's identity, and the reviewed original is removed after the copy is verified."));
+            ? "Create an independent note in the open vault, including its local images and linked files. Save changes to the original before preparing this copy."
+            : "Move this Markdown file into the open vault. Review the destination and attachments before removing the original."));
         panel.Children.Add(folder);
+        panel.Children.Add(newFolder);
         panel.Children.Add(review);
+        panel.Children.Add(preview);
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = mode == ExternalTransferMode.Copy ? "Copy into vault" : "Move into vault",
-            Content = panel,
-            PrimaryButtonText = mode == ExternalTransferMode.Copy ? "Copy into vault" : "Move into vault",
+            Content = new ScrollViewer { Content = panel, MaxHeight = 560 },
+            PrimaryButtonText = mode == ExternalTransferMode.Copy ? "Copy file" : "Move file",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         };
         ExternalTransferReview? prepared = null;
+        var generation = 0;
+        string Destination()
+        {
+            var typed = newFolder.Text.Trim();
+            return typed.Length > 0 ? typed : (folder.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+        }
         async Task Prepare()
         {
-            var target = (folder.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+            var request = ++generation;
+            var target = Destination();
+            folder.IsEnabled = newFolder.Text.Trim().Length == 0;
             try
             {
-                prepared = await Task.Run(() => ExternalTransfer.Prepare(root, snapshot, _store.Project(snapshot), target, mode));
-                var lines = new List<string> { "New note: " + prepared.Path, $"{prepared.Assets.Count} attachment(s), {LinkUi.Size(prepared.ByteCount)}" };
-                lines.AddRange(prepared.Warnings);
+                var result = await Task.Run(() => ExternalTransfer.Prepare(root, snapshot, _store.Project(snapshot), target, mode));
+                if (request != generation) return;
+                prepared = result;
+                var lines = new List<string>
+                {
+                    "Vault: " + Path.GetFileName(Path.TrimEndingDirectorySeparator(root)),
+                    "New note: " + result.Path,
+                    "Attachments: " + result.Assets.Count.ToString(System.Globalization.CultureInfo.CurrentCulture),
+                    "Total size: " + LinkUi.Size(result.ByteCount),
+                    mode == ExternalTransferMode.Copy
+                        ? "The copy gets its own note identity. Local images and linked files are copied into the vault; originals stay in place."
+                        : "After verifying the vault copy, Zerus removes the reviewed original Markdown file. Its note identity is preserved. Project images and linked files stay in place.",
+                };
+                lines.AddRange(result.Warnings);
                 review.Text = string.Join("\n", lines);
+                markdown.Text = result.Content;
+                preview.Visibility = Visibility.Visible;
                 dialog.IsPrimaryButtonEnabled = true;
             }
             catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
             {
+                if (request != generation) return;
                 prepared = null;
                 review.Text = error.Message;
+                preview.Visibility = Visibility.Collapsed;
                 dialog.IsPrimaryButtonEnabled = false;
             }
         }
         folder.SelectionChanged += async (_, _) => await Prepare();
+        newFolder.TextChanged += async (_, _) => await Prepare();
         await Prepare();
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || prepared is not { } reviewed) return;
-        await CommitAsync(root, reviewed);
+        await CommitAsync(root, reviewed, dialog.Title as string ?? string.Empty);
     }
 
-    private async Task CommitAsync(string root, ExternalTransferReview review)
+    private async Task CommitAsync(string root, ExternalTransferReview review, string title)
     {
         ExternalTransferOutcome outcome;
         try
@@ -721,14 +770,52 @@ internal sealed partial class ExternalNotesView : UserControl
         }
         Reload();
         NotifyMovesChanged();
-        if (outcome.Message is { } message)
-        {
-            _issue.Text = message;
-        }
-        else
+        if (await ShowTransferResultAsync(title, root, outcome))
         {
             _openVaultNote(outcome.Path);
         }
+    }
+
+    /// <summary>The transfer result (MacExternalTransferView outcome); true
+    /// when Open vault copy was chosen.</summary>
+    private async Task<bool> ShowTransferResultAsync(string title, string root, ExternalTransferOutcome outcome)
+    {
+        if (XamlRoot is null) return false;
+        var panel = new StackPanel { Spacing = 8, MaxWidth = 520 };
+        panel.Children.Add(new TextBlock { Text = "✓ " + (outcome.SourceRemoved ? "Moved into the vault" : "Vault copy saved"), Style = LinkUi.Style("BodyStrongTextBlockStyle") });
+        panel.Children.Add(new TextBlock { Text = outcome.Path, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(LinkUi.Caption(outcome.SourceRemoved
+            ? "The original Markdown file was removed. Project attachments stay in place."
+            : "The original Markdown file and its project attachments stay in place."));
+        if (outcome.Message is { } message)
+        {
+            var warning = LinkUi.Caption(message, 1);
+            warning.IsTextSelectionEnabled = true;
+            warning.Foreground = LinkUi.Brush("SystemFillColorCautionBrush");
+            panel.Children.Add(warning);
+        }
+        if (outcome.RecoveryPending)
+        {
+            panel.Children.Add(LinkUi.Caption("Pending moves in External notes keeps the original recovery bytes and the steps still to finish."));
+        }
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = title,
+            Content = panel,
+            PrimaryButtonText = "Open vault copy",
+            CloseButtonText = "Done",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return false;
+        // The copy opens only in its destination vault (the open vault may have changed).
+        if (_vaultRoot() is not { } current || !string.Equals(FileMappings.CanonicalPath(current), FileMappings.CanonicalPath(root), StringComparison.OrdinalIgnoreCase))
+        {
+            _issue.Text = "Reopen this copy from its destination vault.";
+            return false;
+        }
+        return true;
     }
 
     /// <summary>Opens a pending move's destination vault (set by the window).</summary>
@@ -765,7 +852,7 @@ internal sealed partial class ExternalNotesView : UserControl
                         var source = await Task.Run(() => _store.Reopen(record.SourceId));
                         var review = await Task.Run(() => ExternalTransfer.PreparePendingMove(root, record, source));
                         if (_snapshot?.Entry.Id == record.SourceId) await CloseAsync();
-                        await CommitAsync(root, review);
+                        await CommitAsync(root, review, "Finish move");
                         return;
                     }
                     case PendingChoice.Finish:

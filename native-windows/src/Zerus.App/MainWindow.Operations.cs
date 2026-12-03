@@ -121,7 +121,11 @@ public sealed partial class MainWindow
             var history = new MenuFlyoutItem { Text = "Version History…", Icon = new FontIcon { Glyph = "" } };
             history.Click += (_, _) => ShowHistory(session);
             menu.Items.Insert(1, history);
-            menu.Items.Insert(2, new MenuFlyoutSeparator());
+            // MacWorkspaceView editor menu: Organization History… (moves, pins, archives, property edits).
+            var organization = new MenuFlyoutItem { Text = "Organization History…", Icon = new FontIcon { Glyph = "" } };
+            organization.Click += (_, _) => ShowOrganizationHistory();
+            menu.Items.Insert(2, organization);
+            menu.Items.Insert(3, new MenuFlyoutSeparator());
             AddFocusModeItem(menu);
             menu.ShowAt((FrameworkElement)sender);
         }
@@ -156,7 +160,20 @@ public sealed partial class MainWindow
         }
         if (NoteOperations.IsTrashed(note.Path))
         {
-            Add("Restore", "", () => ToggleTrashAsync(note));
+            // A trashed note keeps the Mac noteMenu items (everything but Link
+            // document…), with Restore note in place of Move to Trash.
+            Add("Open in New Tab", "", () =>
+            {
+                (openInNewTab ?? OpenInNewTab)(note.Path);
+                return Task.CompletedTask;
+            });
+            Add(note.Pinned ? "Unpin" : "Pin", note.Pinned ? "" : "", () => SetFlagAsync(note, Metadata.ZerusPinnedKey, !note.Pinned));
+            Add(note.Archived ? "Unarchive" : "Archive", "", () => SetFlagAsync(note, Metadata.ZerusArchivedKey, !note.Archived));
+            Add("Duplicate", "", () => DuplicateAsync(note));
+            Add("Rename…", "", () => RenameAsync(note));
+            Add("Move to…", "", () => MoveAsync(note));
+            menu.Items.Add(new MenuFlyoutSeparator());
+            Add("Restore Note", "", () => ToggleTrashAsync(note));
             Add("Delete Permanently…", "", () => PurgeNotesAsync((string[])[note.Path]));
         }
         else
@@ -367,7 +384,8 @@ public sealed partial class MainWindow
         {
             if (_session is { } open) await ExportAsync(open, null, false);
         });
-        ShiftShortcut(Windows.System.VirtualKey.W, Close);
+        // Close Window (macOS performClose): through AppWindow.Closing's confirmations.
+        ShiftShortcut(Windows.System.VirtualKey.W, RequestWindowClose);
         Shortcut(Windows.System.VirtualKey.O, () =>
         {
             OpenVault_Click(this, new RoutedEventArgs());
@@ -386,11 +404,24 @@ public sealed partial class MainWindow
         var stem = Zerus.Core.Export.NoteExport.Stem(title);
         try
         {
-            if (format is null or Zerus.Core.Export.ExportFormat.Pdf)
+            if (format is null)
             {
                 var printable = await Task.Run(() => Zerus.Core.Export.NoteExport.PrintHtml(library.Root, session.RelativePath, content, includeProperties));
                 var window = new PrintWindow(title, printable.Content, printable.Warnings, stem + ".pdf");
                 window.Activate();
+                return;
+            }
+            if (format == Zerus.Core.Export.ExportFormat.Pdf)
+            {
+                // Export → PDF writes the file directly (NativePDFExport), then shows the result.
+                var pdfTarget = await Links.LinkUi.PickSaveFileAsync(AppWindow.Id, stem, Zerus.Core.Export.NoteExport.Title(format.Value), ".pdf");
+                if (pdfTarget is null) return;
+                var printable = await Task.Run(() => Zerus.Core.Export.NoteExport.PrintHtml(library.Root, session.RelativePath, content, includeProperties));
+                await WritePdfAsync(printable.Content, pdfTarget);
+                if (await ExportResultAsync(title, pdfTarget, printable.Warnings))
+                {
+                    await ExportAsync(session, format, includeProperties);
+                }
                 return;
             }
             var extension = Zerus.Core.Export.NoteExport.Extension(format.Value);

@@ -96,6 +96,16 @@ internal sealed partial class CollectionView : UserControl
     /// <summary>The layout menu chose a mode (handled by the window).</summary>
     public event EventHandler<ViewMode>? ModeChosen;
 
+    /// <summary>Hide subtype notes in the layout menu (set by the window).</summary>
+    public Func<string, bool>? SubtypesHidden { get; set; }
+
+    /// <summary>Hide subtype notes was toggled for a folder.</summary>
+    public Action<string, bool>? HideSubtypes { get; set; }
+
+    /// <summary>Extra header controls for the collection (Empty Trash in
+    /// Trash), rebuilt with the other controls; null for none.</summary>
+    public Func<FrameworkElement?>? HeaderAccessory { get; set; }
+
     /// <summary>Select / Done was clicked (handled by the window).</summary>
     public event EventHandler? SelectClicked;
 
@@ -205,6 +215,12 @@ internal sealed partial class CollectionView : UserControl
         var controller = data.Controller;
         _controls.Children.Clear();
         var toolbar = new CollectionToolbar(controller, scope, compact: false);
+        if (SubtypesHidden is not null && HideSubtypes is not null)
+        {
+            toolbar.SubtypesHidden = SubtypesHidden;
+            toolbar.HideSubtypes = HideSubtypes;
+            toolbar.Rebuild();
+        }
         toolbar.ModeChosen += (_, mode) => ModeChosen?.Invoke(this, mode);
         var layout = controller.Layout;
         if (controller.Mode is ViewMode.Gallery or ViewMode.Kanban)
@@ -263,6 +279,7 @@ internal sealed partial class CollectionView : UserControl
         ToolTipService.SetToolTip(_selectButton, "Select notes for bulk actions (or Ctrl-click them)");
         _selectButton.Click += (_, _) => SelectClicked?.Invoke(this, EventArgs.Empty);
         _controls.Children.Add(_selectButton);
+        if (HeaderAccessory?.Invoke() is { } extra) _controls.Children.Add(extra);
     }
 
     private static ComboBox Picker(string header, string none, List<PropertyDefinition> fields, PropertyDefinition? current, Action<string?> changed)

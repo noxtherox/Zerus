@@ -34,7 +34,7 @@ internal sealed partial class SettingsWindow : Window
             IsPaneToggleButtonVisible = false,
             Content = _scroller,
         };
-        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", ""), ("New notes", ""), ("Properties pane", ""), ("Maintenance", ""), ("Version history", ""), ("On-device AI", ""), ("CLI & agents", "") })
+        foreach (var (name, glyph) in new[] { ("General", ""), ("Appearance", ""), ("Editor", ""), ("New notes", ""), ("Properties pane", ""), ("Maintenance", ""), ("Version history", ""), ("Recovery copies", ""), ("On-device AI", ""), ("CLI & agents", "") })
         {
             navigation.MenuItems.Add(new NavigationViewItem { Content = name, Tag = name, Icon = new FontIcon { Glyph = glyph } });
         }
@@ -97,6 +97,7 @@ internal sealed partial class SettingsWindow : Window
                 case "Properties pane": BuildPropertiesPane(panel); break;
                 case "Maintenance": BuildMaintenance(panel); break;
                 case "Version history": BuildVersionHistory(panel); break;
+                case "Recovery copies": BuildRecoveryCopies(panel); break;
                 case "On-device AI": BuildOnDeviceAI(panel); break;
                 case "CLI & agents": BuildCli(panel); break;
                 default: BuildGeneral(panel); break;
@@ -373,7 +374,15 @@ internal sealed partial class SettingsWindow : Window
 
     private static void BuildCli(StackPanel panel)
     {
+        // MacCLISettingsView: Refresh re-reads what is installed.
+        var refresh = new Button { Content = "Refresh" };
+        refresh.Click += (_, _) => _open?.Show("CLI & agents");
+        Row(panel, "CLI and agent skills", "Use Zerus from a terminal or give an AI agent the same vault commands. Installation stays on this PC.", refresh);
         Header(panel, "Zerus CLI");
+        if (Models.CliSetup.BundledVersion is { } version)
+        {
+            panel.Children.Add(new TextBlock { Text = "Bundled CLI " + version, IsTextSelectionEnabled = true });
+        }
         var status = Caption(Models.CliSetup.ExecutableStatus());
         var install = new Button { Content = CliButton(Models.CliSetup.ExecutableState(), "CLI"), IsEnabled = Models.CliSetup.ExecutableBundled };
         install.Click += async (_, _) =>
@@ -395,7 +404,9 @@ internal sealed partial class SettingsWindow : Window
         panel.Children.Add(status);
 
         Header(panel, "Agent skills");
-        panel.Children.Add(Caption("Teach coding agents to use your vault safely through the CLI."));
+        panel.Children.Add(Caption(Models.CliSetup.SkillVersion() is { } skillVersion
+            ? "Skill version " + skillVersion + " teaches agents the CLI’s read, review and revision checks."
+            : "Teach coding agents to use your vault safely through the CLI."));
         foreach (var agent in Models.CliSetup.Agents)
         {
             var state = Caption(Models.CliSetup.SkillStatus(agent));
@@ -428,6 +439,13 @@ internal sealed partial class SettingsWindow : Window
             if (export.XamlRoot?.ContentIslandEnvironment?.AppWindowId is not { } window) return;
             var path = await Links.LinkUi.PickSaveFileAsync(window, "zerus-skill", "Markdown", ".md");
             if (path is null) return;
+            if (!string.Equals(Path.GetExtension(path), ".md", StringComparison.OrdinalIgnoreCase))
+            {
+                exported.Text = "Choose a Markdown (.md) file for the skill export.";
+                return;
+            }
+            // MacCLIInstallReview .export: review the destination before writing.
+            if (!await ReviewInstallAsync(export.XamlRoot, "Zerus skill export", path, File.Exists(path), null)) return;
             try
             {
                 Models.CliSetup.ExportSkill(path);
@@ -449,7 +467,9 @@ internal sealed partial class SettingsWindow : Window
         }
         var (registered, isDefault, registeredName) = Models.CliSetup.VaultStatus(vault.Root);
         var name = new TextBox { Text = registeredName ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(vault.Root)), MinWidth = 200 };
-        var makeDefault = new CheckBox { Content = "Default vault", IsChecked = isDefault || !registered };
+        // MacCLISetupView starts "Make this the default CLI vault" off; registering
+        // still makes the vault the default when vaults.json has none.
+        var makeDefault = new CheckBox { Content = "Default vault", IsChecked = false };
         var result = Caption(registered ? (isDefault ? "Registered as the default vault." : "Registered.") : "Not registered.");
         var register = new Button { Content = registered ? "Update" : "Register" };
         register.Click += async (_, _) =>

@@ -60,7 +60,42 @@ internal static class CliSetup
     }
 
     /// <summary>"Export skill…" (MacCLIInstaller .export): the bundled SKILL.md saved where the user chose.</summary>
-    public static void ExportSkill(string path) => File.Copy(Bundled("SKILL.md"), path, overwrite: true);
+    public static void ExportSkill(string path)
+    {
+        if (!string.Equals(Path.GetExtension(path), ".md", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new IOException("Choose a Markdown (.md) file for the skill export.");
+        }
+        File.Copy(Bundled("SKILL.md"), path, overwrite: true);
+    }
+
+    /// <summary>The bundled CLI's version (MacCLIStatus.version), recorded at
+    /// build time from its Cargo.toml; the executable is never run to find it.</summary>
+    public static string? BundledVersion =>
+        typeof(CliSetup).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+            .OfType<System.Reflection.AssemblyMetadataAttribute>()
+            .FirstOrDefault(attribute => attribute.Key == "ZerusCliVersion")?.Value;
+
+    /// <summary>The bundled skill's <c>metadata.version</c> (MacCLIStatus.skillVersion).</summary>
+    public static string? SkillVersion()
+    {
+        try
+        {
+            foreach (var line in File.ReadLines(Bundled("SKILL.md")))
+            {
+                const string prefix = "  version: \"";
+                if (line.StartsWith(prefix, StringComparison.Ordinal) && line.TrimEnd('\r').EndsWith('"'))
+                {
+                    var value = line.TrimEnd('\r')[prefix.Length..^1];
+                    if (value.Length > 0 && value.All(char.IsAsciiDigit)) return value;
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+        return null;
+    }
 
     public static bool ExecutableBundled => File.Exists(Bundled("zerus.exe"));
 

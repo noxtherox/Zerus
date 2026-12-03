@@ -199,13 +199,13 @@ public static partial class SharedFilters
         return raw;
     }
 
-    /// <summary>A Swift <c>Double</c> for <c>JSONSerialization</c>. Whole
-    /// numbers are written without a fraction; others are kept as their
-    /// shortest spelling, which the Apple-exact writer refuses.</summary>
+    /// <summary>A Swift <c>Double</c> for <c>JSONSerialization</c>, spelled
+    /// as Foundation prints it (<c>%.17g</c>): whole numbers without a
+    /// fraction, 2.5 as <c>2.5</c>, 0.1 as <c>0.10000000000000001</c>.</summary>
     private static AppleJsonNumber JsonDouble(double value) =>
         new(value == Math.Floor(value) && Math.Abs(value) < 1e15 && !(value == 0 && double.IsNegative(value))
             ? ((long)value).ToString(CultureInfo.InvariantCulture)
-            : value.ToString("R", CultureInfo.InvariantCulture));
+            : AppleJson.PrintfG17(value));
 
     internal static CollectionValue? DecodeValue(string key)
     {

@@ -20,16 +20,19 @@ public sealed partial class MainWindow
     /// <summary>
     /// UI tests: <c>ZERUS_TEST_SEARCH_OPEN=&lt;target or title&gt;</c> (with
     /// <c>ZERUS_TEST_SEARCH</c>) opens the first result whose target (Note,
-    /// External, Task, Link, File…) or title matches, through the click path.
+    /// External, Task, Link, File…) or title matches, or the Ask row for
+    /// <c>Ask</c>, through the click path.
     /// </summary>
     private string? _testSearchOpen = App.Automation ? Environment.GetEnvironmentVariable("ZERUS_TEST_SEARCH_OPEN") : null;
 
     private void OpenTestSearchResult()
     {
         if (_testSearchOpen is not { Length: > 0 } wanted) return;
-        var row = SearchResults.Items.OfType<ListViewItem>().FirstOrDefault(item => item.Tag is SearchHit hit
-            && (string.Equals(hit.Item.Target.ToString(), wanted, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(hit.Item.Title, wanted, StringComparison.OrdinalIgnoreCase)));
+        var row = SearchResults.Items.OfType<ListViewItem>().FirstOrDefault(item =>
+            (item.Tag is AskRow && string.Equals(wanted, "Ask", StringComparison.OrdinalIgnoreCase))
+            || (item.Tag is SearchHit hit
+                && (string.Equals(hit.Item.Target.ToString(), wanted, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(hit.Item.Title, wanted, StringComparison.OrdinalIgnoreCase))));
         if (row is null) return;
         _testSearchOpen = null;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () => OpenSearchRow(row));

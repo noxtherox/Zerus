@@ -15,9 +15,10 @@ namespace Zerus.Core;
 /// <see cref="Write"/> reproduces <c>JSONSerialization.data(withJSONObject:)</c>
 /// with <c>.sortedKeys</c> and <c>.withoutEscapingSlashes</c>, optionally
 /// <c>.prettyPrinted</c>, and throws <see cref="AppleJsonUnsupportedException"/>
-/// for anything whose exact Apple output is not certain (fractional numbers,
-/// control characters, empty pretty-printed containers, and keys whose
-/// localized order could differ).
+/// for anything whose exact Apple output is not certain: fractional numbers
+/// whose Double (<c>%.17g</c>) and NSDecimalNumber spellings differ, invalid
+/// Unicode, empty pretty-printed containers (unless opted in), and keys whose
+/// collation order is not certain.
 /// </para>
 /// </summary>
 internal static partial class AppleJson
@@ -119,11 +120,12 @@ internal static partial class AppleJson
                     builder.Append(number.Raw);
                     break;
                 }
-                if (!IntegerPattern().IsMatch(number.Raw) || number.Raw == "-0" || !long.TryParse(number.Raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+                if (IntegerPattern().IsMatch(number.Raw) && number.Raw != "-0" && long.TryParse(number.Raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
                 {
-                    throw new AppleJsonUnsupportedException($"the number {number.Raw}");
+                    builder.Append(number.Raw);
+                    break;
                 }
-                builder.Append(number.Raw);
+                builder.Append(Fraction(number.Raw) ?? throw new AppleJsonUnsupportedException($"the number {number.Raw}"));
                 break;
             case List<object?> list:
                 if (list.Count == 0)
@@ -218,7 +220,11 @@ internal static partial class AppleJson
                 '\n' => "\\n",
                 '\r' => "\\r",
                 '\t' => "\\t",
-                < ' ' or '\u007F' => throw new AppleJsonUnsupportedException("text with control characters"),
+                '\b' => "\\b",
+                '\f' => "\\f",
+                // JSONWriter.serializeString: other C0 controls as \u00xx
+                // (lowercase hex); DEL and everything above are written as is.
+                < ' ' => "\\u00" + ((int)c).ToString("x2", CultureInfo.InvariantCulture),
                 _ => c.ToString(),
             });
         }
@@ -227,14 +233,33 @@ internal static partial class AppleJson
 
     /// <summary>
     /// <c>.sortedKeys</c> orders keys with <c>compare(_:options: [.numeric,
-    /// .caseInsensitive, .forcedOrdering], locale:)</c>, a localized
-    /// collation. Keys are sorted with the Unicode root collation order for
-    /// ASCII, and only when it agrees with plain case-folded code-point order
-    /// at every deciding position; any other key order is refused.
+    /// .caseInsensitive, .forcedOrdering], range:, locale: NSLocale.system)</c>:
+    /// the ICU root collation at secondary strength (case ignored, accents
+    /// kept) with numeric ordering. With ICU available (Windows 10 1903+),
+    /// keys are sorted by the same collation; keys that compare equal there
+    /// (only forced ordering separates them) and characters whose collation
+    /// may depend on the Unicode version (unassigned, private-use, format,
+    /// control and supplementary-plane characters) are refused.
+    /// Without ICU, only printable ASCII keys whose order is certain are sorted.
     /// </summary>
     internal static List<string> SortedKeys(IEnumerable<string> keys)
     {
         var sorted = keys.ToList();
+        if (IcuAvailable && sorted.All(StableCollation))
+        {
+            var tied = false;
+            sorted.Sort((left, right) =>
+            {
+                var order = Root.Compare(left, right, RootOptions);
+                tied |= order == 0 && !string.Equals(left, right, StringComparison.Ordinal);
+                return order != 0 ? order : string.CompareOrdinal(left, right);
+            });
+            if (tied)
+            {
+                throw new AppleJsonUnsupportedException("names whose sort order on Apple devices isn’t certain");
+            }
+            return sorted;
+        }
         var uncertain = false;
         sorted.Sort((left, right) =>
         {
@@ -252,6 +277,126 @@ internal static partial class AppleJson
         }
         return sorted;
     }
+
+    private static readonly CompareInfo Root = CultureInfo.InvariantCulture.CompareInfo;
+    private const CompareOptions RootOptions = CompareOptions.IgnoreCase | CompareOptions.NumericOrdering;
+
+    /// <summary>The ICU root collation is in use (not NLS or invariant
+    /// globalization): it puts <c>_</c> before <c>-</c>, keeps accents and
+    /// compares digit runs numerically.</summary>
+    internal static readonly bool IcuAvailable = Probe();
+
+    private static bool Probe()
+    {
+        try
+        {
+            return Root.Compare("a_b", "a-b", RootOptions) < 0 && Root.Compare("Acao", "Ação", RootOptions) < 0
+                && Root.Compare("Item 2", "Item 10", RootOptions) < 0 && Root.Compare("work", "Work", RootOptions) == 0
+                && Root.Compare("a b", "ab", RootOptions) < 0;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool StableCollation(string key)
+    {
+        foreach (var c in key)
+        {
+            if (char.IsSurrogate(c)) return false;
+            switch (char.GetUnicodeCategory(c))
+            {
+                case UnicodeCategory.OtherNotAssigned:
+                case UnicodeCategory.PrivateUse:
+                case UnicodeCategory.Format:
+                case UnicodeCategory.Control:
+                case UnicodeCategory.Surrogate:
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// A fractional number as both Foundation readers would write it back:
+    /// a Double prints with <c>%.17g</c> (Mac-written
+    /// <c>native-bulk-history.json</c> dates show 17 significant digits),
+    /// an NSDecimalNumber prints its plain decimal digits. The number is
+    /// written only when both spellings agree (so whichever type the Apple
+    /// reader produced, the bytes match); otherwise null.
+    /// </summary>
+    internal static string? Fraction(string raw)
+    {
+        if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value) || DecimalText(raw) is not { } plain)
+        {
+            return null;
+        }
+        var printed = PrintfG17(value);
+        return printed == plain ? printed : null;
+    }
+
+    /// <summary>C <c>printf("%.17g")</c>.</summary>
+    internal static string PrintfG17(double value)
+    {
+        if (value == 0) return double.IsNegative(value) ? "-0" : "0";
+        // "E16": one digit, a point, 16 digits and the exponent, correctly rounded.
+        var scientific = value.ToString("E16", CultureInfo.InvariantCulture);
+        var negative = scientific[0] == '-';
+        if (negative) scientific = scientific[1..];
+        var mark = scientific.IndexOf('E', StringComparison.Ordinal);
+        var digits = scientific[..mark].Replace(".", string.Empty, StringComparison.Ordinal);
+        var exponent = int.Parse(scientific[(mark + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+        string body;
+        if (exponent < -4 || exponent >= 17)
+        {
+            var fraction = digits[1..].TrimEnd('0');
+            body = digits[0] + (fraction.Length > 0 ? "." + fraction : string.Empty)
+                + "e" + (exponent < 0 ? "-" : "+") + Math.Abs(exponent).ToString("00", CultureInfo.InvariantCulture);
+        }
+        else if (exponent < 0)
+        {
+            body = ("0." + new string('0', -exponent - 1) + digits).TrimEnd('0');
+        }
+        else
+        {
+            var whole = digits[..(exponent + 1)];
+            var fraction = digits[(exponent + 1)..].TrimEnd('0');
+            body = whole + (fraction.Length > 0 ? "." + fraction : string.Empty);
+        }
+        return (negative ? "-" : string.Empty) + body;
+    }
+
+    /// <summary>NSDecimalNumber's description of a JSON number: its exact
+    /// digits in plain notation without trailing zeros, or null beyond
+    /// NSDecimal's 38 significant digits.</summary>
+    internal static string? DecimalText(string raw)
+    {
+        var match = JsonNumberPattern().Match(raw);
+        if (!match.Success) return null;
+        var negative = match.Groups[1].Success;
+        var digits = match.Groups[2].Value + match.Groups[3].Value;
+        var exponent = match.Groups[2].Value.Length;
+        if (match.Groups[4].Success)
+        {
+            if (!int.TryParse(match.Groups[4].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var shift) || Math.Abs(shift) > 400) return null;
+            exponent += shift;
+        }
+        var leading = digits.Length - digits.TrimStart('0').Length;
+        digits = digits.TrimStart('0');
+        exponent -= leading;
+        digits = digits.TrimEnd('0');
+        if (digits.Length == 0) return "0";
+        if (digits.Length > 38 || exponent > 160 || exponent < -160) return null;
+        string body;
+        if (exponent <= 0) body = "0." + new string('0', -exponent) + digits;
+        else if (exponent >= digits.Length) body = digits + new string('0', exponent - digits.Length);
+        else body = digits[..exponent] + "." + digits[exponent..];
+        return (negative ? "-" : string.Empty) + body;
+    }
+
+    [GeneratedRegex(@"^(-)?([0-9]+)(?:\.([0-9]+))?(?:[eE]([-+]?[0-9]+))?$")]
+    private static partial Regex JsonNumberPattern();
 
     // CLDR root collation order of printable ASCII (letters case-folded).
     private const string IcuOrder = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789abcdefghijklmnopqrstuvwxyz";

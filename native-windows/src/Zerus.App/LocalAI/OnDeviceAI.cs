@@ -237,11 +237,18 @@ internal static class OnDeviceAI
                 var vector = new float[128];
                 foreach (var token in LocalAIText.Tokens(text.Split(": ", 3)[^1]))
                 {
+                    // Short and common words would dominate a bag of words.
+                    if (token.Length <= 3 || CommonWords.Contains(token)) continue;
                     vector[(int)((uint)StableHash(token) % 128)] += 1;
                 }
                 return vector;
             }).ToArray();
         }
+
+        private static readonly HashSet<string> CommonWords = new(StringComparer.Ordinal)
+        {
+            "when", "what", "where", "which", "have", "with", "this", "that", "from", "your", "about", "there", "then", "will", "were",
+        };
 
         private static int StableHash(string token)
         {

@@ -26,16 +26,16 @@ internal sealed record FileChange(string Path, byte[]? Before, byte[]? After)
 /// Differences: there is no <c>NSFileCoordinator</c> on Windows (every file
 /// is compared with its expected bytes immediately before it is written
 /// instead), the Apple apps' automatic note history and saved-link index are
-/// not added (callers refuse changes that would need the index), and an
-/// interrupted change that conflicts with an outside edit is not offered for
-/// review here: it is refused and its record kept for the Mac or iPhone
-/// recovery review.
+/// not added (callers refuse changes that would need the index). An
+/// interrupted change that conflicts with an outside edit raises
+/// <see cref="VaultRecoveryRequiredException"/> for the recovery review
+/// (<see cref="VaultRecovery"/>).
 /// </para>
 /// </summary>
 internal static class VaultTransaction
 {
     public const string JournalFolder = ".zerus/native-transactions";
-    private const string RecoveryFolder = ".zerus/native-recovery";
+    internal const string RecoveryFolder = ".zerus/native-recovery";
 
     public static bool Same(byte[]? left, byte[]? right) =>
         left is null ? right is null : right is not null && left.AsSpan().SequenceEqual(right);
@@ -150,12 +150,12 @@ internal static class VaultTransaction
             {
                 var targets = records.Select(change => Full(root, change.Path)).ToList();
                 var current = targets.Select(Existing).ToList();
-                for (var index = 0; index < records.Count; index++)
+                // Conflicting outside changes and the original record are
+                // retained for the recovery review (VaultRecoveryRequired).
+                var files = records.Select((change, index) => new VaultRecoveryFile(change.Path, change.Before, change.After, current[index])).ToList();
+                if (!files.All(file => Same(file.Current, file.Original) || Same(file.Current, file.Intended)))
                 {
-                    if (!Same(current[index], records[index].Before) && !Same(current[index], records[index].After))
-                    {
-                        throw new NoteOperationException($"A pending change conflicts with an outside edit to {records[index].Path}. Open this vault in Zerus on Mac or iPhone to review the saved versions; nothing was changed.");
-                    }
+                    throw new VaultRecoveryRequiredException(new VaultRecoveryReview(relative, original, files));
                 }
                 if (!Same(File.ReadAllBytes(file), original))
                 {
@@ -176,7 +176,7 @@ internal static class VaultTransaction
         return count;
     }
 
-    private static (bool Committed, bool Finish, List<FileChange> Changes) ParseRecord(string root, byte[] bytes, string path)
+    internal static (bool Committed, bool Finish, List<FileChange> Changes) ParseRecord(string root, byte[] bytes, string path)
     {
         var unsupported = new NoteOperationException($"An unsupported recovery record was preserved at {path}.");
         try
@@ -213,9 +213,9 @@ internal static class VaultTransaction
 
     /// <summary>Swift <c>JSONEncoder().encode(VaultTransactionRecord)</c>:
     /// declaration order, base64 data, absent optionals omitted.</summary>
-    internal static byte[] Record(bool committed, IEnumerable<FileChange> changes)
+    internal static byte[] Record(bool committed, IEnumerable<FileChange> changes, bool finishRecovery = false)
     {
-        var json = new StringBuilder("{\"version\":1,\"committed\":").Append(committed ? "true" : "false").Append(",\"changes\":[");
+        var json = new StringBuilder("{\"version\":").Append(finishRecovery ? '2' : '1').Append(",\"committed\":").Append(committed ? "true" : "false").Append(",\"changes\":[");
         var first = true;
         foreach (var change in changes)
         {
@@ -226,7 +226,9 @@ internal static class VaultTransaction
             if (change.After is not null) json.Append(",\"after\":\"").Append(Convert.ToBase64String(change.After)).Append('"');
             json.Append('}');
         }
-        return Encoding.UTF8.GetBytes(json.Append("]}").ToString());
+        json.Append(']');
+        if (finishRecovery) json.Append(",\"finishRecovery\":true");
+        return Encoding.UTF8.GetBytes(json.Append('}').ToString());
     }
 
     // ---- File helpers ----

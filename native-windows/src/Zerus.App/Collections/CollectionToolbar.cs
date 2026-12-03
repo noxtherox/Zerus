@@ -81,10 +81,26 @@ internal sealed partial class CollectionToolbar : StackPanel
             item.Click += (_, _) => ModeChosen?.Invoke(this, mode);
             menu.Items.Add(item);
         }
+        // MacViewModeMenu: a folder collection can hide notes from its subfolders.
+        if (_controller.IsFolder && _controller.Folder is { } folder && SubtypesHidden is not null && HideSubtypes is not null)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var subtypes = new ToggleMenuFlyoutItem { Text = "Hide subtype notes" };
+            menu.Opening += (_, _) => subtypes.IsChecked = SubtypesHidden?.Invoke(folder) == true;
+            subtypes.Click += (_, _) => HideSubtypes?.Invoke(folder, subtypes.IsChecked);
+            menu.Items.Add(subtypes);
+        }
         var label = CollectionController.ModeLabel(_controller.Mode);
         return Styled(new DropDownButton { Content = Label(CollectionController.ModeGlyph(_controller.Mode), _compact ? null : label), Flyout = menu },
             "Layout: " + label, "Change layout");
     }
+
+    /// <summary>Whether a folder hides its subtype notes (set by the window,
+    /// before <see cref="Rebuild"/>).</summary>
+    public Func<string, bool>? SubtypesHidden { get; set; }
+
+    /// <summary>Hide subtype notes was toggled for a folder.</summary>
+    public Action<string, bool>? HideSubtypes { get; set; }
 
     /// <summary>A layout was chosen from the menu (even the current one, which
     /// returns from an open note to the collection view).</summary>

@@ -4,7 +4,8 @@ using System.Text.RegularExpressions;
 
 namespace Zerus.Core;
 
-public sealed class NoteOperationException(string message) : Exception(message);
+/// <summary>A refused or failed vault operation; its message is shown to the user.</summary>
+public class NoteOperationException(string message) : Exception(message);
 
 /// <summary>
 /// Note-level file operations with the same on-disk results as the Apple

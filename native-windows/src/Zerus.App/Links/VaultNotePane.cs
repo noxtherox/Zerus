@@ -8,7 +8,8 @@ namespace Zerus.App.Links;
 /// <summary>
 /// A vault note open in its own <see cref="NoteEditor"/> inside the Links
 /// and Files views: autosave with conflict detection like the main editor,
-/// a save status line, and the Reload / Keep my version bar.
+/// a save status line, and the retained-text bar (MacRetainedNoteBanner:
+/// Export text…, then Use saved version; there is no overwrite).
 /// </summary>
 internal sealed partial class VaultNotePane : UserControl
 {
@@ -20,11 +21,11 @@ internal sealed partial class VaultNotePane : UserControl
     public VaultNotePane(string root)
     {
         _root = root;
-        var reload = LinkUi.Button("Reload from disk", () => LinkUi.Fire(ReloadAsync()));
-        var keep = LinkUi.Button("Keep my version", () => LinkUi.Fire(Session?.SaveAsync(overwriteExternalChanges: true)));
+        var export = LinkUi.Button("Export text…", () => LinkUi.Fire(ExportAsync()));
+        _useSaved = LinkUi.Button("Use saved version", () => LinkUi.Fire(UseSavedAsync()));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 12) };
-        actions.Children.Add(reload);
-        actions.Children.Add(keep);
+        actions.Children.Add(export);
+        actions.Children.Add(_useSaved);
         _conflict.Content = actions;
         Editor.LinkInvoked += async (_, link) =>
         {
@@ -124,6 +125,30 @@ internal sealed partial class VaultNotePane : UserControl
         UpdateStatus();
     }
 
+    private readonly Button _useSaved;
+
+    private async Task ExportAsync()
+    {
+        if (Session is not { } session || XamlRoot is null) return;
+        try
+        {
+            await RetainedExport.ExportAsync(XamlRoot.ContentIslandEnvironment.AppWindowId, session, _root);
+        }
+        catch (IOException error)
+        {
+            _conflict.Message = error.Message;
+        }
+        UpdateStatus();
+    }
+
+    /// <summary>Use saved version: only after the retained text was exported.</summary>
+    private async Task UseSavedAsync()
+    {
+        if (Session is not { RetainedExportReady: true } session) return;
+        session.DiscardRetained();
+        await ReloadAsync();
+    }
+
     private void UpdateStatus()
     {
         if (Session is not { } session) return;
@@ -136,6 +161,9 @@ internal sealed partial class VaultNotePane : UserControl
             _ => "Couldn't save – retrying",
         };
         _conflict.IsOpen = session.State == SaveState.Conflict;
-        _conflict.Message = session.LastError ?? string.Empty;
+        var ready = session.RetainedExportReady;
+        _conflict.Message = (session.LastError ?? string.Empty) + " " + (ready ? "Your current text was exported." : "Export a copy before leaving this retained text.");
+        _useSaved.IsEnabled = ready;
+        _useSaved.Visibility = session.DiskChange == NoteDiskChange.Unavailable ? Visibility.Collapsed : Visibility.Visible;
     }
 }

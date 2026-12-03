@@ -114,7 +114,9 @@ public static partial class ExternalTransfer
         var path = value;
         var cut = path.IndexOfAny(['?', '#']);
         if (cut >= 0) path = path[..cut];
-        if (SchemePattern().Match(path) is { Success: true } scheme)
+        var scheme = SchemePattern().Match(path);
+        var schemed = scheme.Success;
+        if (schemed)
         {
             if (!scheme.Value.Equals("file:", StringComparison.OrdinalIgnoreCase)) return null;
             path = path[5..];
@@ -127,7 +129,14 @@ public static partial class ExternalTransfer
             }
             if (path.Length > 3 && path[0] == '/' && path[2] == ':') path = path[1..];
         }
-        if (value.Any(c => c <= ' ' || c > '~' || c is '<' or '>' or '"' or '{' or '}' or '|' or '\\' or '^' or '`') || LoneEscape().IsMatch(value))
+        // URL(string:) (apps linked on iOS 17/macOS 14 or later) percent-encodes
+        // characters that are invalid in a URL, such as spaces, non-ASCII
+        // letters and backslashes, and relativePath decodes them again, so
+        // they read as written. Still refused: a '%' that starts no escape
+        // (its encoding is not certain) and a colon in the first segment of
+        // a relative path (RFC 3986 makes that string invalid).
+        var firstSegment = path.Split('/')[0];
+        if (LoneEscape().IsMatch(value) || (!schemed && firstSegment.Contains(':', StringComparison.Ordinal)))
         {
             throw new NoteOperationException("This file links a local file whose address Zerus on Windows can’t import safely yet. Use Zerus on Mac for this import for now.");
         }

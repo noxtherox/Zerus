@@ -40,10 +40,16 @@ public sealed partial class MainWindow
         {
             _collection.Load(item);
             _browsingCollection = true;
-            _listToolbar = new CollectionToolbar(_collection, CollectionScope, compact: true);
+            _listToolbar = new CollectionToolbar(_collection, CollectionScope, compact: true)
+            {
+                SubtypesHidden = SubtypesHiddenFor,
+                HideSubtypes = HideSubtypesFor,
+            };
+            _listToolbar.Rebuild();
             _listToolbar.ModeChosen += (_, mode) => ChooseCollectionMode(mode);
-            CollectionToolbarHost.Content = _listToolbar;
+            CollectionToolbarHost.Content = ListHeader(_listToolbar);
         }
+        UpdateEmptyTrash(item);
         return _collection.Filters;
     }
 
@@ -147,7 +153,12 @@ public sealed partial class MainWindow
     {
         if (_collectionView is null)
         {
-            _collectionView = new CollectionView();
+            _collectionView = new CollectionView
+            {
+                SubtypesHidden = SubtypesHiddenFor,
+                HideSubtypes = HideSubtypesFor,
+                HeaderAccessory = () => (FolderList.SelectedItem as FolderItem)?.Kind == CollectionKind.Trash ? NewEmptyTrashButton() : null,
+            };
             _collectionView.ModeChosen += (_, mode) => ChooseCollectionMode(mode);
             _collectionView.QueryTyped += (_, query) =>
             {

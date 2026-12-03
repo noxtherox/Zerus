@@ -90,9 +90,9 @@ public sealed class RevisionRestorePlan
 /// Port of native-ios/Sources/NativeRevisionTrash.swift (“Deleted folders
 /// and revisions”: list, permanent purge) and the <c>.restore</c> action of
 /// <c>prepareRevision</c> (NativeRevisions.swift) used by the macOS
-/// Recently deleted window. Interrupted web revisions (<c>pending.json</c>)
-/// are not recovered here: they block these actions until a Mac or iPhone
-/// opens that note's revisions.
+/// Recently deleted window. An interrupted web revision (<c>pending.json</c>)
+/// blocks a permanent purge, as on the Mac; restoring first recovers it by
+/// the live note (<c>recoverWebRevision</c>), as <c>revisionSnapshot</c> does.
 /// </summary>
 public static partial class RevisionTrash
 {
@@ -243,7 +243,9 @@ public static partial class RevisionTrash
         var directory = RevisionsFolder + "/" + id;
         if (CleanupPaths.Read(root, directory + "/pending.json") is not null)
         {
-            throw new NoteOperationException("An interrupted revision needs recovery. Open this note’s revisions in Zerus on Mac or iPhone first.");
+            // revisionSnapshot recovers an interrupted web commit by the live note first.
+            VaultTransaction.RecoverPending(root);
+            History.RevisionEditing.RecoverWebRevision(root, note, id);
         }
         var indexPath = directory + "/index.json";
         var indexBytes = CleanupPaths.Read(root, indexPath) ?? throw new NoteOperationException("This revision is no longer available.");

@@ -12,12 +12,12 @@ namespace Zerus.Core.Links;
 /// package). Only <c>http</c>/<c>https</c> addresses with a host are valid.
 /// <para>
 /// The WHATWG parser is reimplemented for everything an ASCII web address can
-/// contain: userinfo, dotted and numeric IPv4 hosts, ports, dot segments,
-/// backslashes and the path/query/fragment percent-encode sets. Inputs whose
-/// result could differ between URL Standard revisions or needs IDNA
-/// (non-ASCII or <c>xn--</c> hosts, IPv6 literals, percent-encoded hosts,
-/// <c>^</c> in a path) throw <see cref="NoteOperationException"/> instead of
-/// being guessed.
+/// contain: userinfo, dotted and numeric IPv4 hosts, IPv6 literals,
+/// percent-encoded ASCII hosts, ports, dot segments, backslashes and the
+/// path/query/fragment percent-encode sets. Inputs whose result could differ
+/// between URL Standard revisions or needs IDNA (hosts that are or decode to
+/// non-ASCII text, <c>xn--</c> labels, <c>^</c> in a path) throw
+/// <see cref="NoteOperationException"/> instead of being guessed.
 /// </para>
 /// </summary>
 public static partial class WebAddress
@@ -103,11 +103,9 @@ public static partial class WebAddress
             username = Encode(split < 0 ? userinfo : userinfo[..split], Userinfo);
             password = split < 0 ? string.Empty : Encode(userinfo[(split + 1)..], Userinfo);
         }
-        if (authority.StartsWith('['))
-        {
-            throw new NoteOperationException(Unsupported);
-        }
-        var portSeparator = authority.IndexOf(':', StringComparison.Ordinal);
+        // A ':' inside an IPv6 literal's brackets is not the port separator.
+        var bracket = authority.StartsWith('[') ? authority.IndexOf(']', StringComparison.Ordinal) : -1;
+        var portSeparator = authority.IndexOf(':', Math.Max(0, bracket));
         var hostText = portSeparator < 0 ? authority : authority[..portSeparator];
         var portText = portSeparator < 0 ? string.Empty : authority[(portSeparator + 1)..];
         if (hostText.Length == 0)
@@ -202,10 +200,26 @@ public static partial class WebAddress
     /// domains are lowercased, numeric hosts go through the IPv4 parser.</summary>
     private static string? ParseHost(string text)
     {
-        if (text.Contains('%', StringComparison.Ordinal) || text.Any(c => c > '\u007F'))
+        if (text.StartsWith('['))
         {
-            // Percent-decoding and IDNA (UTS #46) are not reproduced.
+            return text.EndsWith(']') && IPv6(text[1..^1]) is { } address ? "[" + address + "]" : null;
+        }
+        if (text.Any(c => c > '\u007F'))
+        {
+            // IDNA (UTS #46) is not reproduced.
             throw new NoteOperationException(Unsupported);
+        }
+        if (text.Contains('%', StringComparison.Ordinal))
+        {
+            // The host is percent-decoded before domain to ASCII; an ASCII
+            // result takes the same path as typed ASCII (lowercased, then
+            // checked for forbidden code points such as a remaining '%').
+            var decoded = PercentDecode(text);
+            if (decoded.Any(b => b > 0x7F))
+            {
+                throw new NoteOperationException(Unsupported);
+            }
+            text = Encoding.ASCII.GetString(decoded);
         }
         var domain = text.ToLowerInvariant();
         if (domain.Split('.').Any(label => label.StartsWith("xn--", StringComparison.Ordinal)))
@@ -291,6 +305,158 @@ public static partial class WebAddress
             if (value > uint.MaxValue * 256UL) return value; // already too large; the caller refuses it
         }
         return value;
+    }
+
+    /// <summary>The URL Standard percent-decode: <c>%XX</c> with two hex
+    /// digits becomes that byte; anything else is kept.</summary>
+    private static byte[] PercentDecode(string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var output = new List<byte>(bytes.Length);
+        for (var index = 0; index < bytes.Length; index++)
+        {
+            if (bytes[index] == '%' && index + 2 < bytes.Length && Uri.IsHexDigit((char)bytes[index + 1]) && Uri.IsHexDigit((char)bytes[index + 2]))
+            {
+                output.Add((byte)Convert.ToInt32(Encoding.ASCII.GetString(bytes, index + 1, 2), 16));
+                index += 2;
+            }
+            else
+            {
+                output.Add(bytes[index]);
+            }
+        }
+        return output.ToArray();
+    }
+
+    /// <summary>The URL Standard IPv6 parser and serializer (pieces in
+    /// lowercase hex, the first longest run of two or more zero pieces
+    /// compressed to <c>::</c>, embedded IPv4 written as hex).</summary>
+    private static string? IPv6(string input)
+    {
+        var address = new int[8];
+        var pieceIndex = 0;
+        int? compress = null;
+        var pointer = 0;
+        char At(int position) => position < input.Length ? input[position] : '\0';
+        bool End(int position) => position >= input.Length;
+        if (At(pointer) == ':')
+        {
+            if (At(pointer + 1) != ':') return null;
+            pointer += 2;
+            pieceIndex++;
+            compress = pieceIndex;
+        }
+        while (!End(pointer))
+        {
+            if (pieceIndex == 8) return null;
+            if (At(pointer) == ':')
+            {
+                if (compress is not null) return null;
+                pointer++;
+                pieceIndex++;
+                compress = pieceIndex;
+                continue;
+            }
+            int value = 0, length = 0;
+            while (length < 4 && !End(pointer) && Uri.IsHexDigit(At(pointer)))
+            {
+                value = value * 0x10 + Convert.ToInt32(At(pointer).ToString(), 16);
+                pointer++;
+                length++;
+            }
+            if (At(pointer) == '.' && !End(pointer))
+            {
+                if (length == 0) return null;
+                pointer -= length;
+                if (pieceIndex > 6) return null;
+                var numbersSeen = 0;
+                while (!End(pointer))
+                {
+                    int? ipv4Piece = null;
+                    if (numbersSeen > 0)
+                    {
+                        if (At(pointer) == '.' && numbersSeen < 4) pointer++;
+                        else return null;
+                    }
+                    if (End(pointer) || !char.IsAsciiDigit(At(pointer))) return null;
+                    while (!End(pointer) && char.IsAsciiDigit(At(pointer)))
+                    {
+                        var number = At(pointer) - '0';
+                        if (ipv4Piece is null) ipv4Piece = number;
+                        else if (ipv4Piece == 0) return null;
+                        else ipv4Piece = ipv4Piece * 10 + number;
+                        if (ipv4Piece > 255) return null;
+                        pointer++;
+                    }
+                    address[pieceIndex] = address[pieceIndex] * 0x100 + ipv4Piece!.Value;
+                    numbersSeen++;
+                    if (numbersSeen is 2 or 4) pieceIndex++;
+                }
+                if (numbersSeen != 4) return null;
+                break;
+            }
+            if (!End(pointer) && At(pointer) == ':')
+            {
+                pointer++;
+                if (End(pointer)) return null;
+            }
+            else if (!End(pointer))
+            {
+                return null;
+            }
+            address[pieceIndex] = value;
+            pieceIndex++;
+        }
+        if (compress is { } start)
+        {
+            var swaps = pieceIndex - start;
+            pieceIndex = 7;
+            while (pieceIndex != 0 && swaps > 0)
+            {
+                (address[pieceIndex], address[start + swaps - 1]) = (address[start + swaps - 1], address[pieceIndex]);
+                pieceIndex--;
+                swaps--;
+            }
+        }
+        else if (pieceIndex != 8)
+        {
+            return null;
+        }
+        // Serialize: compress the first longest run (length > 1) of zeros.
+        int? zeros = null;
+        var best = 1;
+        for (var index = 0; index < 8;)
+        {
+            if (address[index] != 0)
+            {
+                index++;
+                continue;
+            }
+            var run = index;
+            while (run < 8 && address[run] == 0) run++;
+            if (run - index > best)
+            {
+                best = run - index;
+                zeros = index;
+            }
+            index = run;
+        }
+        var output = new StringBuilder();
+        var ignoreZero = false;
+        for (var index = 0; index < 8; index++)
+        {
+            if (ignoreZero && address[index] == 0) continue;
+            ignoreZero = false;
+            if (zeros == index)
+            {
+                output.Append(index == 0 ? "::" : ":");
+                ignoreZero = true;
+                continue;
+            }
+            output.Append(address[index].ToString("x", CultureInfo.InvariantCulture));
+            if (index != 7) output.Append(':');
+        }
+        return output.ToString();
     }
 
     // Percent-encode sets (URL Standard).

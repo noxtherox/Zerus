@@ -100,6 +100,9 @@ internal sealed partial class FilesView : UserControl
 
     public Task<string?> CloseAsync() => _pane.CloseAsync();
 
+    /// <summary>The note open in the view's pane (CLI setup saves it first).</summary>
+    internal VaultNotePane NotePane => _pane;
+
     /// <summary>Re-reads file notes (promoting device-only connections first), keeping the selection.</summary>
     public async Task ReloadAsync(string? select = null)
     {

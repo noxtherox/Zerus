@@ -378,11 +378,23 @@ internal sealed partial class BlockRow : Grid
         {
             ToolTipService.SetToolTip(host, caption);
         }
-        // Double-click opens the zoomable viewer (MacZoomableImageView).
-        host.DoubleTapped += (_, e) =>
+        // Double-click opens Edit image… as on the Mac (MacMarkdown image double
+        // click); a read-only note opens the zoomable viewer (Expand Image) instead.
+        async Task Open()
+        {
+            if (markup is not null && Block.IsEditable && _editor.Session is not null)
+            {
+                await _editor.EditImageAsync(this, start);
+                return;
+            }
+            new ImageViewerWindow(image, caption is "image" or "" ? "Image" : caption).Show();
+        }
+        _imageDoubleClick = Open;
+        _imageExpand = () => new ImageViewerWindow(image, caption is "image" or "" ? "Image" : caption).Show();
+        host.DoubleTapped += async (_, e) =>
         {
             e.Handled = true;
-            new ImageViewerWindow(image, caption is "image" or "" ? "Image" : caption).Show();
+            await Open();
         };
     }
 
@@ -1027,8 +1039,9 @@ internal sealed partial class BlockRow : Grid
                 e.Handled = true;
                 _editor.ToggleTask(this);
                 break;
-            case VirtualKey.V when ctrl && shift && IsDown(VirtualKey.Menu) && !multiline:
-                // Paste and Match Style (Ctrl+Shift+Alt+V): plain text only.
+            case VirtualKey.V when ctrl && shift && IsDown(VirtualKey.Menu) && Block.Kind != BlockKind.Table:
+                // Paste and Match Style (Ctrl+Shift+Alt+V): plain text only; in a
+                // code block it is inserted as code, in line blocks as literal lines.
                 e.Handled = true;
                 _ = _editor.PasteAsync(this, caret, _textBox.SelectionLength, matchStyle: true);
                 break;
@@ -1209,6 +1222,14 @@ internal sealed partial class BlockRow : Grid
         EndEdit();
         LinkMenu(sourceOffset)?.ShowAt(_display);
     }
+
+    // Test hooks: an image's double-click and Expand Image actions (the last one shown).
+    private Func<Task>? _imageDoubleClick;
+    private Action? _imageExpand;
+
+    internal Task DoubleClickImageForTest() => _imageDoubleClick?.Invoke() ?? Task.CompletedTask;
+
+    internal void ExpandImageForTest() => _imageExpand?.Invoke();
 
     /// <summary>Test hook: the first image preview's context menu.</summary>
     internal void ShowImageMenuForTest()

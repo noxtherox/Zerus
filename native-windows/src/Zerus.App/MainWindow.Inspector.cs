@@ -640,8 +640,17 @@ public sealed partial class MainWindow
         return row;
     }
 
+    private readonly List<HyperlinkButton> _outlineButtons = [];
+    private bool _outlineFollowsEditor;
+
     private void OutlineContent()
     {
+        if (!_outlineFollowsEditor)
+        {
+            _outlineFollowsEditor = true;
+            Editor.VisibleHeadingChanged += (_, _) => MarkVisibleHeading();
+        }
+        _outlineButtons.Clear();
         var headings = Editor.Headings();
         if (headings.Count == 0)
         {
@@ -652,6 +661,25 @@ public sealed partial class MainWindow
             var button = LinkButton(text, new Thickness(8 + (level - 1) * 12, 0, 0, 0));
             button.Click += (_, _) => Editor.RevealBlock(index);
             InspectorContent.Children.Add(button);
+            _outlineButtons.Add(button);
+        }
+        MarkVisibleHeading();
+    }
+
+    /// <summary>MacOutlineRow current: the heading at the top of the editor is
+    /// tinted with the accent and a leading bar.</summary>
+    private void MarkVisibleHeading()
+    {
+        var current = Editor.VisibleHeading;
+        for (var i = 0; i < _outlineButtons.Count; i++)
+        {
+            var button = _outlineButtons[i];
+            var on = i == current;
+            button.Background = on ? Theme("SubtleFillColorSecondaryBrush") : null;
+            button.BorderBrush = on ? Theme("AccentFillColorDefaultBrush") : null;
+            button.BorderThickness = on ? new Thickness(2, 0, 0, 0) : new Thickness(0);
+            if (button.Content is TextBlock label) label.FontWeight = on ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(button, on ? "Current" : string.Empty);
         }
     }
 

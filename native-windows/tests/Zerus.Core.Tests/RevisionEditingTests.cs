@@ -215,6 +215,72 @@ public sealed class RevisionEditingTests : IDisposable
         Assert.Equal(pending, Data(pendingPath));
     }
 
+    /// <summary>A web commit interrupted after writing the note: pending.json
+    /// with the previous and next index (NativeRevisionTests).</summary>
+    private (byte[] Pending, byte[] Next, string Before, string After) InterruptedWebCommit(string path, string noteId)
+    {
+        var before = Encoding.UTF8.GetString(Data(path));
+        var initial = Snapshot(path);
+        var next = initial.Index.Object;
+        next["commitToken"] = "web-token";
+        var after = new AppleFrontmatter(before.Replace("Before", "After", StringComparison.Ordinal)).Setting("zerus-revision-transaction", AppleValue.FromText("web-token"));
+        var pending = Encoding.UTF8.GetBytes(AppleJson.Write(new Dictionary<string, object?>
+        {
+            ["token"] = "web-token", ["before"] = before, ["after"] = after, ["previous"] = initial.Index.Object, ["next"] = next,
+        }, pretty: false));
+        Disk(".zerus/revisions/notes/" + noteId + "/pending.json", pending);
+        return (pending, Encoding.UTF8.GetBytes(AppleJson.Write(next, pretty: false)), before, after);
+    }
+
+    [Fact]
+    public void VersionHistoryRecoversAnInterruptedWebCommitInsteadOfRefusing()
+    {
+        const string path = "Note.md";
+        Text(path, "---\nzerus-id: web-note\n---\n# Note\nBefore\n");
+        Apply(Snapshot(path), RevisionAction.Create);
+        var (_, next, _, after) = InterruptedWebCommit(path, "web-note");
+        Text(path, after);
+        var listing = NoteHistory.List(_root, path);
+        Assert.Null(listing.RevisionIssue);
+        Assert.Equal(next, Data(".zerus/revisions/notes/web-note/index.json"));
+        Assert.False(Exists(".zerus/revisions/notes/web-note/pending.json"));
+        Assert.Equal(after, Encoding.UTF8.GetString(Data(path)));
+        Assert.Contains(listing.Revisions, entry => entry.Current);
+
+        // An outside edit keeps every file and reports the conflict.
+        var (pending, _, _, _) = InterruptedWebCommit(path, "web-note");
+        var external = Encoding.UTF8.GetBytes("---\nzerus-id: web-note\n---\n# Note\nOutside edit\n");
+        Disk(path, external);
+        var index = Data(".zerus/revisions/notes/web-note/index.json");
+        var conflicted = NoteHistory.List(_root, path);
+        Assert.Contains("outside edit", conflicted.RevisionIssue, StringComparison.Ordinal);
+        Assert.Equal(external, Data(path));
+        Assert.Equal(pending, Data(".zerus/revisions/notes/web-note/pending.json"));
+        Assert.Equal(index, Data(".zerus/revisions/notes/web-note/index.json"));
+    }
+
+    [Fact]
+    public void RestoringADeletedRevisionFirstRollsBackAnInterruptedWebCommit()
+    {
+        const string path = "Note.md";
+        Text(path, "---\nzerus-id: web-note\n---\n# Note\nBefore\n");
+        Apply(Snapshot(path), RevisionAction.Create);
+        var snapshot = Snapshot(path);
+        var older = snapshot.Revisions.First(revision => revision.Id != snapshot.CurrentId).Id;
+        Apply(snapshot, new RevisionAction(RevisionActionKind.Trash, older));
+        var live = Data(path);
+        var (_, _, _, _) = InterruptedWebCommit(path, "web-note");
+        var previous = Data(".zerus/revisions/notes/web-note/index.json");
+        // The note still has its old text: the commit rolls back to "previous".
+        var trashed = Assert.Single(Zerus.Core.Cleanup.RevisionTrash.Snapshot(_root).Entries);
+        var plan = Zerus.Core.Cleanup.RevisionTrash.PrepareRestore(_root, trashed);
+        Assert.False(Exists(".zerus/revisions/notes/web-note/pending.json"));
+        Assert.Equal(previous, Data(".zerus/revisions/notes/web-note/index.json"));
+        Assert.Equal(live, Data(path));
+        Zerus.Core.Cleanup.RevisionTrash.ApplyRestore(_root, plan);
+        Assert.Contains(Snapshot(path).Revisions, revision => revision.Id == older);
+    }
+
     [Fact]
     public void OwnershipRequiresActualBooleansAndPreservesUnsupportedAttachmentValues()
     {

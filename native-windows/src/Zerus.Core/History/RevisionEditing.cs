@@ -383,7 +383,7 @@ public static partial class RevisionEditing
 
     /// <summary><c>recoverWebRevision</c>: finishes or rolls back an
     /// interrupted web commit by the live note. True when it changed files.</summary>
-    private static bool RecoverWebRevision(string root, AppleNote note, string noteId)
+    internal static bool RecoverWebRevision(string root, AppleNote note, string noteId)
     {
         var directory = RevisionTrash.RevisionsFolder + "/" + noteId;
         var pendingPath = directory + "/pending.json";

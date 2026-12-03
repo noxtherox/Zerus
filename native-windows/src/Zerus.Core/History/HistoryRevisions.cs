@@ -30,7 +30,17 @@ internal static partial class HistoryRevisions
                 var directory = ".zerus/revisions/notes/" + id;
                 if (HistoryFiles.Read(root, directory + "/pending.json") is not null)
                 {
-                    throw new HistoryException("An interrupted revision needs recovery. Open this note's revisions in Zerus on Mac or iPhone first.");
+                    // revisionSnapshot: finish or roll back an interrupted web
+                    // commit by the live note before reading the index.
+                    try
+                    {
+                        VaultTransaction.RecoverPending(root);
+                        RevisionEditing.RecoverWebRevision(root, note, id);
+                    }
+                    catch (NoteOperationException error)
+                    {
+                        throw new HistoryException(error.Message);
+                    }
                 }
                 stored = HistoryFiles.Read(root, directory + "/index.json");
             }

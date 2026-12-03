@@ -20,7 +20,7 @@ public sealed partial class NoteSession
     /// <summary>True when the notice is about drafts that need review (not a resumed draft).</summary>
     public bool RecoveryNeedsReview { get; private set; }
 
-    private bool KeepsDrafts => _externalWrite is null;
+    internal bool KeepsDrafts => _externalWrite is null;
 
     /// <summary>Keeps or removes the draft to match the unsaved state.</summary>
     private void TrackDraft()

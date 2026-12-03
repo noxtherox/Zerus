@@ -12,8 +12,9 @@ public sealed partial class AppSettings
 
     // ---- Preferences (mirroring the macOS Settings; per device) ----
 
-    /// <summary>"system", "light" or "dark".</summary>
-    public string Appearance { get; set; } = "system";
+    /// <summary>"system", "light" or "dark". Light by default, like the Mac
+    /// (<c>zerus.mac.appearance</c>); a saved choice is kept (the file always stores it).</summary>
+    public string Appearance { get; set; } = "light";
 
     /// <summary>Custom palettes by role (accent, link, text, editorBg,
     /// surface, sidebarBg, sidebarFg) as #RRGGBB; null uses the system colours.</summary>

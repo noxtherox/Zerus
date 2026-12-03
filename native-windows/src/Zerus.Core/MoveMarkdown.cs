@@ -86,6 +86,25 @@ internal static partial class MoveMarkdown
         return lines;
     }
 
+    /// <summary><c>NSString.lineRange</c> lines: like <see cref="Lines"/>,
+    /// but U+0085, U+2028 and U+2029 also end a line. cmark does not treat
+    /// them as line breaks, so its line numbers can differ.</summary>
+    internal static List<TextLine> FoundationLines(string text)
+    {
+        var lines = new List<TextLine>();
+        var position = 0;
+        while (position < text.Length)
+        {
+            var end = position;
+            while (end < text.Length && text[end] is not ('\n' or '\r' or '\u0085' or '\u2028' or '\u2029')) end++;
+            var next = end;
+            if (next < text.Length) next += text[next] == '\r' && next + 1 < text.Length && text[next + 1] == '\n' ? 2 : 1;
+            lines.Add(new TextLine(position, end, next));
+            position = next;
+        }
+        return lines;
+    }
+
     /// <summary>NSString line breaking also ends lines at these separators,
     /// which shifts the Apple apps' cmark line mapping.</summary>
     internal static bool HasUnicodeLineSeparators(string text) =>
@@ -1231,10 +1250,9 @@ internal static partial class MoveMarkdown
 
         public (int FirstLine, int LastLine)? FirstTitleHeading()
         {
-            if (HasUnicodeLineSeparators(_text))
-            {
-                throw Unsupported();
-            }
+            // U+0085/U+2028/U+2029 are ordinary characters to cmark, so the
+            // line numbers returned here are cmark's; the caller maps them to
+            // NSString lines exactly as NativeNoteRename.content does.
             for (var index = 0; index < _lines.Count; index++)
             {
                 var content = LineText(_text, _lines[index]);

@@ -73,7 +73,9 @@ public sealed partial class MainWindow
             ask.Invoked += (_, args) =>
             {
                 args.Handled = true;
-                AskOrExplain(string.Empty);
+                // Like the Mac (ZerusMacApp "Ask Your Notes", Cmd+J): Search
+                // Everything, which offers the Ask row when on-device AI is ready.
+                OpenSearch();
             };
             root.KeyboardAccelerators.Add(ask);
         }
@@ -120,7 +122,7 @@ public sealed partial class MainWindow
         }
         else if (state == OnDeviceAIState.Ready)
         {
-            Item("Ask Your Notes…", "", () => LinkUi.Fire(AskNotesAsync(string.Empty))).KeyboardAcceleratorTextOverride = "Ctrl+J";
+            Item("Ask Your Notes…", "", () => OpenSearch()).KeyboardAcceleratorTextOverride = "Ctrl+J";
             if (_session is not null)
             {
                 menu.Items.Add(new MenuFlyoutSeparator());

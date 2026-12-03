@@ -91,9 +91,9 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
   application's font-size resources and text styles and applies live: open
   windows swap text that took an older style for the new one and re-read
   their theme resources (`InterfaceScale.Track` registers auxiliary windows).
-- **On-device AI** is not available: Windows AI APIs (Phi Silica) need
-  package identity with the `systemAIModels` capability and an NPU or
-  supported GPU, and this app is unpackaged (see the parity tracker).
+- **On-device AI** is implemented over the Windows language model but runs
+  only where Windows offers it (package identity through the sparse package,
+  a Copilot+ PC or supported GPU); see "On-device AI and the sparse package".
 - At launch, reopens the last vault chosen in this app. Otherwise the welcome
   screen offers Open Vault…, New Vault…, this PC's recent vaults (icons,
   More › Change Icon…/Show in File Explorer/Remove from Recents, which never
@@ -106,12 +106,15 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
   `ZERUS_TEST_PICK_FOLDER`), creates only the empty folder
   (`Zerus.Core/RecentVaultList.Create`; an existing name is refused) and
   opens it.
-- Per-device preferences live in `%LOCALAPPDATA%\Zerus\WinUI\settings.json`.
-  The app writes into the vault only when you edit a note (no manifest is created).
-- Sidebar: All notes, Pinned, the folder tree with counts, then Archive and
-  Trash when they have notes. Note list: pinned first, then most recently
-  edited, with search across title, path and content. Archived and trashed
-  notes appear only in their own collections.
+- Per-device preferences live in `%LOCALAPPDATA%\Zerus\WinUI\settings.json`
+  (appearance defaults to Light, like the Mac's `zerus.mac.appearance`; a
+  saved choice is kept). Vault-wide choices live in the vault's `.zerus/`
+  files in the Apple formats; the app writes them only when you change them.
+- Sidebar: All notes, Pinned, Tasks, Links, Files and External Notes
+  (each can be hidden), the folder tree with counts, icons and a device-local
+  order, then Archive and Trash. Folders and smart collections show a list,
+  Table, Gallery, Kanban or Calendar view with the Mac's sort and filter
+  panel. Archived and trashed notes appear only in their own collections.
 - Notes that are not valid UTF-8 are skipped and reported, never modified.
 - **Outside changes** (other apps, iCloud/OneDrive sync, other devices): a
   `FileSystemWatcher` (debounced 500 ms), a 60 s poll and window activation
@@ -172,7 +175,7 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
 - Each operation saves the open note first and refuses if the file changed on
   disk since it was read.
 
-**Folder operations (core only, not yet in the app):** `Zerus.Core/FolderOperations`
+**Folder operations:** `Zerus.Core/FolderOperations`
 ports `NativeFolders`, `NativeFolderRename` and `NativeFolderTrash` with the macOS
 `MacFolderMetadata` token editor: `Create`, `PrepareRename`/`ApplyRename`
 (stable `zerus:` links, rebased relative links, file notes, attachments,
@@ -182,11 +185,13 @@ ports `NativeFolders`, `NativeFolderRename` and `NativeFolderTrash` with the mac
 rename receipts and pending Trash records, so either platform finishes an
 operation the other was interrupted in. No `NSFileCoordinator` equivalent
 exists: every file is compared with its reviewed bytes just before writing.
-The app should call `FolderOperations.Recover` when a vault opens.
+The sidebar folder menu offers them (rename and move with a review sheet,
+Trash, Deleted Folders), and the app recovers interrupted operations when a
+vault opens.
 
-Not yet: folder operations in the app,
-permanent delete (the Apple apps also clean history and attachments),
-duplicate, and undo for single-note operations. Bulk moves and bulk
+Duplicate, Delete Permanently and Empty Trash (which also remove versions and
+unused attachments after a review, `Zerus.Core/Cleanup`) are in the note and
+Trash menus. Bulk moves and bulk
 pin/archive/property changes (`Zerus.Core/Bulk`) write the Apple apps'
 `.zerus/mac-move-history/` receipts and `.zerus/native-bulk-history.json`, and
 Organization history undoes or redoes them after a review.
@@ -196,7 +201,14 @@ and folder renames refuse notes that still have one.
 
 **Saved links, Files hub and external notes:** the Links, Files and
 External Notes sidebar rows show `Zerus.App/Links/LinksView`, `FilesView` and
-`ExternalNotesView`, each with its own note editor. The live page, PDF reader
+`ExternalNotesView`, each with its own note editor. The PDF reader
+(`Links/PdfReader.cs`) shows WebView2's PDF viewer with the Mac's find bar
+above it (Match case over PdfPig's page text, `Zerus.Core/Search/PdfFind`;
+matches are counted and Previous/Next go to their page, since the viewer
+can't be told to highlight them) and, for an encrypted PDF, the Mac's unlock
+panel; the unlocked pages are rendered with Windows.Data.Pdf, the password
+kept in memory only. Text previews must be valid UTF-8 (BOM dropped), else
+"Text preview unavailable" (`Zerus.Core/Links/TextPreview`). The live page
 and HTML preview use WebView2 with private (InPrivate) data in
 `%LOCALAPPDATA%\Zerus\WinUI\WebView2`; HTML previews follow the Mac's Only
 link / Safe / Full review (`Zerus.Core/Links/HtmlPreview.cs`). Device-local
@@ -240,8 +252,9 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   byte-for-byte.
 - **Rows:** idle blocks show formatted inline Markdown (`InlineMarkdown`:
   bold, italic, code, strikethrough, links, `[[wiki links]]`, images as
-  labels); clicking one edits its Markdown source in a borderless text box,
-  with the caret on the clicked character. Tasks have real checkboxes, tables
+  labels); clicking one edits it in place as a live preview (`EditBox`, a
+  plain-text RichEditBox over the exact source): formatting is drawn as you
+  type and Markdown markers are shown only around the caret's span. Tasks have real checkboxes, tables
   render as a grid, and code blocks use a monospace box. Indented (4-space)
   code after a blank line, heading or rule is a code block too
   (`Block.CodeIndent`); inside lists it stays list text.
@@ -297,20 +310,26 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   card (title, path, the note's beginning or the linked section).
 - **Saving:** 700 ms after the last edit, on switching notes, and before the
   window closes, through `NoteEdit.AtomicWrite` with the revision the note was
-  read at. If the file changed on disk meanwhile, nothing is written: the
-  pane offers **Reload from disk** or **Keep my version**; a failed save keeps
-  retrying. In both cases the text stays in the editor and **Export text…**
-  saves it to a Markdown file outside the vault (MacRetainedNoteBanner).
+  read at. If the file changed on disk meanwhile (or was replaced, moved,
+  removed or became unreadable) while the editor had unsaved text, nothing is
+  written and there is no overwrite: the text stays in the editor as retained
+  text (MacRetainedNoteBanner/MacNoteDiskChange), with a recovery draft, and
+  **Export text…** saves it to a Markdown file outside the vault. Only after
+  that export does **Use saved version** (or **Close retained note**) open the
+  saved note. A failed save keeps retrying. Each note tab keeps its editor
+  session (undo history, scroll, caret) across tab switches.
   Links open in the browser; wiki links open the matching note.
 - **Focus mode** (toolbar or the ⋯ menu) hides the sidebar, note list and
   inspector; the title-bar sidebar button leaves it.
 
-Not yet supported: selecting part of a block together with other blocks
-(selections across blocks are whole blocks), editing inline formatting as rich text,
-the Mac's table and code sheets (tables are edited in the grid, code in place),
-lists, code or tables nested inside quotes (the one-line-per-block model keeps
-quoted lines as quote blocks so untouched bytes never change), remote (http)
-image previews, and virtualization for very long notes.
+Also supported: text selection across blocks (`NoteEditor.TextRange`),
+whole-note source mode, the code sheet (`NoteEditor.CodeSheet`; tables are
+edited in their grid, which covers the Mac's table sheet), lists, code and
+tables nested in quotes (their own blocks inside the quote bar, unedited bytes
+kept), and remote http(s) image previews (`RemoteImages`, in memory only, the
+Mac's MacRemoteImageStore limits). See the parity tracker for details.
+
+Not yet: row virtualization for very long notes (every block has its own row).
 
 ## Native AOT
 
@@ -337,6 +356,10 @@ build working, both verified by launching the published app:
 
 Always launch the published build after adding XAML features; Debug builds
 cannot reveal these failures.
+
+The bundled CLI version shown in Settings › CLI & agents comes from
+`src-tauri/crates/zerus-cli/Cargo.toml`, recorded in the build as
+`AssemblyMetadata("ZerusCliVersion")`; `zerus.exe` is never run to ask it.
 
 ## Feature parity with macOS
 
@@ -366,7 +389,7 @@ in a window that was never activated; check state through UI Automation and
 the files on disk, or open views at startup for screenshots
 (`ZERUS_TEST_SEARCH=<query>` opens Search Everything; adding
 `ZERUS_TEST_SEARCH_OPEN=<target or title>`, such as `External`, then opens
-the first matching result through the click path). Under automation the
+the first matching result through the click path; `Ask` picks the Ask row). Under automation the
 app is multi-instance unless `ZERUS_SINGLE_INSTANCE_KEY` names a test-only
 instance key, and the file association writes only below
 `HKCU\<ZERUS_TEST_REGISTRY_ROOT>`, which must start with
@@ -388,11 +411,15 @@ Inspector URL properties never launch a browser under automation; set
 `ZERUS_TEST_PROPERTY_MENU=<property name>` opens that inspector row's
 context menu ("Edit property…") once at startup, since UI Automation has no
 right-click.
+To test CLI metadata setup's save-first rule, make a note read-only, then use
+`ZERUS_TEST_TABS=note:<path>` with `ZERUS_TEST_EDIT=<needle>|<text>`:
+autosave fails and keeps the draft, and an outside write while it is unsaved
+produces a conflict.
 
 ## On-device AI and the sparse package
 
-On-device AI (Ask Your Notes with Ctrl+J or Ctrl+Enter in Search Everything,
-Summarize, Rewrite, Edit, Add to Note, Change Properties, New Note with AI)
+On-device AI (Ask Your Notes: Ctrl+J or the menu opens Search Everything,
+whose Ask row or Ctrl+Enter asks, as on the Mac; Summarize, Rewrite, Edit, Add to Note, Change Properties, New Note with AI)
 ports the Mac's prompts, pipelines and semantic index (`Zerus.Core/LocalAI`;
 the index lives in `%LOCALAPPDATA%\Zerus\WinUI\LocalAI\Index`, embeddings from
 `LanguageModel.GenerateEmbeddingVectors`, a word-hashing embedder under
@@ -425,9 +452,8 @@ has not been verified yet; UI flows are verified with the scripted model.
 
 ## Roadmap
 
-1. Finish parity items in `docs/native-windows-parity.md` (collection views,
-   export/print, saved links, files hub, external notes, images manager,
-   permanent delete, rich table editing).
+1. Close the remaining items in `docs/native-windows-parity.md` (on-device AI
+   needs the sparse package registered and supported hardware to run here).
 2. Packaging: MSIX with the Store identity in `docs/WINDOWS.md`, signing and
    updates; bundle the Windows `zerus.exe` CLI. Then decide replacement of the
    Tauri Windows release (only when the user promotes it).

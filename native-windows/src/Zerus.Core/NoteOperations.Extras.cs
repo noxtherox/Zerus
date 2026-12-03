@@ -103,7 +103,9 @@ public static partial class NoteOperations
         string text;
         try
         {
-            text = AppleJson.Write(json, pretty: true);
+            // Unknown keys are kept; empty lists or objects among them are
+            // written as Foundation pretty-prints them (see AppleJson).
+            text = AppleJson.Write(json, pretty: true, emptyContainers: true, fractions: false);
         }
         catch (AppleJsonUnsupportedException error)
         {

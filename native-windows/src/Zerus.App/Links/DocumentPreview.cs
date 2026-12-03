@@ -14,7 +14,6 @@ internal sealed partial class DocumentPreview : UserControl
 {
     private static readonly HashSet<string> Images = new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".tif", ".tiff", ".svg" };
     private static readonly HashSet<string> Texts = new(StringComparer.OrdinalIgnoreCase) { ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".log", ".ini", ".toml", ".css", ".js", ".ts", ".py", ".cs", ".swift", ".rs", ".sh", ".ps1" };
-    private const long TextLimit = 2 * 1024 * 1024;
 
     public DocumentPreview(string path, string identity)
     {
@@ -58,7 +57,9 @@ internal sealed partial class DocumentPreview : UserControl
         };
     }
 
-    private static ScrollViewer Text(string path)
+    /// <summary>UTF-8 text (a leading BOM dropped); other encodings get the Mac's
+    /// "Text preview unavailable" instead of replacement characters (Zerus.Core TextPreview).</summary>
+    private static FrameworkElement Text(string path)
     {
         var block = new TextBlock
         {
@@ -69,17 +70,29 @@ internal sealed partial class DocumentPreview : UserControl
         };
         try
         {
-            var info = new FileInfo(path);
-            using var stream = File.OpenRead(path);
-            var buffer = new byte[Math.Min(info.Length, TextLimit)];
-            stream.ReadExactly(buffer);
-            block.Text = new System.Text.UTF8Encoding(false, false).GetString(buffer) + (info.Length > TextLimit ? "\n\n… (preview shows the first 2 MB)" : string.Empty);
+            var text = Zerus.Core.Links.TextPreview.Read(path);
+            if (text is null) return Unavailable(Zerus.Core.Links.TextPreview.UnavailableTitle, Zerus.Core.Links.TextPreview.UnavailableDetail, "");
+            block.Text = text;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             block.Text = "The file couldn't be read: " + error.Message;
         }
         return new ScrollViewer { Content = block };
+    }
+
+    /// <summary>A centered notice like the Mac's ContentUnavailableView.</summary>
+    internal static StackPanel Unavailable(string title, string detail, string glyph)
+    {
+        var panel = new StackPanel { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(20) };
+        panel.Children.Add(new FontIcon { Glyph = glyph, FontSize = 40, Opacity = 0.6 });
+        var heading = new TextBlock { Text = title, Style = LinkUi.Style("SubtitleTextBlockStyle"), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(heading, title);
+        panel.Children.Add(heading);
+        var caption = LinkUi.Caption(detail);
+        caption.TextAlignment = TextAlignment.Center;
+        panel.Children.Add(caption);
+        return panel;
     }
 
     private static StackPanel Card(string path)
@@ -119,14 +132,18 @@ internal sealed partial class PreviewWindow : Window
         var reveal = LinkUi.Button("Show in File Explorer", () => LinkUi.ShowInExplorer(path));
         Grid.SetColumn(reveal, 2);
         bar.Children.Add(reveal);
-        var layout = new Grid { Background = LinkUi.Brush("SolidBackgroundFillColorBaseBrush") };
+        // The window follows the app's chosen appearance, not the Windows theme
+        // (a system brush would stay dark under Light text in dark Windows).
+        var appearance = Models.AppSettings.Current.Appearance;
+        var dark = appearance == "dark" || (appearance != "light" && Application.Current.RequestedTheme == ApplicationTheme.Dark);
+        var layout = new Grid { Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(dark ? Windows.UI.Color.FromArgb(255, 0x20, 0x20, 0x20) : Windows.UI.Color.FromArgb(255, 0xF3, 0xF3, 0xF3)) };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.Children.Add(bar);
         var preview = new DocumentPreview(path, identity);
         Grid.SetRow(preview, 1);
         layout.Children.Add(preview);
-        layout.RequestedTheme = Models.AppSettings.Current.Appearance switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+        layout.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
         Content = layout;
         InterfaceScale.Track(this);
         // Closing the window ends its HTML preview's downloads: ask first.

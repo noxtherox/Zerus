@@ -48,6 +48,15 @@
     <Content Include="Assets\CLI\SKILL.md" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\CLI\zerus.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\CLI\zerus.exe')" />
   </ItemGroup>
+  <!-- The bundled CLI's version (MacCLIInstaller manifest.version), from the
+       Cargo.toml zerus.exe is built from, so Settings shows it without running it. -->
+  <PropertyGroup>
+    <ZerusCliCargo>$(MSBuildThisFileDirectory)..\..\..\src-tauri\crates\zerus-cli\Cargo.toml</ZerusCliCargo>
+    <ZerusCliVersion Condition="Exists('$(ZerusCliCargo)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(ZerusCliCargo)')), '(?m)(?&lt;=^version\s*=\s*&quot;)[0-9]+\.[0-9]+\.[0-9]+'))</ZerusCliVersion>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ZerusCliVersion)' != ''">
+    <AssemblyMetadata Include="ZerusCliVersion" Value="$(ZerusCliVersion)" />
+  </ItemGroup>
   <!--
     Unpackaged `dotnet publish` omits the compiled XAML (*.xbf) and the app's
     resource index (Zerus.pri) from the publish folder, and the app then fails

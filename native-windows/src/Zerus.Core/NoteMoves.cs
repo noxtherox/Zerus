@@ -60,9 +60,14 @@ public static partial class NoteMoves
         {
             throw new NoteOperationException("Restore the note before renaming it.");
         }
-        RefuseManaged(source);
+        // Saved links and file notes keep their managed file name; only the
+        // title changes (NativeNoteRename: renameFile && !source.hasPrefix(".zerus/")).
+        if (source.StartsWith(".zerus/", StringComparison.Ordinal) && !Managed(source))
+        {
+            throw new NoteOperationException("Choose a regular note and another folder.");
+        }
         var destination = source;
-        if (renameFile)
+        if (renameFile && !source.StartsWith(".zerus/", StringComparison.Ordinal))
         {
             var name = NoteOperations.SuggestedFileName(clean, source);
             var parent = AppleText.Folder(source);
@@ -197,6 +202,9 @@ public static partial class NoteMoves
 
     // ---- Shared helpers ----
 
+    private static bool Managed(string source) =>
+        source.StartsWith(Links.SavedLinks.Folder + "/", StringComparison.Ordinal) || source.StartsWith(".zerus/files/", StringComparison.Ordinal);
+
     private static void RefuseManaged(string source)
     {
         if (source.StartsWith(".zerus/", StringComparison.Ordinal))
@@ -235,9 +243,12 @@ public static partial class NoteMoves
         var header = note.Header;
         var body = note.Body;
         var newline = body.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        if (MoveMarkdown.FirstTitleHeading(body) is var (first, last))
+        // cmark line numbers index NSString lines, as in the Swift original
+        // (which also ends lines at U+0085, U+2028 and U+2029).
+        var lines = MoveMarkdown.FoundationLines(body);
+        if (MoveMarkdown.FirstTitleHeading(body) is var (first, cmarkLast) && first < lines.Count)
         {
-            var lines = MoveMarkdown.Lines(body);
+            var last = Math.Min(cmarkLast, lines.Count - 1);
             var start = lines[first].Start;
             var legacy = lines.FindIndex(line => AppleText.HasGraphemePrefix(body[line.Start..line.End], "# "));
             if (legacy < 0 || lines[legacy].Start >= start)
@@ -281,13 +292,14 @@ public static partial class NoteMoves
             Full(root, destination);
             // Saved links and file notes can be filed into the vault (the
             // Apple prepareMove allows .zerus/links and .zerus/files sources).
-            if (!source.StartsWith(Links.SavedLinks.Folder + "/", StringComparison.Ordinal) && !source.StartsWith(".zerus/files/", StringComparison.Ordinal))
+            if (!Managed(source))
             {
                 RefuseManaged(source);
             }
             var original = snapshot.Find(note => note.Path == source);
+            var managedTitle = renaming && source == destination && source.StartsWith(".zerus/", StringComparison.Ordinal);
             if ((source == destination && !renaming) || original is null || original.Trashed
-                || destination.StartsWith(".zerus/", StringComparison.Ordinal) || destination.StartsWith(".trash/", StringComparison.Ordinal)
+                || (destination.StartsWith(".zerus/", StringComparison.Ordinal) && !managedTitle) || destination.StartsWith(".trash/", StringComparison.Ordinal)
                 || !destination.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
             {
                 throw new NoteOperationException("Choose a regular note and another folder.");
@@ -295,6 +307,18 @@ public static partial class NoteMoves
             if (snapshot.Any(note => note.Path != source && note.Path.Equals(destination, StringComparison.OrdinalIgnoreCase)))
             {
                 throw new NoteOperationException("A note already exists at the destination.");
+            }
+            if (managedTitle)
+            {
+                // NativeRelationMaintenance.move: a managed note renamed in
+                // place changes no relations (finish); links to it are still
+                // made stable, as prepareMove rewrites every note's links.
+                foreach (var note in snapshot)
+                {
+                    Notes[note.Path] = note;
+                }
+                RewriteLinks();
+                return;
             }
             var owner = AppleText.Folder(destination);
             var segments = owner.Split('/');

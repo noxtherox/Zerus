@@ -191,7 +191,7 @@ public sealed class FolderOperationsTests : IDisposable
         Text(".zerus/views.json", """{"Work":{},}""");
         Refused(() => Prepare("Work", "Renamed"));
         Text(".zerus/views.json", "{}");
-        Text(".zerus/tasks.json", """{"tasks":[{"linkedNoteIds":["Work/A.md"],"estimate":1.5}]}""");
+        Text(".zerus/tasks.json", """{"tasks":[{"linkedNoteIds":["Work/A.md"],"estimate":0.1}]}""");
         Refused(() => Prepare("Work", "Renamed"));
         Assert.Equal("# A\n", Read("Work/A.md"));
     }
@@ -237,7 +237,7 @@ public sealed class FolderOperationsTests : IDisposable
 
         Text("Note.md", "outside");
         Text(".zerus/native-transactions/c.json", """{"changes":[{"path":"Note.md","before":"YmVmb3Jl","after":"YWZ0ZXI="}],"committed":false,"version":1}""");
-        Refused(() => FolderOperations.Recover(_root));
+        Assert.Equal("Note.md", Assert.Throws<VaultRecoveryRequiredException>(() => FolderOperations.Recover(_root)).Review.Files.Single().Path);
         Assert.Equal("outside", Read("Note.md"));
         Assert.True(Exists(".zerus/native-transactions/c.json"));
 
@@ -328,6 +328,32 @@ public sealed class FolderOperationsTests : IDisposable
             Read(".zerus/native-folder-trash/0f8fad5b-d9cb-469f-a165-70867728950e/record.json"));
         var entry = Assert.Single(FolderOperations.ListTrashed(_root).Entries);
         Assert.Equal(FolderTrashRecord.ReferenceDate.AddSeconds(786000000.5), entry.DeletedAt);
+    }
+
+    [Fact]
+    public void SettingsAJsonRoundTripWouldChangeGetAVersionTwoReceiptAndRestoreExactly()
+    {
+        // MacWorkspaceTests: "Older clients must not re-encode metadata requiring
+        // exact Unicode/BOM preservation" — macOS writes version 2, Windows too.
+        Text("Work/A.md", "# A\n");
+        const string icons = "{\"Work\":\"tabler:Star\",\"Work/Child\":\"tabler:Star\",\"Other\":\"\uFEFFkeep\",\"Size\":1.50}";
+        Text(".zerus/type-icons.json", icons);
+        var id = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e");
+        FolderOperations.Trash(_root, "Work", id, FolderTrashRecord.ReferenceDate.AddSeconds(786000000.5));
+        const string remaining = "{\"Other\":\"\uFEFFkeep\",\"Size\":1.50}";
+        Assert.Equal(remaining, Read(".zerus/type-icons.json"));
+        var before = Convert.ToBase64String(Encoding.UTF8.GetBytes(icons));
+        var after = Convert.ToBase64String(Encoding.UTF8.GetBytes(remaining));
+        Assert.Equal("{\"deletedAt\":786000000.5,\"folder\":\"Work\",\"id\":\"0F8FAD5B-D9CB-469F-A165-70867728950E\",\"metadata\":[{\"after\":\"" + after + "\",\"before\":\"" + before + "\",\"path\":\".zerus\\/type-icons.json\"}],\"notes\":[\"A.md\"],\"phase\":\"trashed\",\"tree\":{\"directories\":[\"\"],\"files\":{\"A.md\":\"" + VaultTransaction.Sha256(Encoding.UTF8.GetBytes("# A\n")) + "\"}},\"version\":2}",
+            Read(".zerus/native-folder-trash/0f8fad5b-d9cb-469f-a165-70867728950e/record.json"));
+        Assert.Single(FolderOperations.ListTrashed(_root).Entries);
+        FolderOperations.Restore(_root, id);
+        Assert.Equal("# A\n", Read("Work/A.md"));
+        var restored = Read(".zerus/type-icons.json");
+        Assert.True(new FolderMetadata(Encoding.UTF8.GetBytes(restored)).Equivalent(new FolderMetadata(Encoding.UTF8.GetBytes(icons))));
+        Assert.Contains("\uFEFFkeep", restored, StringComparison.Ordinal);
+        Assert.Contains("1.50", restored, StringComparison.Ordinal);
+        Assert.Empty(FolderOperations.ListTrashed(_root).Entries);
     }
 
     [Fact]
@@ -428,7 +454,7 @@ public sealed class FolderOperationsTests : IDisposable
     }
 
     [Fact]
-    public void TrashClearsADefaultNoteFolderInsideTheFolderAndRefusesNonPortableSettings()
+    public void TrashClearsADefaultNoteFolderInsideTheFolderAndKeepsNonPortableSettingsInAVersionTwoRecord()
     {
         Text("Work/Sub/A.md", "# A\n");
         Text(".zerus/note-defaults.json", "{\n  \"defaultFolder\" : \"Work/Sub\",\n  \"version\" : 1\n}");
@@ -437,8 +463,11 @@ public sealed class FolderOperationsTests : IDisposable
 
         Text("Other/B.md", "# B\n");
         Text(".zerus/views.json", """{"Other":{"width":1.5}}""");
-        Refused(() => FolderOperations.Trash(_root, "Other"));
-        Assert.True(Exists("Other/B.md"));
+        var other = FolderOperations.Trash(_root, "Other");
+        Assert.False(Exists("Other/B.md"));
+        Assert.Contains("\"version\":2}", Read(FolderOperations.TrashArchives + "/" + other.ToString("D") + "/record.json"), StringComparison.Ordinal);
+        FolderOperations.Restore(_root, other);
+        Assert.Equal("""{"Other":{"width":1.5}}""", Read(".zerus/views.json"));
         Refused(() => FolderOperations.Trash(_root, "Missing"));
         Refused(() => FolderOperations.Trash(_root, "other"));
     }

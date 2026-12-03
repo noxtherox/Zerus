@@ -27,6 +27,14 @@ public sealed partial class MainWindow
         FolderList.DragItemsCompleted += (_, _) => _draggedFolder = null;
         SidebarState.Changed += OnSidebarStateChanged;
         Closed += (_, _) => SidebarState.Changed -= OnSidebarStateChanged;
+        // The Search button's right-click menu (MacWorkspaceView: sidebarItemsMenu(hiding: .search)).
+        var searchMenu = new MenuFlyout();
+        searchMenu.Opening += (_, _) =>
+        {
+            searchMenu.Items.Clear();
+            AddSidebarItemsMenu(searchMenu, SidebarItems.Search);
+        };
+        SidebarSearchButton.ContextFlyout = searchMenu;
     }
 
     private void OnSidebarStateChanged(object? sender, string root)
@@ -85,16 +93,20 @@ public sealed partial class MainWindow
         keep.Click += (_, _) => KeepFolderOpen(folder);
         menu.Items.Add(keep);
         var subtypes = new ToggleMenuFlyoutItem { Text = "Hide Subtype Notes", IsChecked = state?.HideSubtypes.Contains(folder) == true };
-        subtypes.Click += (_, _) => SetHideSubtypes(folder, subtypes.IsChecked);
+        subtypes.Click += (_, _) => HideSubtypesFor(folder, subtypes.IsChecked);
         menu.Items.Add(subtypes);
     }
 
     /// <summary>Right-click menu for the shortcut rows: hide this one, or
     /// choose which shortcuts are shown (All notes cannot be hidden).</summary>
-    private static void AddShortcutItems(MenuFlyout menu, FolderItem item)
+    private static void AddShortcutItems(MenuFlyout menu, FolderItem item) => AddSidebarItemsMenu(menu, SidebarItems.NameOf(item.Kind));
+
+    /// <summary>MacWorkspaceView.sidebarItemsMenu: "Hide <paramref name="name"/>
+    /// from Sidebar" (when given) and the "Show in Sidebar" toggles.</summary>
+    private static void AddSidebarItemsMenu(MenuFlyout menu, string? name)
     {
         if (menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
-        if (SidebarItems.NameOf(item.Kind) is { } name)
+        if (name is not null)
         {
             var hide = new MenuFlyoutItem { Text = $"Hide {name} from Sidebar" };
             hide.Click += (_, _) => SidebarItems.Set(name, visible: false);
@@ -316,7 +328,8 @@ public sealed partial class MainWindow
     /// without synthesizing input, so <c>ZERUS_TEST_SIDEBAR=action[:folder]</c>
     /// runs a sidebar command at startup: <c>folder-menu</c>, <c>move-up</c>,
     /// <c>move-down</c>, <c>keep-open</c>, <c>hide-subtypes</c>,
-    /// <c>folder-icon</c>, <c>vault-icon</c>, <c>manage-vaults</c>.
+    /// <c>folder-icon</c>, <c>vault-icon</c>, <c>manage-vaults</c>,
+    /// <c>search-menu</c> (the Search button's menu), <c>vault-menu</c>.
     /// </summary>
     private void RunTestSidebarAction()
     {
@@ -341,7 +354,35 @@ public sealed partial class MainWindow
                 case "folder-icon": _ = ChangeFolderIconAsync(folder); break;
                 case "vault-icon": if (_library is { } library) _ = ChangeVaultIconAsync(library.Root); break;
                 case "manage-vaults": _ = ManageVaultsAsync(); break;
+                case "search-menu": if (SidebarSearchButton.ContextFlyout is MenuFlyout search) ShowTestMenu(search, SidebarSearchButton); break;
+                case "vault-menu": if (VaultMenuButton.Flyout is MenuFlyout vault) ShowTestMenu(vault, VaultMenuButton); break;
             }
         });
+    }
+
+    /// <summary>Opens a menu for a UI test. Startup focus changes can
+    /// light-dismiss it, so it reopens (a few times) until an item is chosen.</summary>
+    private static void ShowTestMenu(MenuFlyout menu, FrameworkElement target)
+    {
+        var chosen = false;
+        var opens = 0;
+        void Track(IList<MenuFlyoutItemBase> items)
+        {
+            foreach (var item in items)
+            {
+                if (item is MenuFlyoutItem entry) entry.Click += (_, _) => chosen = true;
+                else if (item is MenuFlyoutSubItem sub) Track(sub.Items);
+            }
+        }
+        menu.Opened += (_, _) => Track(menu.Items);
+        async void Show()
+        {
+            await Task.Delay(1000);
+            if (chosen || opens >= 8 || target.XamlRoot is null || target.Visibility != Visibility.Visible) return;
+            opens++;
+            menu.ShowAt(target, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { ShowMode = Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowMode.Standard });
+        }
+        menu.Closed += (_, _) => Show();
+        Show();
     }
 }

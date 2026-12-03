@@ -12,19 +12,35 @@ namespace Zerus.App;
 public sealed partial class MainWindow
 {
     /// <summary>Finishes or rolls back folder renames, folder Trash and
-    /// journalled changes interrupted on any device (FolderOperations.Recover).</summary>
-    private static async Task<string?> RecoverAsync(string root)
+    /// journalled changes interrupted on any device (FolderOperations.Recover).
+    /// An outside edit that conflicts with an interrupted change opens the
+    /// recovery review (VaultRecoveryDialog) instead.</summary>
+    private async Task<string?> RecoverAsync(string root)
     {
-        try
+        string? copy = null;
+        while (true)
         {
-            var result = await Task.Run(() => FolderOperations.Recover(root));
-            var total = result.Transactions + result.Renames.Count + result.TrashOperations;
-            return total == 0 ? null : $"Finished {total} interrupted change{(total == 1 ? "" : "s")} from an earlier session.";
-        }
-        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
-        {
-            App.Log(error);
-            return "An interrupted change needs review on Mac or iPhone: " + error.Message;
+            try
+            {
+                var result = await Task.Run(() => FolderOperations.Recover(root));
+                var total = result.Transactions + result.Renames.Count + result.TrashOperations;
+                if (copy is { Length: > 0 }) return $"Your recovery choices were applied. Every reviewed version is kept in Settings › Recovery copies ({copy}).";
+                return total == 0 ? null : $"Finished {total} interrupted change{(total == 1 ? "" : "s")} from an earlier session.";
+            }
+            catch (VaultRecoveryRequiredException required)
+            {
+                App.Log(required);
+                // A vault opened at startup is recovered before the window has loaded.
+                for (var wait = 0; wait < 100 && Content?.XamlRoot is null; wait++) await Task.Delay(100);
+                if (Content?.XamlRoot is not { } xamlRoot) return required.Message;
+                copy = await VaultRecoveryDialog.ShowAsync(xamlRoot, root, required.Review, UnsavedRecoveryDrafts(root));
+                if (copy is null) return required.Message + " Nothing was changed; reopen the vault to review it.";
+            }
+            catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+            {
+                App.Log(error);
+                return "An interrupted change couldn't be recovered: " + error.Message;
+            }
         }
     }
 

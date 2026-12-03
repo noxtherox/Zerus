@@ -311,11 +311,11 @@ public sealed class TaskTests : IDisposable
     [Fact]
     public void ValuesAppleWouldWriteDifferentlyAreRefused()
     {
-        Write("""{"tasks":[{"id":"a","rank":1.5,"title":"A"}]}""");
+        Write("""{"tasks":[{"id":"a","rank":0.1,"title":"A"}]}""");
         var task = TaskStore.Load(_root).Tasks[0].Clone();
         task.Title = "B";
-        Assert.Contains("the number 1.5", Assert.Throws<NoteOperationException>(() => Change(new TaskChange.Save(task))).Message, StringComparison.Ordinal);
-        Write("""{"tasks":[{"id":"a","title":"A"}],"été":1}""");
+        Assert.Contains("the number 0.1", Assert.Throws<NoteOperationException>(() => Change(new TaskChange.Save(task))).Message, StringComparison.Ordinal);
+        Write("""{"tasks":[{"id":"a","title":"A"}],"Tasks":1}""");
         Refused(new TaskChange.AddCategory("Home"));
         Write("""{"tasks":[{"id":"a","title":"A"},{"id":"a","title":"A2"}]}""");
         Assert.Empty(TaskStore.Load(_root).Tasks);
