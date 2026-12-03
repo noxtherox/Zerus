@@ -35,6 +35,34 @@ public sealed class ImageInventoryTests : IDisposable
     private void Text(string relative, string text) => Disk(relative, Encoding.UTF8.GetBytes(text));
 
     [Fact]
+    public void PreviewReadsLocalAndDeletedImagesInsideTheVaultOnly()
+    {
+        Text("Work/Plan.md", "# Plan\n![Chart](../assets/chart%20one.png)\n");
+        Disk("assets/chart one.png", Png);
+        Assert.True(ImageLifecycle.CanPreview("assets/x.png"));
+        Assert.False(ImageLifecycle.CanPreview("https://example.com/x.png"));
+        Assert.False(ImageLifecycle.CanPreview(""));
+        Assert.Equal(Png, ImageLifecycle.PreviewBytes(_root, "Work/Plan.md", "../assets/chart%20one.png"));
+        Assert.Throws<NoteOperationException>(() => ImageLifecycle.PreviewBytes(_root, "Work/Plan.md", "https://example.com/x.png"));
+        Assert.Throws<NoteOperationException>(() => ImageLifecycle.PreviewBytes(_root, "Work/Plan.md", "missing.png"));
+        // A file outside the vault is never read.
+        var outside = Path.Combine(Path.GetDirectoryName(_root)!, Path.GetFileName(_root) + "-outside.png");
+        File.WriteAllBytes(outside, Png);
+        try
+        {
+            Assert.Throws<NoteOperationException>(() => ImageLifecycle.PreviewBytes(_root, "Plan.md", "../" + Path.GetFileName(outside)));
+        }
+        finally
+        {
+            File.Delete(outside);
+        }
+        Disk(".trash/assets/old.png", [9, 9]);
+        var deleted = new TrashedImage("id", "old.png", "assets/old.png", ".trash/assets/old.png", "2026-01-01T00:00:00Z", null, null);
+        Assert.Equal([9, 9], ImageLifecycle.PreviewTrashed(_root, deleted));
+        Assert.Throws<NoteOperationException>(() => ImageLifecycle.PreviewTrashed(_root, deleted with { TrashPath = ".trash/assets/none.png" }));
+    }
+
+    [Fact]
     public void ListsVisibleImagesWithTheirNotesAndFlagsUnusedOnes()
     {
         Text("Work/Plan.md", "# Plan\n![Chart](../assets/chart.png)\n[Logo file](assets/logo%20one.png)\n");

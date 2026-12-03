@@ -52,7 +52,8 @@ public sealed class TextRangeTests
     {
         const string note = "```\none\ntwo\n```\n| a | b |\n|---|---|\n| 1 | 2 |\nEnd here\n";
         var document = BlockDocument.Parse(note);
-        Assert.False(document.IsRangeEnd(1));
+        // A table is a range end (a cell position); here it is wholly inside.
+        Assert.True(document.IsRangeEnd(1));
         Assert.Equal("```\ntwo\n```\n| a | b |\n|---|---|\n| 1 | 2 |\nEnd", document.CopyText(0, 4, 2, 3));
         document.DeleteText(0, 4, 2, 3);
         Assert.Equal("```\none\n```\n here\n", document.Serialize());

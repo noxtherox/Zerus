@@ -134,16 +134,16 @@ public sealed class BulkTests : IDisposable
     }
 
     [Fact]
-    public void AlreadyAppliedNotesAreSkippedAndRelationsAreRefused()
+    public void AlreadyAppliedNotesAreSkippedAndRelationsAreOffered()
     {
         Write("P/A.md", "---\nzerus-id: a\nzerus-pinned: true\n---\n# A\n");
         Write(".zerus/properties.json", """{"P":[{"name":"Link","type":"relation","relationMultiple":true}]}""");
         var plan = Plan(Snapshot(), ["P/A.md"], new BulkMutation(Pinned: true));
         Assert.Equal("Already has the requested values.", Assert.Single(plan.Issues).Reason);
         Assert.False(plan.HasChanges);
-        Assert.Empty(Snapshot().CommonProperties(["P/A.md"]));
-        var refused = Plan(Snapshot(), ["P/A.md"], new BulkMutation(Properties: [new BulkPropertyChange("Link", BulkOperation.Clear)]));
-        Assert.Contains("Relation", Assert.Single(refused.Issues).Reason, StringComparison.Ordinal);
+        Assert.Equal("Link", Assert.Single(Snapshot().CommonProperties(["P/A.md"])).Name);
+        var empty = Plan(Snapshot(), ["P/A.md"], new BulkMutation(Properties: [new BulkPropertyChange("Link", BulkOperation.Clear)]));
+        Assert.Equal("Already has the requested values.", Assert.Single(empty.Issues).Reason);
     }
 
     [Fact]

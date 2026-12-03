@@ -6,8 +6,9 @@ using Zerus.Core;
 
 namespace Zerus.App.Editor;
 
-/// <summary>A decoded image preview and its size in pixels.</summary>
-internal sealed record NoteImage(BitmapImage Bitmap, int PixelWidth, int PixelHeight);
+/// <summary>A decoded image preview (a bitmap, or an SVG drawn at its
+/// natural size) and its size in pixels.</summary>
+internal sealed record NoteImage(Microsoft.UI.Xaml.Media.ImageSource Bitmap, int PixelWidth, int PixelHeight);
 
 /// <summary>
 /// Loads vault images for inline previews. Bytes are read off the UI thread
@@ -69,12 +70,8 @@ internal static class NoteImages
             {
                 return null;
             }
-            using var stream = new InMemoryRandomAccessStream();
-            await stream.WriteAsync(bytes.AsBuffer());
-            stream.Seek(0);
-            var bitmap = new BitmapImage();
-            await bitmap.SetSourceAsync(stream);
-            var image = new NoteImage(bitmap, bitmap.PixelWidth, bitmap.PixelHeight);
+            var image = await DecodeAsync(bytes);
+            if (image is null) return null;
             Cache[path] = (modified, image);
             Touch(path);
             while (Recent.Count > CacheSize)
@@ -88,6 +85,27 @@ internal static class NoteImages
         {
             return null;
         }
+    }
+
+    /// <summary>Decodes image bytes: SVG (MacImagePixels.decode; sized from its
+    /// width/height or viewBox, within the image limits) or a bitmap. Null when
+    /// it can't be decoded.</summary>
+    internal static async Task<NoteImage?> DecodeAsync(byte[] bytes)
+    {
+        using var stream = new InMemoryRandomAccessStream();
+        await stream.WriteAsync(bytes.AsBuffer());
+        stream.Seek(0);
+        if (Zerus.Core.Editing.SvgImage.IsSvg(bytes))
+        {
+            if (Zerus.Core.Editing.SvgImage.Size(bytes) is not var (width, height)) return null;
+            var svg = new SvgImageSource { RasterizePixelWidth = width, RasterizePixelHeight = height };
+            return await svg.SetSourceAsync(stream) == SvgImageSourceLoadStatus.Success
+                ? new NoteImage(svg, (int)width, (int)height)
+                : null;
+        }
+        var bitmap = new BitmapImage();
+        await bitmap.SetSourceAsync(stream);
+        return new NoteImage(bitmap, bitmap.PixelWidth, bitmap.PixelHeight);
     }
 
     private static void Touch(string path)

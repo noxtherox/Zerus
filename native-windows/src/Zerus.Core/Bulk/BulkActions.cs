@@ -1,3 +1,5 @@
+using Zerus.Core.Properties;
+
 namespace Zerus.Core.Bulk;
 
 /// <summary><c>NativeBulkIssue</c>.</summary>
@@ -81,11 +83,27 @@ public sealed class BulkSnapshot
 
     internal BulkPlan Transition(Guid id, bool undo, DateTimeOffset now) => new BulkPlanner(this, now, () => Guid.NewGuid().ToString("D")).Transition(id, undo);
 
+    /// <summary>Notes a bulk relation change can link (MacBulkEditor): live
+    /// notes in the relation's target folder, the selected notes excluded,
+    /// each with the <c>zerus:id|Title</c> (or <c>path|Title</c>) reference
+    /// the picker writes.</summary>
+    public List<(string Path, string Title, string Reference)> RelationCandidates(BulkDefinition field, IReadOnlyList<string> selected)
+    {
+        ArgumentNullException.ThrowIfNull(field);
+        var excluded = selected.ToHashSet(StringComparer.Ordinal);
+        return Notes
+            .Where(note => !note.Trashed && !note.Path.StartsWith(".zerus/", StringComparison.Ordinal) && !excluded.Contains(note.Path)
+                && (field.RelationTypeKey is not { Length: > 0 } key || AppleSchema.Owner(note) is var owner && (owner == key || owner.StartsWith(key + "/", StringComparison.Ordinal))))
+            .OrderBy(note => note.Title, StringComparer.CurrentCultureIgnoreCase)
+            .Select(note => (note.Path, note.Title, (note.StableId is { } id ? "zerus:" + id : note.Path) + "|" + note.Title))
+            .ToList();
+    }
+
     /// <summary>
     /// <c>commonProperties</c>: definitions every selected note shares (same
     /// type, multiplicity and relation settings; list choices intersected).
-    /// Relations are left out on Windows: their paired-link maintenance is
-    /// not ported to bulk changes yet.
+    /// Relations are included: their paired inverse fields change in the
+    /// same transaction (<c>NativeRelationSnapshot</c> planner).
     /// </summary>
     public List<BulkDefinition> CommonProperties(IReadOnlyList<string> paths)
     {
@@ -98,7 +116,7 @@ public sealed class BulkSnapshot
         var result = new List<BulkDefinition>();
         foreach (var candidate in effective[0])
         {
-            if (candidate.Hidden || candidate.Type is PropertyType.Unsupported or PropertyType.Relation || candidate.Id.StartsWith("zerus-", StringComparison.Ordinal))
+            if (candidate.Hidden || candidate.Type is PropertyType.Unsupported || candidate.Id.StartsWith("zerus-", StringComparison.Ordinal))
             {
                 continue;
             }
@@ -122,9 +140,9 @@ public sealed class BulkSnapshot
 /// Archive, Unarchive and property changes across notes, recorded in
 /// <c>.zerus/native-bulk-history.json</c> for field-wise Undo and Redo in
 /// Organization history. Plans are applied as one Apple-format
-/// transaction. Relation properties are refused here (their paired-link
-/// maintenance is not ported to bulk changes yet); records holding relation
-/// fields are kept and their relation fields reported as skipped.
+/// transaction. Relation fields go through the two-sided relation planner,
+/// so each paired inverse (and any definition it needs) changes with them,
+/// and their receipts undo and redo like the Apple apps'.
 /// </summary>
 public static class BulkActions
 {
@@ -146,9 +164,14 @@ public static class BulkActions
 
 internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Func<string> newId)
 {
-    private const string Relations = "Relation properties can be changed in bulk with Zerus on Mac or iPhone for now.";
     private List<AppleNote> _notes = [.. snapshot.Notes];
     private HashSet<string> _reads = new(StringComparer.Ordinal);
+    // The definitions as the batch changes them (relation inverses can add or pair definitions).
+    private string? _schemaText = snapshot.Schema.Bytes is { } bytes ? NoteEdit.Utf8.GetString(bytes) : null;
+    private bool _schemaChanged;
+    private BulkSchema? _schema;
+
+    private BulkSchema Schema => _schema ??= _schemaChanged ? new BulkSchema(_schemaText is null ? null : NoteEdit.Utf8.GetBytes(_schemaText)) : snapshot.Schema;
     private readonly List<BulkIssue> _issues = [];
     private readonly Dictionary<string, List<string>> _changed = new(StringComparer.Ordinal);
 
@@ -166,11 +189,63 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
     private static bool Eligible(AppleNote note) =>
         !note.Path.StartsWith(".zerus/", StringComparison.Ordinal) || (!note.Path.StartsWith(".zerus/links/", StringComparison.Ordinal) && note.Property("zerus-file-id") is not null);
 
-    private void Set(string path, string name, BulkValue? value)
+    private void Set(string path, string name, BulkValue? value, bool relation, bool restoringUnresolved = false)
     {
         var index = _notes.FindIndex(note => note.Path == path);
         _reads.Add(path);
-        _notes[index] = _notes[index].WithContent(_notes[index].Frontmatter.Setting(name, value?.Apple));
+        if (!relation)
+        {
+            _notes[index] = _notes[index].WithContent(_notes[index].Frontmatter.Setting(name, value?.Apple));
+            return;
+        }
+        // NativeBulkPlanner.set: the relation planner rewrites this field and
+        // every paired inverse; definitions it creates or pairs are kept.
+        var schemaObject = SchemaJson.Parse(_schemaText);
+        var view = new NoteMoves.RelationView(_notes, schemaObject, path, name);
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        var unresolved = new HashSet<string>(StringComparer.Ordinal);
+        var oldReferences = view.References();
+        foreach (var reference in value?.Selections ?? [])
+        {
+            var matches = view.Matches(reference);
+            if (matches.Count == 1 && !matches[0].Trashed && matches[0].Path != path) paths.Add(matches[0].Path);
+            else if (restoringUnresolved || oldReferences.Contains(reference)) unresolved.Add(reference);
+            else throw new NoteOperationException("A requested relation target is missing or ambiguous.");
+        }
+        var retained = unresolved.Intersect(view.Selection().Unresolved).ToHashSet(StringComparer.Ordinal);
+        var planner = new NoteMoves.RelationPlanner(view, () => newId().ToLowerInvariant());
+        planner.Plan(paths, retained, preserving: false);
+        foreach (var changed in planner.Reads)
+        {
+            var at = _notes.FindIndex(note => note.Path == changed);
+            if (at < 0) continue;
+            _reads.Add(changed);
+            _notes[at] = planner.Notes[changed];
+        }
+        if (planner.Reads.Count > 0)
+        {
+            var schema = schemaObject is null && planner.Schemas.Count == 0 ? null : planner.Schemas;
+            var text = SchemaJson.Result(_schemaText, schema, dropEmptyWhenAbsent: true);
+            if (!string.Equals(text, _schemaText, StringComparison.Ordinal))
+            {
+                _schemaText = text;
+                _schemaChanged = true;
+                _schema = null;
+            }
+        }
+        // A receipt can bring back a dangling reference the picker cannot
+        // create; it never creates a missing note or invents an inverse.
+        var extra = (value?.Selections ?? []).Where(reference => unresolved.Contains(reference) && !retained.Contains(reference)).ToList();
+        if (extra.Count > 0)
+        {
+            var definition = Schema.Effective(path).First(item => item.Id.Equals(name, StringComparison.OrdinalIgnoreCase));
+            var references = AppleSchema.Values(_notes[index], name).Concat(extra).ToList();
+            if (!definition.RelationMultiple && references.Count > 1)
+            {
+                throw new NoteOperationException("This relation now allows only one note; its previous references were not restored.");
+            }
+            _notes[index] = _notes[index].WithContent(_notes[index].Frontmatter.Setting(name, definition.RelationMultiple ? AppleValue.FromList(references) : AppleValue.FromText(references[0])));
+        }
     }
 
     private static BulkValue? Value(AppleNote note, string name)
@@ -182,10 +257,52 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
         return entry.Value is { } value ? BulkValue.From(value) : throw new NoteOperationException($"{name} has a complex or duplicate value and was left unchanged.");
     }
 
-    private static string Key(string reference) => reference.ToLowerInvariant();
-
-    private static (BulkValue? Value, List<string> Delta) Updated(BulkValue? before, BulkPropertyChange change)
+    /// <summary>A relation reference keys by the note it resolves to (stable
+    /// id, else path); other values case-insensitively.</summary>
+    private string Key(string reference, bool relation)
     {
+        if (relation && _notes.Count > 0)
+        {
+            var matches = AppleSchema.Matches(reference, _notes);
+            if (matches.Count == 1)
+            {
+                return matches[0].StableId is { } id ? "id:" + id : "path:" + matches[0].Path;
+            }
+        }
+        return reference.ToLowerInvariant();
+    }
+
+    private bool Equivalent(BulkValue? left, BulkValue? right, bool relation)
+    {
+        if (!relation) return BulkValue.Same(left, right);
+        return (left?.Selections ?? []).Select(item => Key(item, true)).ToHashSet(StringComparer.Ordinal)
+            .SetEquals((right?.Selections ?? []).Select(item => Key(item, true)));
+    }
+
+    /// <summary>Relation references rewritten to stable <c>zerus:id|Title</c>
+    /// links (the target gains an id when it has none).</summary>
+    private BulkValue? Canonical(BulkValue? value)
+    {
+        if (value is null) return null;
+        var references = value.Selections.Select(reference =>
+        {
+            var found = AppleSchema.Matches(reference, _notes);
+            if (found.Count != 1) return reference;
+            var target = found[0];
+            var (identified, stable) = NoteMoves.RelationReference(target, _notes, () => newId().ToLowerInvariant());
+            if (identified.Content != target.Content)
+            {
+                _notes[_notes.FindIndex(note => note.Path == target.Path)] = identified;
+                _reads.Add(target.Path);
+            }
+            return stable;
+        }).ToList();
+        return value.Kind == BulkValueKind.List ? BulkValue.FromList(references) : BulkValue.FromText(references.FirstOrDefault() ?? string.Empty);
+    }
+
+    private (BulkValue? Value, List<string> Delta) Updated(BulkValue? before, BulkPropertyChange change, bool relation)
+    {
+        string Key(string reference) => this.Key(reference, relation);
         switch (change.Operation)
         {
             case BulkOperation.Clear:
@@ -241,6 +358,7 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
         {
             var oldNotes = _notes.ToList();
             var oldReads = _reads.ToHashSet(StringComparer.Ordinal);
+            var oldSchema = (_schemaText, _schemaChanged, _schema);
             try
             {
                 var original = Note(snapshot.Notes.FirstOrDefault(note => note.Path == path), path);
@@ -264,20 +382,17 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
                 foreach (var change in mutation.Changes)
                 {
                     if (change.Id.StartsWith("zerus-", StringComparison.Ordinal)
-                        || snapshot.Schema.Effective(original.Path).FirstOrDefault(definition => definition.Id == change.Id) is not { } definition)
+                        || Schema.Effective(original.Path).FirstOrDefault(definition => definition.Id == change.Id) is not { } definition)
                     {
                         throw new NoteOperationException($"{change.Name} is not defined for this note.");
                     }
-                    if (definition.Type == PropertyType.Relation)
-                    {
-                        throw new NoteOperationException(Relations);
-                    }
                     Validate(change, definition);
                     var before = Value(original, definition.Name);
-                    var (after, delta) = Updated(before, change);
-                    if (!BulkValue.Same(before, after))
+                    var relation = definition.Type == PropertyType.Relation;
+                    var (after, delta) = Updated(before, change, relation);
+                    if (!Equivalent(before, after, relation))
                     {
-                        fields.Add(new BulkField { Name = definition.Name, Before = before, After = after, Operation = change.Operation, Delta = delta, DefinitionKey = definition.Key() });
+                        fields.Add(new BulkField { Name = definition.Name, Before = before, After = after, Operation = change.Operation, Delta = delta, Relation = relation, DefinitionKey = definition.Key() });
                     }
                 }
                 if (fields.Count == 0)
@@ -290,13 +405,22 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
                 _reads.Add(original.Path);
                 foreach (var field in fields)
                 {
-                    Set(original.Path, field.Name, field.After);
+                    Set(original.Path, field.Name, field.After, field.Relation);
                 }
+                // A previous selected note can already have changed this note's
+                // inverse: the receipt keeps the pre-batch value, so Undo
+                // restores the original graph, not that intermediate state.
                 var saved = _notes.First(note => note.Path == original.Path);
                 var initial = snapshot.Notes.First(note => note.Path == original.Path);
                 fields = fields.Select(field => new BulkField
                 {
-                    Name = field.Name, Before = Value(initial, field.Name), After = Value(saved, field.Name), Operation = field.Operation, Delta = field.Delta, DefinitionKey = field.DefinitionKey,
+                    Name = field.Name,
+                    Before = field.Relation ? Canonical(Value(initial, field.Name)) : Value(initial, field.Name),
+                    After = Value(saved, field.Name),
+                    Operation = field.Operation,
+                    Delta = field.Relation ? Canonical(BulkValue.FromList(field.Delta))?.Selections.ToList() ?? [] : field.Delta,
+                    Relation = field.Relation,
+                    DefinitionKey = field.DefinitionKey,
                 }).ToList();
                 entries.Add(new BulkEntry { StableId = saved.StableId!, Title = original.Title, Fields = fields });
                 _changed[original.Path] = fields.Select(field => BulkActions.Display(field.Name)).ToList();
@@ -305,9 +429,25 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
             {
                 _notes = oldNotes;
                 _reads = oldReads;
+                (_schemaText, _schemaChanged, _schema) = oldSchema;
                 _issues.Add(new BulkIssue(path, error.Message));
             }
         }
+        // Later inverse updates can also change an earlier selected note:
+        // record each field's final value after the whole batch is planned.
+        entries = entries.Select(entry =>
+        {
+            var saved = _notes.First(note => note.StableId == entry.StableId);
+            return new BulkEntry
+            {
+                StableId = entry.StableId,
+                Title = entry.Title,
+                Fields = entry.Fields.Select(field => new BulkField
+                {
+                    Name = field.Name, Before = field.Before, After = Value(saved, field.Name), Operation = field.Operation, Delta = field.Delta, Relation = field.Relation, DefinitionKey = field.DefinitionKey,
+                }).ToList(),
+            };
+        }).ToList();
         var records = snapshot.Records.Select(record => record.Copy()).ToList();
         if (entries.Count > 0)
         {
@@ -330,12 +470,9 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
                 }
                 var oldNotes = _notes.ToList();
                 var oldReads = _reads.ToHashSet(StringComparer.Ordinal);
+                var oldSchema = (_schemaText, _schemaChanged, _schema);
                 try
                 {
-                    if (field.Relation)
-                    {
-                        throw new NoteOperationException(Relations);
-                    }
                     var matches = _notes.Where(note => note.StableId == entry.StableId).ToList();
                     if (matches.Count != 1 || matches[0] is not { Trashed: false } note || !Eligible(note))
                     {
@@ -351,10 +488,10 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
                         }
                         var shouldAdd = (field.Operation == BulkOperation.Add) != undo;
                         var values = current?.Selections ?? [];
-                        var keys = field.Delta.Select(Key).ToHashSet(StringComparer.Ordinal);
+                        var keys = field.Delta.Select(item => Key(item, field.Relation)).ToHashSet(StringComparer.Ordinal);
                         var next = shouldAdd
-                            ? values.Concat(field.Delta.Where(value => !values.Any(existing => Key(existing) == Key(value)))).ToList()
-                            : values.Where(value => !keys.Contains(Key(value))).ToList();
+                            ? values.Concat(field.Delta.Where(value => !values.Any(existing => Key(existing, field.Relation) == Key(value, field.Relation)))).ToList()
+                            : values.Where(value => !keys.Contains(Key(value, field.Relation))).ToList();
                         target = next.Count == 0 && target is null ? null : BulkValue.FromList(next);
                     }
                     else
@@ -362,14 +499,14 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
                         var expected = undo ? field.After : field.Before;
                         var initial = snapshot.Notes.First(item => item.StableId == entry.StableId);
                         var observed = record.BoundaryVersion == 1 ? Value(initial, field.Name) : current;
-                        if (!BulkValue.Same(observed, expected) && !BulkValue.Same(observed, target))
+                        if (!Equivalent(observed, expected, field.Relation) && !Equivalent(observed, target, field.Relation))
                         {
                             throw new NoteOperationException($"{BulkActions.Display(field.Name)} changed later and was not overwritten.");
                         }
                     }
                     if (!field.Name.StartsWith("zerus-", StringComparison.Ordinal))
                     {
-                        if (snapshot.Schema.Effective(note.Path).FirstOrDefault(definition => definition.Id.Equals(field.Name, StringComparison.OrdinalIgnoreCase)) is not { } definition
+                        if (Schema.Effective(note.Path).FirstOrDefault(definition => definition.Id.Equals(field.Name, StringComparison.OrdinalIgnoreCase)) is not { } definition
                             || (definition.Type == PropertyType.Relation) != field.Relation)
                         {
                             throw new NoteOperationException("The property definition changed. Review it before undoing this action.");
@@ -383,7 +520,7 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
                             // Existing values may predate the current picker's
                             // normalization. Only Undo may restore that exact
                             // prior value under its unchanged definition.
-                            if (!undo || field.Operation is not (BulkOperation.Set or BulkOperation.Clear) || definition.Hidden || definition.Type == PropertyType.Unsupported
+                            if (!undo || field.Relation || field.Operation is not (BulkOperation.Set or BulkOperation.Clear) || definition.Hidden || definition.Type == PropertyType.Unsupported
                                 || !BulkValue.Same(target, field.Before) || field.DefinitionKey is not { } key)
                             {
                                 throw;
@@ -399,13 +536,13 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
                             }
                         }
                     }
-                    if (BulkValue.Same(current, target))
+                    if (Equivalent(current, target, field.Relation))
                     {
                         _reads.Add(note.Path);
                     }
                     else
                     {
-                        Set(note.Path, field.Name, target);
+                        Set(note.Path, field.Name, target, field.Relation, restoringUnresolved: true);
                     }
                     field.Applied = !undo;
                     if (!_changed.TryGetValue(note.Path, out var list))
@@ -418,6 +555,7 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
                 {
                     _notes = oldNotes;
                     _reads = oldReads;
+                    (_schemaText, _schemaChanged, _schema) = oldSchema;
                     _issues.Add(new BulkIssue(entry.Title, error.Message));
                 }
             }
@@ -431,7 +569,8 @@ internal sealed class BulkPlanner(BulkSnapshot snapshot, DateTimeOffset now, Fun
             path,
             snapshot.Notes.FirstOrDefault(note => note.Path == path) is { } before ? NoteEdit.Utf8.GetBytes(before.Content) : null,
             _notes.FirstOrDefault(note => note.Path == path) is { } after ? NoteEdit.Utf8.GetBytes(after.Content) : null)).ToList();
-        changes.Add(new FileChange(PropertyEditing.SchemaPath, snapshot.Schema.Bytes, snapshot.Schema.Bytes));
+        changes.Add(new FileChange(PropertyEditing.SchemaPath, snapshot.Schema.Bytes,
+            _schemaChanged ? (_schemaText is null ? null : NoteEdit.Utf8.GetBytes(_schemaText)) : snapshot.Schema.Bytes));
         var cutoff = now.AddDays(-90);
         var retained = records.Where(record => record.Date >= cutoff).Take(10).ToList();
         if (_changed.Count > 0)

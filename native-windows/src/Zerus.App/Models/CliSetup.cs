@@ -120,7 +120,7 @@ internal static class CliSetup
     {
         try
         {
-            var registry = Registry.Load(Registry.DefaultPath());
+            var registry = Registry.Load(RegistryPath);
             var manifest = Vault.ReadManifest(root);
             var full = Path.GetFullPath(root);
             var record = registry.Vaults.FirstOrDefault(vault => (manifest is not null && vault.Id == manifest.VaultId)
@@ -133,19 +133,43 @@ internal static class CliSetup
         }
     }
 
-    /// <summary>Registers (or renames) the vault in vaults.json, creating its
-    /// <c>.zerus/vault.json</c> identity if needed, optionally as the default.</summary>
-    public static void RegisterVault(string root, string name, bool makeDefault)
+    /// <summary>The CLI's vault list. UI tests never touch the real
+    /// <c>%APPDATA%\zerus\vaults.json</c>: they use <c>ZERUS_TEST_VAULTS_FILE</c>,
+    /// else <c>vaults.json</c> in the scratch CLI home.</summary>
+    public static string RegistryPath => !App.Automation ? Registry.DefaultPath()
+        : Environment.GetEnvironmentVariable("ZERUS_TEST_VAULTS_FILE") is { Length: > 0 } test ? test
+        : Path.Combine(TestHome!, "vaults.json");
+
+    /// <summary>A reviewed registration and the registry bytes it was planned
+    /// from, so a registry changed meanwhile is never overwritten.</summary>
+    internal sealed record RegistrationReview(VaultRegistrationPlan Plan, string Root, byte[]? Before);
+
+    private static byte[]? ReadRegistryBytes(string path) => File.Exists(path) ? File.ReadAllBytes(path) : null;
+
+    /// <summary>Works out what registering the vault changes (MacWorkspace.prepareCLIRegistration); writes nothing.</summary>
+    public static RegistrationReview PrepareRegistration(string root, string name, bool makeDefault)
     {
-        name = name.Trim();
-        if (name.Length == 0) throw new NoteOperationException("Enter a name for this vault.");
-        var manifest = Vault.LoadOrCreateManifest(root);
-        var path = Registry.DefaultPath();
+        var path = RegistryPath;
+        var before = ReadRegistryBytes(path);
         var registry = Registry.Load(path);
-        var full = Path.GetFullPath(root);
-        registry.Vaults.RemoveAll(vault => vault.Id == manifest.VaultId);
-        registry.Vaults.Add(new VaultRecord { Id = manifest.VaultId, Name = name, Path = full });
-        if (makeDefault || registry.DefaultVaultId is null) registry.DefaultVaultId = manifest.VaultId;
+        var plan = VaultRegistration.Plan(registry, path, root, Vault.ReadManifest(root)?.VaultId, name, makeDefault);
+        return new RegistrationReview(plan, root, before);
+    }
+
+    /// <summary>Registers (or renames) the reviewed vault in vaults.json,
+    /// creating its <c>.zerus/vault.json</c> identity if needed.</summary>
+    public static void CommitRegistration(RegistrationReview review)
+    {
+        var path = review.Plan.RegistryPath;
+        var current = ReadRegistryBytes(path);
+        var manifestId = Vault.ReadManifest(review.Root)?.VaultId;
+        if (!(current ?? []).AsSpan().SequenceEqual(review.Before ?? []) || (current is null) != (review.Before is null) || manifestId != review.Plan.VaultId)
+        {
+            throw new RegistryException("The CLI vaults.json registry changed after review. Refresh and register again; nothing was replaced.");
+        }
+        var manifest = Vault.LoadOrCreateManifest(review.Root);
+        var registry = Registry.Load(path);
+        VaultRegistration.Apply(registry, review.Plan, manifest.VaultId);
         Registry.Save(path, registry);
     }
 }

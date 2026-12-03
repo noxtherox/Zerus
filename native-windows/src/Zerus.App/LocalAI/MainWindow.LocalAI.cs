@@ -79,6 +79,7 @@ public sealed partial class MainWindow
         }
         // The header grid is known only once the note header has loaded.
         NoteMenuButton.Loaded += AddLocalAIButton;
+        StartLocalAIIndexing();
     }
 
     private void AddLocalAIButton(object sender, RoutedEventArgs e)
@@ -291,7 +292,7 @@ public sealed partial class MainWindow
         void Review(string after)
         {
             body.Children.Clear();
-            Caption("Review the change. Apply saves it to the note; Undo puts the previous text back.");
+            Caption("Review the change. Apply puts it in the note; Ctrl+Z undoes it.");
             var grid = new Grid { ColumnSpacing = 8 };
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -311,6 +312,16 @@ public sealed partial class MainWindow
         async Task ApplyAsync(string after, string done)
         {
             if (session is null) return;
+            // Text edits go into the open editor as one Ctrl+Z step ("AI Edit"),
+            // like the Mac; property changes (frontmatter) are written to the file.
+            if (kind != LocalAIKind.Properties && ReferenceEquals(session, _session) && Editor.ReplaceWithAIEdit(content, after))
+            {
+                await session.SaveAsync();
+                UpdateSaveStatus();
+                dialog.Hide();
+                ShowStatus(InfoBarSeverity.Success, AITitle(kind), "Changes applied. Press Ctrl+Z to undo them.");
+                return;
+            }
             Running("Saving…");
             var issue = await WriteLocalAIAsync(session, library, content, after);
             if (issue is not null)
@@ -522,8 +533,8 @@ public sealed partial class MainWindow
         AskOrExplain(query);
     }
 
-    /// <summary>The notes most relevant to <paramref name="question"/> (keyword
-    /// search; the Mac also uses its semantic index), trimmed to fit the model.</summary>
+    /// <summary>Keyword fallback for Ask when the vault index finds nothing:
+    /// the notes most relevant to <paramref name="question"/>, trimmed to fit the model.</summary>
     private List<LocalAIAskSource> AskSources(VaultLibrary library, string question)
     {
         if (_searchIndexStale || _searchIndexedRoot != library.Root) _search.Rebuild(library.All);
@@ -607,7 +618,7 @@ public sealed partial class MainWindow
             dialog.IsPrimaryButtonEnabled = false;
             try
             {
-                var sources = AskSources(library, text);
+                var sources = await AskSourcesAsync(library, text, work.Token);
                 var intent = await pipelines.RouteAsync(text, work.Token);
                 turn.Children.Remove(progress);
                 switch (intent)

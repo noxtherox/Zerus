@@ -76,6 +76,15 @@ internal sealed partial class EditBox
             if (SelectionLength == 0) return;
             CopySource();
             var start = SelectionStart;
+            if (HideMarkers)
+            {
+                // Formatting cut by the selection stays closed on each side (the Mac's text view).
+                var text = Text;
+                var left = InlineMarkdown.Slice(text, 0, start);
+                Text = left + InlineMarkdown.Slice(text, Math.Min(text.Length, start + SelectionLength), text.Length);
+                Select(left.Length, 0);
+                return;
+            }
             Text = Text.Remove(start, SelectionLength);
             Select(start, 0);
         };
@@ -107,6 +116,9 @@ internal sealed partial class EditBox
     /// <summary>Hide Markdown syntax outside the caret's formatted stretch.</summary>
     public bool HideMarkers { get; set; }
 
+    /// <summary>Adds the Zerus fragment and rich forms to a copy (NoteEditor.AddFragment).</summary>
+    public Action<Windows.ApplicationModel.DataTransfer.DataPackage, string>? Enrich { get; set; }
+
     /// <summary>Spans for the current text, from the owning block.</summary>
     public Func<string, IReadOnlyList<EditSpan>>? Spans { get; set; }
 
@@ -133,7 +145,13 @@ internal sealed partial class EditBox
         set
         {
             value = value.Replace("\r\n", "\r", StringComparison.Ordinal).Replace('\n', '\r');
-            if (value == Text) return;
+            if (value == Text)
+            {
+                // An empty block loads as no change; the next text set is an edit
+                // (Insert image into an empty line was otherwise lost).
+                _text ??= value;
+                return;
+            }
             // The first text is the block as loaded, not an edit.
             _text ??= value;
             Control.Document.SetText(TextSetOptions.None, value);
@@ -176,9 +194,16 @@ internal sealed partial class EditBox
         return new Rect(trailingEdge ? rect.Right : rect.Left, rect.Top, 0, rect.Height);
     }
 
-    private void OnTextChanged(object sender, RoutedEventArgs e)
+    /// <summary>Reports a programmatic text change now: a RichEditBox that
+    /// was just created and isn't loaded yet may never raise TextChanged for it
+    /// (Insert image into a line that wasn't being edited). A later event for
+    /// the same text is ignored.</summary>
+    public void NotifyChanged() => OnTextChanged(Control, null);
+
+    private void OnTextChanged(object sender, RoutedEventArgs? e)
     {
         var text = Text;
+        NoteEditor.DebugReport("DBG EditBox changed text=" + text + " _text=" + _text);
         // Formatting also raises TextChanged; only text changes count.
         if (text == _text) return;
         _text = text;
@@ -314,7 +339,15 @@ internal sealed partial class EditBox
     {
         if (SelectionLength == 0) return;
         var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-        package.SetText(SelectedText.Replace("\r", "\r\n", StringComparison.Ordinal));
+        // Formatting or a link cut by the selection keeps its markers around the
+        // selected part, as the Mac copies it (InlineMarkdown.Slice).
+        var text = Text;
+        var markdown = HideMarkers
+            ? InlineMarkdown.Slice(text, SelectionStart, Math.Min(text.Length, SelectionStart + SelectionLength))
+            : SelectedText;
+        markdown = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        package.SetText(markdown.Replace("\n", "\r\n", StringComparison.Ordinal));
+        if (HideMarkers) Enrich?.Invoke(package, markdown);
         try
         {
             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);

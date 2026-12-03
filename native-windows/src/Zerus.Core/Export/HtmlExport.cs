@@ -28,6 +28,9 @@ internal static class HtmlExport
         return html.ToString();
     }
 
+    /// <summary>The body markup alone (the clipboard's HTML: ClipboardExport).</summary>
+    public static string Fragment(ExportDocument document) => Blocks(document, document.Blocks, print: false);
+
     private static string E(string value) => NoteExport.Escape(value);
 
     private static string Inline(ExportDocument document, IEnumerable<ExportRun> runs, bool print) => string.Concat(runs.Select(run =>

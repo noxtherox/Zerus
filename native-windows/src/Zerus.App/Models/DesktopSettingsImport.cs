@@ -18,7 +18,52 @@ internal static class DesktopSettingsImport
 
     private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
 
-    public static Result Apply(byte[] bytes, AppSettings settings)
+    /// <summary>A validated export (MacDesktopSettingsSnapshot), not yet applied.</summary>
+    public sealed record Snapshot(
+        string DateFormat, int InterfaceZoom, int NoteWidth, string NoteAlignment, string Appearance,
+        Dictionary<string, string> LightTheme, Dictionary<string, string> DarkTheme, List<SavedTheme> SavedThemes,
+        bool NoteLinkShortcuts, bool CodeBlocks, string? VaultName, string? DefaultFolder, VaultPreferences? Vault);
+
+    public static Result Apply(byte[] bytes, AppSettings settings) => Apply(Read(bytes), settings);
+
+    /// <summary>One reviewed value: its label and what it will be set to.</summary>
+    public readonly record struct ReviewItem(string Label, string Value);
+
+    /// <summary>Everything applying <paramref name="snapshot"/> changes, worded
+    /// like MacDesktopSettingsImportView (palettes are listed separately).</summary>
+    public static List<ReviewItem> Review(Snapshot snapshot)
+    {
+        static string OnOff(bool value) => value ? "On" : "Off";
+        static string Title(string value) => value.Length == 0 ? value : char.ToUpperInvariant(value[0]) + value[1..];
+        return
+        [
+            new("Appearance", Title(snapshot.Appearance)),
+            new("Date format", snapshot.DateFormat),
+            new("Interface zoom", snapshot.InterfaceZoom + "%"),
+            new("Writing width", snapshot.NoteWidth + "%"),
+            new("Column alignment", Title(snapshot.NoteAlignment)),
+            new("Code blocks", OnOff(snapshot.CodeBlocks)),
+            new("Note link shortcuts", OnOff(snapshot.NoteLinkShortcuts)),
+        ];
+    }
+
+    /// <summary>The vault preferences to review, or null when the export has none.</summary>
+    public static List<ReviewItem>? VaultReview(Snapshot snapshot)
+    {
+        if (snapshot.Vault is not { } vault) return null;
+        static string List(IReadOnlyList<string> folders) => folders.Count == 0 ? "None" : string.Join(", ", folders);
+        var items = new List<ReviewItem>
+        {
+            new("Default folder", string.IsNullOrEmpty(snapshot.DefaultFolder) ? "Automatic" : snapshot.DefaultFolder),
+            new("Folder order", List(vault.FolderOrder)),
+            new("Keep open", List(vault.KeptOpenFolders)),
+        };
+        if (vault.HideSubtypeNotes is { } hide) items.Add(new("Hide subtype notes", hide ? "On" : "Off"));
+        return items;
+    }
+
+    /// <summary>Validates an export without changing anything.</summary>
+    public static Snapshot Read(byte[] bytes)
     {
         if (bytes.Length > 256 * 1024) throw new InvalidDataException("Choose a desktop settings export smaller than 256 KB.");
         // Exports saved by Windows editors may start with a UTF-8 byte order mark.
@@ -47,9 +92,11 @@ internal static class DesktopSettingsImport
         var linkShortcuts = s.GetProperty("noteLinkShortcuts").GetBoolean();
         var codeBlocks = s.GetProperty("codeBlocks").GetBoolean();
         string? defaultFolder = null;
+        string? vaultName = null;
         VaultPreferences? vaultPreferences = null;
         if (root.TryGetProperty("vault", out var vault) && vault.ValueKind == JsonValueKind.Object)
         {
+            vaultName = vault.TryGetProperty("name", out var named) && named.ValueKind == JsonValueKind.String ? named.GetString() : null;
             defaultFolder = String(vault, "defaultNoteFolder");
             if (defaultFolder.Length > 0 && Zerus.Core.NoteOperations.ValidFolder(defaultFolder) is null)
             {
@@ -65,19 +112,26 @@ internal static class DesktopSettingsImport
                 : null;
             vaultPreferences = new VaultPreferences(Folders(vault, "folderOrder"), Folders(vault, "keptOpenFolders"), hideSubtypes);
         }
+        return new Snapshot(dateFormat, zoom, width, alignment, appearance, light, dark, saved, linkShortcuts, codeBlocks, vaultName, defaultFolder, vaultPreferences);
+    }
 
-        settings.DateFormat = dateFormat;
-        settings.NoteWidth = width;
-        settings.NoteAlignment = alignment;
-        settings.Appearance = appearance;
-        settings.LightPalette = light;
-        settings.DarkPalette = dark;
-        settings.NoteLinkShortcuts = linkShortcuts;
-        settings.CodeBlocks = codeBlocks;
-        settings.InterfaceZoom = zoom;
-        ThemeLibrary.Merge(saved);
+    /// <summary>Applies a validated export's app preferences; the caller
+    /// applies <see cref="Result.DefaultFolder"/> and <see cref="Result.Vault"/>
+    /// to the open vault.</summary>
+    public static Result Apply(Snapshot snapshot, AppSettings settings)
+    {
+        settings.DateFormat = snapshot.DateFormat;
+        settings.NoteWidth = snapshot.NoteWidth;
+        settings.NoteAlignment = snapshot.NoteAlignment;
+        settings.Appearance = snapshot.Appearance;
+        settings.LightPalette = new(snapshot.LightTheme);
+        settings.DarkPalette = new(snapshot.DarkTheme);
+        settings.NoteLinkShortcuts = snapshot.NoteLinkShortcuts;
+        settings.CodeBlocks = snapshot.CodeBlocks;
+        settings.InterfaceZoom = snapshot.InterfaceZoom;
+        ThemeLibrary.Merge(snapshot.SavedThemes);
         settings.Apply();
-        return new Result((string[])["Date format", "Interface zoom", "Writing width and alignment", "Note link shortcuts", "Appearance", "Light and dark palettes", "Saved themes"], [], string.IsNullOrEmpty(defaultFolder) ? null : defaultFolder, vaultPreferences);
+        return new Result((string[])["Date format", "Interface zoom", "Writing width and alignment", "Note link shortcuts", "Appearance", "Light and dark palettes", "Saved themes"], [], string.IsNullOrEmpty(snapshot.DefaultFolder) ? null : snapshot.DefaultFolder, snapshot.Vault);
     }
 
     /// <summary>A folder list: at most 2000 vault-relative folders of at most

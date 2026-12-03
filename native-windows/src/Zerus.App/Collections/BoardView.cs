@@ -14,15 +14,19 @@ namespace Zerus.App.Collections;
 /// property through the bulk planner (<see cref="CollectionData.MoveCards"/>):
 /// a selected card carries every selected card of the board, and several
 /// cards (or a move with skipped notes) are reviewed first. The arrows in a
-/// column header reorder the columns, stored in the view.
+/// column header, or dragging a header onto another column, reorder the
+/// columns, stored in the view. Every card has the note menu.
 /// </summary>
 internal sealed partial class CollectionBoardView : UserControl
 {
     private const string DragPrefix = "zerus-board-card:";
+    private const string ColumnDragPrefix = "zerus-board-column:";
     private readonly CollectionData _data;
     private readonly PropertyDefinition? _field;
     private readonly List<CollectionGroup> _columns = [];
     private List<string>? _dragging;
+    // A column header being dragged (MacBoardTransfer .column); null for No value.
+    private (string? Value, bool Active) _draggingColumn;
     private bool _moving;
 
     public CollectionBoardView(CollectionData data)
@@ -35,6 +39,7 @@ internal sealed partial class CollectionBoardView : UserControl
             return;
         }
         _columns = CollectionBoard.Columns(data.Notes, _field, data.Controller.Layout);
+        if (App.Automation) TestMoveColumn = MoveColumn;
         var board = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 15, Padding = new Thickness(16) };
         for (var index = 0; index < _columns.Count; index++)
         {
@@ -75,6 +80,18 @@ internal sealed partial class CollectionBoardView : UserControl
         var right = CollectionCards.IconButton("", "Move column " + title + " right", () => Reorder(index, 1), index < _columns.Count - 1);
         Grid.SetColumn(right, 3);
         header.Children.Add(right);
+        // Dragging the header onto another column moves it there (reorderBoardDrop).
+        header.CanDrag = true;
+        header.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        header.DragStarting += (_, args) =>
+        {
+            _draggingColumn = (column.Value, true);
+            args.Data.SetText(ColumnDragPrefix + (column.Value ?? string.Empty));
+            args.Data.RequestedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move;
+        };
+        header.DropCompleted += (_, _) => _draggingColumn = default;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(header, title + " column header");
+        ToolTipService.SetToolTip(name, "Drag to reorder columns");
         panel.Children.Add(header);
         foreach (var note in column.Notes)
         {
@@ -96,6 +113,17 @@ internal sealed partial class CollectionBoardView : UserControl
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(frame, $"{title} column, {column.Notes.Count} notes");
         frame.DragOver += (_, args) =>
         {
+            if (_draggingColumn.Active)
+            {
+                var other = !_moving && !Equals(_draggingColumn.Value, column.Value);
+                args.AcceptedOperation = other ? Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move : Windows.ApplicationModel.DataTransfer.DataPackageOperation.None;
+                if (other)
+                {
+                    args.DragUIOverride.Caption = "Move column here";
+                    frame.BorderBrush = Brush("AccentFillColorDefaultBrush");
+                }
+                return;
+            }
             if (_dragging is { } paths && !_moving && Accepts(paths, column.Value))
             {
                 args.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move;
@@ -111,6 +139,13 @@ internal sealed partial class CollectionBoardView : UserControl
         frame.Drop += async (_, _) =>
         {
             frame.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            if (_draggingColumn.Active)
+            {
+                var source = _draggingColumn.Value;
+                _draggingColumn = default;
+                MoveColumn(source, column.Value);
+                return;
+            }
             if (_dragging is { } paths)
             {
                 _dragging = null;
@@ -152,13 +187,12 @@ internal sealed partial class CollectionBoardView : UserControl
         card.Tapped += (_, _) => _data.Activate(note.Path);
         CollectionCards.Restyle(card, _data.Selected().Contains(note.Path));
         _data.Mark(note.Path, card);
-        var more = CollectionCards.IconButton("", "Actions for " + note.Title, () => { });
-        more.Flyout = Menu(note);
+        Button? more = null;
+        more = CollectionCards.IconButton("", "Actions for " + note.Title, () => CollectionCards.NoteMenu(_data, note, () => BoardItems(note)).ShowAt(more!));
         more.HorizontalAlignment = HorizontalAlignment.Right;
         more.VerticalAlignment = VerticalAlignment.Top;
         more.Margin = new Thickness(0, 6, 6, 0);
-        // A flyout belongs to one target: the right-click menu gets its own.
-        card.ContextFlyout = Menu(note);
+        CollectionCards.AttachNoteMenu(card, _data, note, () => BoardItems(note));
         var grid = new Grid();
         grid.Children.Add(card);
         grid.Children.Add(more);
@@ -166,36 +200,42 @@ internal sealed partial class CollectionBoardView : UserControl
         return grid;
     }
 
-    /// <summary>The card menu: Open note, Select/Deselect, and Move to
-    /// column (built on opening: the selection decides which cards move).</summary>
-    private MenuFlyout Menu(ScannedNote note)
+    /// <summary>The board's items after the note menu: Open note,
+    /// Select/Deselect (keyboard and screen-reader users can't Ctrl-click a
+    /// card) and Move to column, which moves every selected card with it.</summary>
+    private List<MenuFlyoutItemBase> BoardItems(ScannedNote note)
     {
-        var menu = new MenuFlyout();
         var open = new MenuFlyoutItem { Text = "Open note" };
         open.Click += (_, _) => _data.Open(note.Path);
-        menu.Items.Add(open);
-        // Keyboard and screen-reader users can't Ctrl-click a card.
-        var select = new MenuFlyoutItem();
+        var select = new MenuFlyoutItem { Text = _data.Selected().Contains(note.Path) ? "Deselect" : "Select" };
         select.Click += (_, _) => _data.Toggle(note.Path);
-        menu.Items.Add(select);
-        var move = new MenuFlyoutSubItem { Text = "Move to column" };
-        menu.Items.Add(move);
-        // Built when opened: the selection decides which cards move.
-        menu.Opening += (_, _) =>
+        var paths = _data.Selection(note.Path, _data.Notes);
+        var move = new MenuFlyoutSubItem
         {
-            select.Text = _data.Selected().Contains(note.Path) ? "Deselect" : "Select";
-            move.Items.Clear();
-            var paths = _data.Selection(note.Path, _data.Notes);
-            move.Text = paths.Count > 1 ? string.Create(System.Globalization.CultureInfo.CurrentCulture, $"Move {paths.Count} notes to column") : "Move to column";
-            foreach (var column in _columns)
-            {
-                var target = column.Value;
-                var item = new MenuFlyoutItem { Text = Title(target), IsEnabled = Accepts(paths, target) };
-                item.Click += async (_, _) => await MoveAsync(paths, target);
-                move.Items.Add(item);
-            }
+            Text = paths.Count > 1 ? string.Create(System.Globalization.CultureInfo.CurrentCulture, $"Move {paths.Count} notes to column") : "Move to column",
         };
-        return menu;
+        foreach (var column in _columns)
+        {
+            var target = column.Value;
+            var item = new MenuFlyoutItem { Text = Title(target), IsEnabled = Accepts(paths, target) };
+            item.Click += async (_, _) => await MoveAsync(paths, target);
+            move.Items.Add(item);
+        }
+        return [open, select, move];
+    }
+
+    /// <summary>UI tests: a column drop (drags can't be automated).</summary>
+    internal static Action<string?, string?>? TestMoveColumn { get; private set; }
+
+    /// <summary><c>reorderBoardDrop</c>: the dragged column takes the
+    /// target column's place.</summary>
+    private void MoveColumn(string? source, string? target)
+    {
+        if (_moving || _field is null || Equals(source, target)) return;
+        var from = _columns.FindIndex(column => column.Value == source);
+        var to = _columns.FindIndex(column => column.Value == target);
+        if (from < 0 || to < 0) return;
+        Reorder(from, to - from);
     }
 
     private void Reorder(int index, int offset)

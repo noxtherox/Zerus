@@ -28,7 +28,7 @@ internal sealed partial class ExternalNotesView : UserControl
     private readonly AutoSuggestBox _search = new() { PlaceholderText = "Search filenames or paths", QueryIcon = new SymbolIcon(Symbol.Find) };
     private readonly TextBlock _issue = LinkUi.Caption(string.Empty, 1);
     private readonly Grid _detail = new();
-    private readonly NoteEditor _editor = new();
+    private readonly NoteEditor _editor = new() { FullSource = true };
     private readonly TextBlock _status = new() { Style = LinkUi.Style("CaptionTextBlockStyle"), Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _editorIssue = LinkUi.Caption(string.Empty, 1);
     private readonly InfoBar _recovery = new() { Severity = InfoBarSeverity.Informational, IsClosable = false, Title = "Recovery draft" };
@@ -65,6 +65,7 @@ internal sealed partial class ExternalNotesView : UserControl
                     break;
             }
         };
+        _editor.ChooseImageProject = ChooseProjectAsync;
         _editor.LinkInvoked += async (_, link) =>
         {
             if (!link.IsWiki) await LinkUi.OpenInBrowserAsync(link.Target);

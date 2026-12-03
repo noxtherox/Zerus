@@ -64,6 +64,17 @@ internal sealed class CollectionData
     /// <summary>Selects every note of the view (true) or clears the selection.</summary>
     public Action<bool> SelectAll { get; init; } = _ => { };
 
+    /// <summary>Esc (<c>clearCollectionSelection</c>): clears the selection
+    /// and leaves selection mode.</summary>
+    public Action ClearSelection { get; init; } = () => { };
+
+    /// <summary>Opens a note in a new tab (middle-click, Open in New Tab).</summary>
+    public Action<string> OpenInNewTab { get; init; } = _ => { };
+
+    /// <summary>The window's full note menu (MacWorkspaceView noteMenu), built
+    /// fresh for each request.</summary>
+    public Func<ScannedNote, MenuFlyout> NoteMenu { get; init; } = _ => new MenuFlyout();
+
     public string Root => Controller.Root;
 
     /// <summary><c>activateCollectionNote</c>: in selection mode, or with
@@ -227,7 +238,7 @@ internal static class CollectionCards
             : new SolidColorBrush(Microsoft.UI.Colors.Gray) { Opacity = opacity };
 
     /// <summary>A clickable card that opens its note (or toggles it in selection mode).</summary>
-    public static Button Card(ScannedNote note, CollectionData data, double width = 240)
+    public static Button Card(ScannedNote note, CollectionData data, double width = 240, Func<IEnumerable<MenuFlyoutItemBase>>? extras = null)
     {
         var button = new Button
         {
@@ -244,9 +255,50 @@ internal static class CollectionCards
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, note.Title);
         button.Click += (_, _) => data.Activate(note.Path);
+        AttachNoteMenu(button, data, note, extras);
         Restyle(button, data.Selected().Contains(note.Path));
         data.Mark(note.Path, button);
         return button;
+    }
+
+    /// <summary>UI tests: shows a rendered note's context menu (UI Automation
+    /// can't right-click).</summary>
+    internal static readonly Dictionary<string, Action> TestMenus = new(StringComparer.Ordinal);
+
+    /// <summary>The layout's note menu (<c>.contextMenu { noteMenu }</c>):
+    /// the window's full note menu, then the layout's own items.</summary>
+    public static MenuFlyout NoteMenu(CollectionData data, ScannedNote note, Func<IEnumerable<MenuFlyoutItemBase>>? extras = null)
+    {
+        var menu = data.NoteMenu(note);
+        var added = extras?.Invoke().ToList() ?? [];
+        if (added.Count > 0)
+        {
+            if (menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
+            foreach (var item in added) menu.Items.Add(item);
+        }
+        return menu;
+    }
+
+    /// <summary>Right-click (or the context-menu key) shows the note menu,
+    /// built when requested; middle-click opens the note in a new tab
+    /// (<c>MacAlternateOpen</c>).</summary>
+    public static void AttachNoteMenu(FrameworkElement target, CollectionData data, ScannedNote note, Func<IEnumerable<MenuFlyoutItemBase>>? extras = null)
+    {
+        target.ContextRequested += (_, args) =>
+        {
+            args.Handled = true;
+            var menu = NoteMenu(data, note, extras);
+            if (args.TryGetPosition(target, out var point)) menu.ShowAt(target, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = point });
+            else menu.ShowAt(target);
+        };
+        // The element shown last wins: layouts re-render (e.g. on resize).
+        if (App.Automation) target.Loaded += (_, _) => TestMenus[note.Path] = () => NoteMenu(data, note, extras).ShowAt(target);
+        target.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            if (!e.GetCurrentPoint(target).Properties.IsMiddleButtonPressed) return;
+            e.Handled = true;
+            data.OpenInNewTab(note.Path);
+        }), handledEventsToo: true);
     }
 
     public static string Count(int count) => count.ToString(CultureInfo.CurrentCulture);

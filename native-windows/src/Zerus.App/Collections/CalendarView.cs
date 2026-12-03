@@ -92,8 +92,7 @@ internal sealed partial class CollectionCalendarView : UserControl
         undated.Children.Add(CollectionCards.Text("Undated", "BodyStrongTextBlockStyle"));
         foreach (var note in buckets.Dated.GetValueOrDefault(string.Empty) ?? [])
         {
-            var card = CollectionCards.Card(note, _data, 196);
-            card.ContextFlyout = DateMenu(note, field);
+            var card = CollectionCards.Card(note, _data, 196, () => DateItems(note, field));
             undated.Children.Add(card);
         }
         body.Children.Add(new Border
@@ -165,7 +164,7 @@ internal sealed partial class CollectionCalendarView : UserControl
         foreach (var note in notes.Take(2))
         {
             var entry = Entry(note);
-            entry.ContextFlyout = DateMenu(note, field);
+            CollectionCards.AttachNoteMenu(entry, _data, note, () => DateItems(note, field));
             panel.Children.Add(entry);
         }
         return frame;
@@ -237,17 +236,12 @@ internal sealed partial class CollectionCalendarView : UserControl
         if (next is not null) await next();
     }
 
-    /// <summary>The note menu's "Edit date…" in Calendar.</summary>
-    private MenuFlyout DateMenu(ScannedNote note, PropertyDefinition field)
+    /// <summary>Calendar's item after the note menu: "Edit date…".</summary>
+    private List<MenuFlyoutItemBase> DateItems(ScannedNote note, PropertyDefinition field)
     {
-        var menu = new MenuFlyout();
-        var open = new MenuFlyoutItem { Text = "Open note" };
-        open.Click += (_, _) => _data.Open(note.Path);
-        menu.Items.Add(open);
         var edit = new MenuFlyoutItem { Text = "Edit date…" };
         edit.Click += async (_, _) => await _data.EditCell(note.Path, field);
-        menu.Items.Add(edit);
-        return menu;
+        return [edit];
     }
 
     private Button Entry(ScannedNote note)

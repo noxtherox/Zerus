@@ -70,7 +70,8 @@ internal sealed partial class HistoryWindow : Window
         var left = new Grid { Padding = new Thickness(12), RowSpacing = 8 };
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        left.Children.Add(new TextBlock { Text = notePath, Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis });
+        var top = BuildSwitch(notePath);
+        left.Children.Add(top);
         Grid.SetRow(_list, 1);
         left.Children.Add(_list);
 
@@ -100,6 +101,7 @@ internal sealed partial class HistoryWindow : Window
 
         var revisionActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         foreach (var button in RevisionButtons()) revisionActions.Children.Add(button);
+        _revisionActions = revisionActions;
         var footer = new StackPanel { Spacing = 8 };
         footer.Children.Add(_historyActions);
         footer.Children.Add(revisionActions);
@@ -143,9 +145,9 @@ internal sealed partial class HistoryWindow : Window
         _ = LoadAsync();
     }
 
-    private async Task LoadAsync()
+    private async Task LoadAsync(bool keepSelection = true)
     {
-        var previous = Selected?.Id;
+        var previous = keepSelection ? Selected?.Id : null;
         try
         {
             _listing = await Task.Run(() => NoteHistory.List(_root, _notePath));
@@ -157,7 +159,7 @@ internal sealed partial class HistoryWindow : Window
             return;
         }
         _list.Items.Clear();
-        foreach (var entry in _listing.Versions.Concat(_listing.Revisions))
+        foreach (var entry in ModeEntries(_listing))
         {
             var row = new StackPanel { Padding = new Thickness(4, 6, 4, 6), Spacing = 2, Tag = entry };
             row.Children.Add(new TextBlock { Text = DisplayTitle(entry) + (entry.Kept ? " ★" : string.Empty), TextTrimming = TextTrimming.CharacterEllipsis });
@@ -166,11 +168,11 @@ internal sealed partial class HistoryWindow : Window
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item, DisplayTitle(entry) + ", " + entry.Detail);
             _list.Items.Add(item);
         }
-        var problems = _listing.Problems.Concat(new[] { _listing.HistoryIssue, _listing.RevisionIssue }.OfType<string>()).ToList();
         if (_list.Items.Count == 0)
         {
-            _heading.Text = "No saved versions yet";
-            _detail.Text = problems.Count > 0 ? string.Join("\n", problems)
+            var automatic = _automatic == true;
+            _heading.Text = automatic ? "No automatic versions yet." : "No revisions yet";
+            _detail.Text = !automatic ? "Create a revision to keep this note's current text and files."
                 : _listing.Settings.Enabled ? "Versions are recorded as you edit, on this PC and your other devices." : "Version history is turned off for this vault.";
             _previewScroller.Content = null;
             _historyActions.Visibility = Visibility.Collapsed;
@@ -178,10 +180,9 @@ internal sealed partial class HistoryWindow : Window
             UpdateRevisionButtons();
             return;
         }
-        if (problems.Count > 0) _detail.Text = string.Join("\n", problems);
-        // Keep a valid selection; otherwise show the newest version (MacRecoveryView reload).
+        // Keep a valid selection; otherwise the newest version or the current revision (MacRecoveryView reload).
         var index = _list.Items.Cast<ListViewItem>().ToList().FindIndex(item => (item.Tag as HistoryEntry)?.Id == previous);
-        _list.SelectedIndex = Math.Max(0, index);
+        _list.SelectedIndex = index >= 0 ? index : DefaultIndex();
     }
 
     /// <summary>The label, else the local date and time (the Mac shows the raw timestamp).</summary>

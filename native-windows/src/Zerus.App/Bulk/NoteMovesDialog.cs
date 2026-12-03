@@ -10,7 +10,8 @@ namespace Zerus.App.Bulk;
 /// Move to folder… for the selected notes (macOS MacNoteMovesView): choose
 /// an existing folder or type a new path, review every destination
 /// (numbered when the name is taken) and the notes that will be skipped,
-/// then move; the results offer Review Undo and Open destination.
+/// then move with a progress bar; the results offer Review Undo and Open
+/// destination, and after an undo, Review Redo.
 /// </summary>
 internal static class NoteMovesDialog
 {
@@ -45,6 +46,7 @@ internal static class NoteMovesDialog
         string Destination() => newFolder.Text.Trim() is { Length: > 0 } typed ? typed : (folders.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
 
         NoteMoveReview? review = null;
+        StackPanel? reviewPanel = null;
         NoteMoveResult? result = null;
         string? historyId = null;
         var destination = string.Empty;
@@ -76,6 +78,7 @@ internal static class NoteMovesDialog
                     }
                     panel.Children.Add(BulkUi.Caption("Each note moves through its own saved change. If a later move is blocked, completed moves remain saved and the result lists the notes still in place."));
                     BulkUi.Adopt(panel, issue);
+                    reviewPanel = panel;
                     dialog.Content = BulkUi.Scroll(panel, 520);
                     dialog.PrimaryButtonText = review.Moves.Count > 0 ? "Move notes" : string.Empty;
                     dialog.SecondaryButtonText = "Back";
@@ -85,7 +88,21 @@ internal static class NoteMovesDialog
                 {
                     var reviewed = review;
                     dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = false;
-                    result = await Task.Run(() => NoteMoveBatch.Apply(reviewed, Recovery.NoteDraftQueue.Guard(reviewed.Root)));
+                    // Progress (MacNoteMovesView): moved or failed notes of the reviewed total.
+                    var bar = new ProgressBar { Maximum = Math.Max(1, reviewed.Moves.Count), Value = 0 };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(bar, "Moving notes");
+                    var counter = BulkUi.Caption($"0 of {reviewed.Moves.Count}");
+                    reviewPanel?.Children.Add(bar);
+                    reviewPanel?.Children.Add(counter);
+                    var queue = dialog.DispatcherQueue;
+                    void Progress(int done, int total) => queue.TryEnqueue(() =>
+                    {
+                        if (done < bar.Value) return;
+                        bar.Maximum = Math.Max(1, total);
+                        bar.Value = done;
+                        counter.Text = $"{done} of {total}";
+                    });
+                    result = await Task.Run(() => NoteMoveBatch.Apply(reviewed, Recovery.NoteDraftQueue.Guard(reviewed.Root), Progress));
                     var mapping = result.Moved.ToDictionary(move => move.Source, move => move.Destination, StringComparer.Ordinal);
                     // Other notes whose links were rewritten are re-read too.
                     var changed = result.UndoRecord?.ChangedPaths ?? Array.Empty<string>();
@@ -145,10 +162,47 @@ internal static class NoteMovesDialog
         {
             window.OpenFolderCollection(destination);
         }
-        else if (closed == ContentDialogResult.Primary && historyId is not null)
+        else if (closed == ContentDialogResult.Primary && historyId is not null && result is not null)
         {
-            await MoveHistoryDialog.ShowAsync(xamlRoot, root, historyId, undo: true, async (changed, removed, mapping) => await window.AfterMovesAsync(mapping, changed, null), null);
+            // Review Undo, then (MacNoteMovesView) Review Redo after an undo, and so on.
+            var undo = true;
+            while (await MoveHistoryDialog.ShowAsync(xamlRoot, root, historyId, undo, async (changed, removed, mapping) => await window.AfterMovesAsync(mapping, changed, null), null))
+            {
+                var undone = undo;
+                undo = !undo;
+                switch (await AfterHistoryAsync(xamlRoot, result, undone))
+                {
+                    case ContentDialogResult.Primary:
+                        continue;
+                    case ContentDialogResult.Secondary:
+                        window.OpenFolderCollection(destination);
+                        break;
+                }
+                break;
+            }
         }
+    }
+
+    /// <summary>The results sheet again after Undo or Redo was applied.</summary>
+    private static async Task<ContentDialogResult> AfterHistoryAsync(XamlRoot xamlRoot, NoteMoveResult result, bool undone)
+    {
+        var panel = new StackPanel { Spacing = 10, MinWidth = 520 };
+        panel.Children.Add(BulkUi.Heading($"{result.Moved.Count} moved · {result.Skipped.Count} skipped · {result.Failed.Count} not moved"));
+        panel.Children.Add(BulkUi.Caption(undone
+            ? "Moves undone. Original paths and references restored. You can review Redo."
+            : "Review Undo here or later in Organization history. Later edits to affected notes or references block Undo and Redo. Unrelated notes are preserved."));
+        var dialog = new ContentDialog
+        {
+            XamlRoot = xamlRoot,
+            Title = "Move results",
+            Content = panel,
+            PrimaryButtonText = undone ? "Review Redo" : "Review Undo",
+            SecondaryButtonText = "Open destination",
+            CloseButtonText = "Done",
+            DefaultButton = ContentDialogButton.Close,
+            RequestedTheme = BulkUi.Theme,
+        };
+        return await dialog.ShowAsync();
     }
 
     private static void Issues(StackPanel panel, IReadOnlyList<NoteMoveIssue> rows, string title)

@@ -220,6 +220,7 @@ public sealed partial class NoteEditor
         if (RowAt(index) is not { } row) return;
         RevealBlock(index);
         if (Blocks[index].Kind == BlockKind.Table) row.ReplaceTable(Blocks[index].Text, (0, 0));
+        else if (Blocks[index].Kind == BlockKind.Code) _ = EditCodeAsync(row);
         else row.BeginEdit(0);
     }
 
@@ -235,12 +236,15 @@ public sealed partial class NoteEditor
 
     // ---- Images ----
 
+    /// <summary>Insert image's "Choose project folder…" for an external note (MacImageInsertView chooseProject).</summary>
+    public Func<Task>? ChooseImageProject { get; set; }
+
     private async Task InsertImageAsync()
     {
         if (_session is not { } session) return;
         var index = CommandIndex();
         var caret = _lastCaret;
-        var image = await ImageDialog.ShowAsync(this, null, session);
+        var image = await ImageDialog.ShowAsync(this, null, session, ChooseImageProject);
         if (image is null || !ReferenceEquals(session, _session)) return;
         if (caret is { } remembered) _lastCaret = remembered;
         if (CommandRow() is { } row && row.Block.Kind is not (BlockKind.Code or BlockKind.Table))
@@ -261,7 +265,7 @@ public sealed partial class NoteEditor
         var literal = ImageMarkup.Find(row.Block.Text).FirstOrDefault(found => found.Start == sourceStart);
         if (literal.Image is null) return;
         var text = row.Block.Text;
-        var edited = await ImageDialog.ShowAsync(this, literal.Image, session);
+        var edited = await ImageDialog.ShowAsync(this, literal.Image, session, ChooseImageProject);
         if (edited is null || !ReferenceEquals(session, _session) || row.Block.Text != text || IndexOf(row) < 0) return;
         ReplaceBlockText(row, text.Remove(literal.Start, literal.Length).Insert(literal.Start, edited.Markdown));
     }
@@ -293,17 +297,27 @@ public sealed partial class NoteEditor
 
     /// <summary>Adds the Zerus fragment (Markdown plus the local images it
     /// shows) so pasting into another note or vault brings the files along.</summary>
-    private void AddFragment(DataPackage package, string markdown)
+    internal void AddFragment(DataPackage package, string markdown)
     {
         if (_session is not { } session) return;
         try
         {
+            // Always the Zerus fragment (as the Mac writes its fragment type), so
+            // pasting back into Zerus takes this Markdown, not the HTML below.
             var fragment = ClipboardFragment.Create(session.Root, session.RelativePath, markdown);
-            if (fragment.Resources.Count > 0) package.SetData(ClipboardFragment.Format, fragment.ToJson());
+            package.SetData(ClipboardFragment.Format, fragment.ToJson());
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             ReportProblem(error.Message);
+            return;
+        }
+        // Rich forms (MacClipboard item(_:rich:)): HTML and RTF with images, so
+        // a paste into Word or Mail keeps the formatting; Zerus pastes the Markdown.
+        if (Zerus.Core.Export.ClipboardExport.Render(session.Root, session.RelativePath, markdown) is { } rich)
+        {
+            package.SetHtmlFormat(HtmlFormatHelper.CreateHtmlFormat(rich.Html));
+            package.SetRtf(rich.Rtf);
         }
     }
 

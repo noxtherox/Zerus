@@ -10,7 +10,8 @@ namespace Zerus.App.Bulk;
 /// <summary>
 /// Edit properties… for the selected notes (macOS MacBulkEditor): only
 /// properties every selected note shares; Set, Clear, and Add/Remove for
-/// multiple-value lists; Review changes shows the notes that change and
+/// multiple-value lists and relations (a note picker; paired inverses change
+/// in the same transaction); Review changes shows the notes that change and
 /// those skipped before anything is written.
 /// </summary>
 internal static class BulkPropertiesDialog
@@ -30,7 +31,7 @@ internal static class BulkPropertiesDialog
         };
         var issue = BulkUi.Error(string.Empty);
         var edit = new StackPanel { Spacing = 12, MinWidth = 480 };
-        edit.Children.Add(BulkUi.Caption("Only properties shared by every selected note are available. Relations are changed one note at a time on Windows for now."));
+        edit.Children.Add(BulkUi.Caption("Only properties shared by every selected note are available. Relations keep their paired links synchronized."));
         dialog.Content = BulkUi.Scroll(edit, 520);
 
         BulkSnapshot? snapshot = null;
@@ -90,6 +91,45 @@ internal static class BulkPropertiesDialog
                     {
                         var chosen = options.Children.OfType<CheckBox>().Where(choice => choice.IsChecked == true).Select(choice => (string)choice.Tag).ToList();
                         if (multiple) return BulkValue.FromList(chosen.Order(StringComparer.Ordinal));
+                        return chosen.Count == 0 ? null : BulkValue.FromText(chosen[0]);
+                    };
+                    break;
+                case PropertyType.Relation:
+                    // MacBulkEditor: notes in the relation's folder (the selected
+                    // notes excluded); paired inverses change with the batch.
+                    var relationMultiple = field.RelationMultiple;
+                    var candidates = snapshot!.RelationCandidates(field, paths);
+                    var targets = new StackPanel { Spacing = 2 };
+                    var filter = new TextBox { PlaceholderText = "Filter notes", Header = relationMultiple ? "Notes" : "Note" };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(filter, "Filter related notes");
+                    foreach (var (path, title, reference) in candidates)
+                    {
+                        var target = new CheckBox { Content = title, Tag = reference };
+                        ToolTipService.SetToolTip(target, path);
+                        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(target, title);
+                        target.Checked += (_, _) =>
+                        {
+                            if (relationMultiple) return;
+                            foreach (var other in targets.Children.OfType<CheckBox>().Where(other => !ReferenceEquals(other, target))) other.IsChecked = false;
+                        };
+                        targets.Children.Add(target);
+                    }
+                    filter.TextChanged += (_, _) =>
+                    {
+                        var query = filter.Text.Trim();
+                        foreach (var target in targets.Children.OfType<CheckBox>())
+                        {
+                            target.Visibility = query.Length == 0 || ((string)target.Content).Contains(query, StringComparison.CurrentCultureIgnoreCase) ? Visibility.Visible : Visibility.Collapsed;
+                        }
+                    };
+                    var relationPanel = new StackPanel { Spacing = 6 };
+                    relationPanel.Children.Add(filter);
+                    relationPanel.Children.Add(candidates.Count == 0 ? BulkUi.Caption("No notes can be linked from this relation’s folder.") : BulkUi.Scroll(targets, 170));
+                    valueHost.Content = relationPanel;
+                    read = () =>
+                    {
+                        var chosen = targets.Children.OfType<CheckBox>().Where(target => target.IsChecked == true).Select(target => (string)target.Tag).Order(StringComparer.Ordinal).ToList();
+                        if (relationMultiple) return chosen.Count == 0 ? null : BulkValue.FromList(chosen);
                         return chosen.Count == 0 ? null : BulkValue.FromText(chosen[0]);
                     };
                     break;

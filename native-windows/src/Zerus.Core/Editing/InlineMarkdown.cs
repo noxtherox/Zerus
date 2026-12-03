@@ -49,7 +49,79 @@ public static class InlineMarkdown
         return last is null || last.SourceOffsets.Length == 0 ? 0 : last.SourceOffsets[^1] + 1;
     }
 
-    private static void Scan(string s, int start, int end, InlineStyle style, List<InlineRun> runs)
+    private enum ConstructKind { Marked, BareWiki, Autolink, Atomic }
+
+    /// <summary>A formatting construct in the source: its markers around
+    /// <c>[ContentStart, ContentEnd)</c>.</summary>
+    private sealed record Construct(int Start, int ContentStart, int ContentEnd, int End, ConstructKind Kind, string? Target)
+    {
+        public List<Construct> Children { get; } = [];
+    }
+
+    /// <summary>
+    /// The Markdown for source characters <paramref name="start"/>..<paramref name="end"/>
+    /// as the Mac copies a selection (MacMarkdown.markdown of the selected
+    /// attributed text): formatting, links and code that the range cuts keep
+    /// their markers around the selected part (<c>**ld**</c>,
+    /// <c>[ite](https://…)</c>, <c>[[zerus:id|Pla]]</c>); constructs wholly
+    /// inside keep their exact source; an image is all or nothing; syntax
+    /// characters outside the selected text are dropped.
+    /// </summary>
+    public static string Slice(string source, int start, int end)
+    {
+        start = Math.Clamp(start, 0, source.Length);
+        end = Math.Clamp(end, start, source.Length);
+        if (start == end) return string.Empty;
+        var found = new List<Construct>();
+        Scan(source, 0, source.Length, InlineStyle.None, [], found);
+        // Nest the constructs (each lies wholly inside or outside another).
+        var roots = new List<Construct>();
+        var open = new Stack<Construct>();
+        foreach (var construct in found.OrderBy(item => item.Start).ThenByDescending(item => item.End))
+        {
+            while (open.Count > 0 && open.Peek().End <= construct.Start) open.Pop();
+            (open.Count > 0 ? open.Peek().Children : roots).Add(construct);
+            open.Push(construct);
+        }
+        return Emit(source, start, end, roots);
+    }
+
+    private static string Emit(string s, int a, int b, List<Construct> level)
+    {
+        var output = new StringBuilder();
+        var position = a;
+        foreach (var construct in level)
+        {
+            if (construct.End <= a || construct.Start >= b) continue;
+            if (construct.Start >= a && construct.End <= b) continue; // whole: copied exactly below
+            if (construct.Start > position) output.Append(s, position, construct.Start - position);
+            if (construct.Kind == ConstructKind.Atomic)
+            {
+                // An image is one character: selected when the range starts at or before it.
+                if (construct.Start >= a) output.Append(s, construct.Start, construct.End - construct.Start);
+            }
+            else
+            {
+                var from = Math.Max(a, construct.ContentStart);
+                var to = Math.Min(b, construct.ContentEnd);
+                if (from < to)
+                {
+                    var (opener, closer) = construct.Kind switch
+                    {
+                        ConstructKind.BareWiki => ("[[" + construct.Target + "|", "]]"),
+                        ConstructKind.Autolink => ("[", "](" + construct.Target + ")"),
+                        _ => (s[construct.Start..construct.ContentStart], s[construct.ContentEnd..construct.End]),
+                    };
+                    output.Append(opener).Append(Emit(s, from, to, construct.Children)).Append(closer);
+                }
+            }
+            position = Math.Min(b, construct.End);
+        }
+        if (position < b) output.Append(s, position, b - position);
+        return output.ToString();
+    }
+
+    private static void Scan(string s, int start, int end, InlineStyle style, List<InlineRun> runs, List<Construct>? found = null)
     {
         var text = new StringBuilder();
         var offsets = new List<int>();
@@ -89,6 +161,7 @@ public static class InlineMarkdown
                 {
                     Flush();
                     var contentStart = i + ticks;
+                    found?.Add(new Construct(i, contentStart, close, close + ticks, ConstructKind.Marked, null));
                     runs.Add(new InlineRun(s[contentStart..close], style | InlineStyle.Code, null, Range(contentStart, close)));
                     i = close + ticks;
                     continue;
@@ -108,6 +181,7 @@ public static class InlineMarkdown
                     var pipe = inner.IndexOf('|', StringComparison.Ordinal);
                     var labelStart = pipe >= 0 ? i + 2 + pipe + 1 : i + 2;
                     var target = pipe >= 0 ? inner[..pipe] : inner;
+                    found?.Add(new Construct(i, labelStart, close, close + 2, pipe >= 0 ? ConstructKind.Marked : ConstructKind.BareWiki, target));
                     runs.Add(new InlineRun(s[labelStart..close], style | InlineStyle.WikiLink, target, Range(labelStart, close)));
                     i = close + 2;
                     continue;
@@ -119,6 +193,7 @@ public static class InlineMarkdown
                 Flush();
                 if (c == '!')
                 {
+                    found?.Add(new Construct(i, i, i, link.End, ConstructKind.Atomic, null));
                     var label = link.LabelEnd > link.LabelStart ? s[link.LabelStart..link.LabelEnd] : "image";
                     runs.Add(new InlineRun("🖼 " + label, style | InlineStyle.Image, link.Url,
                         [i, i, i, .. (link.LabelEnd > link.LabelStart ? Range(link.LabelStart, link.LabelEnd) : Enumerable.Repeat(link.LabelStart, 5).ToArray())]));
@@ -126,7 +201,8 @@ public static class InlineMarkdown
                 else
                 {
                     var before = runs.Count;
-                    Scan(s, link.LabelStart, link.LabelEnd, style | InlineStyle.Link, runs);
+                    found?.Add(new Construct(i, link.LabelStart, link.LabelEnd, link.End, ConstructKind.Marked, null));
+                    Scan(s, link.LabelStart, link.LabelEnd, style | InlineStyle.Link, runs, found);
                     for (var r = before; r < runs.Count; r++)
                     {
                         runs[r] = runs[r] with { Target = link.Url };
@@ -142,7 +218,8 @@ public static class InlineMarkdown
                 if (close > i + 3)
                 {
                     Flush();
-                    Scan(s, i + 3, close, style | InlineStyle.Underline, runs);
+                    found?.Add(new Construct(i, i + 3, close, close + 4, ConstructKind.Marked, null));
+                    Scan(s, i + 3, close, style | InlineStyle.Underline, runs, found);
                     i = close + 4;
                     continue;
                 }
@@ -155,6 +232,7 @@ public static class InlineMarkdown
                 if (close > i && ImageMarkup.Parse(s[i..(close + 1)]) is { } image)
                 {
                     Flush();
+                    found?.Add(new Construct(i, i, i, close + 1, ConstructKind.Atomic, null));
                     var label = "🖼 " + (image.Caption.Length > 0 ? image.Caption : "image");
                     runs.Add(new InlineRun(label, style | InlineStyle.Image, image.Reference, Enumerable.Repeat(i, label.Length).ToArray()));
                     i = close + 1;
@@ -165,6 +243,7 @@ public static class InlineMarkdown
             if (c == '<' && TryAutolink(s, i, end) is { } autolinkEnd)
             {
                 Flush();
+                found?.Add(new Construct(i, i + 1, autolinkEnd - 1, autolinkEnd, ConstructKind.Autolink, s[(i + 1)..(autolinkEnd - 1)]));
                 runs.Add(new InlineRun(s[(i + 1)..(autolinkEnd - 1)], style | InlineStyle.Link, s[(i + 1)..(autolinkEnd - 1)], Range(i + 1, autolinkEnd - 1)));
                 i = autolinkEnd;
                 continue;
@@ -186,7 +265,8 @@ public static class InlineMarkdown
                             2 => InlineStyle.Bold,
                             _ => InlineStyle.Bold | InlineStyle.Italic,
                         };
-                        Scan(s, i + width, close, style | add, runs);
+                        found?.Add(new Construct(i, i + width, close, close + width, ConstructKind.Marked, null));
+                        Scan(s, i + width, close, style | add, runs, found);
                         i = close + width;
                         continue;
                     }

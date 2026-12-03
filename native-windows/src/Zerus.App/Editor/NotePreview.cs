@@ -46,6 +46,18 @@ internal sealed class NotePreview
         _timer.Start();
     }
 
+    /// <summary>Shows the preview at once (the link menu's Preview Linked Note).
+    /// False when the link doesn't resolve to a note.</summary>
+    public bool ShowNow(FrameworkElement anchor, Windows.Foundation.Point at, string target, bool isWiki)
+    {
+        _timer.Stop();
+        if (Resolve(target, isWiki) is null) return false;
+        _pending = (anchor, at, target, isWiki);
+        // Asked for from the menu: stays until dismissed.
+        Show(sticky: true);
+        return true;
+    }
+
     public void Hide()
     {
         _timer.Stop();
@@ -81,7 +93,7 @@ internal sealed class NotePreview
         return _editor.ResolveNote?.Invoke(note) is { } found ? (found.Title, found.Path, found.Content, heading) : null;
     }
 
-    private void Show()
+    private void Show(bool sticky = false)
     {
         if (_pending is not { } pending || pending.Anchor.XamlRoot is null) return;
         _pending = null;
@@ -145,7 +157,7 @@ internal sealed class NotePreview
         flyout.ShowAt(pending.Anchor, new FlyoutShowOptions
         {
             Position = new Windows.Foundation.Point(pending.At.X, pending.At.Y + 14),
-            ShowMode = FlyoutShowMode.TransientWithDismissOnPointerMoveAway,
+            ShowMode = sticky ? FlyoutShowMode.Standard : FlyoutShowMode.TransientWithDismissOnPointerMoveAway,
             Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
         });
     }

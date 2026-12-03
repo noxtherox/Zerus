@@ -101,7 +101,6 @@ public sealed partial class MainWindow
             var attach = new MenuFlyoutItem { Text = "Attach File…", Icon = new FontIcon { Glyph = "" } };
             attach.Click += async (_, _) => await AttachFileAsync(session);
             menu.Items.Insert(0, attach);
-            AddLinkDocumentItem(menu, session, 1);
             var images = new MenuFlyoutItem { Text = "Images…", Icon = new FontIcon { Glyph = "" } };
             images.Click += async (_, _) =>
             {
@@ -142,7 +141,11 @@ public sealed partial class MainWindow
         }
     }
 
-    private MenuFlyout NoteMenu(ScannedNote note)
+    /// <summary>The note menu (MacWorkspaceView noteMenu), shared by the note
+    /// list, the open note's ⋯ button and every collection layout;
+    /// <paramref name="openInNewTab"/> overrides Open in New Tab (a layout
+    /// leaves the collection first).</summary>
+    private MenuFlyout NoteMenu(ScannedNote note, Action<string>? openInNewTab = null)
     {
         var menu = new MenuFlyout();
         void Add(string text, string glyph, Func<Task> action)
@@ -163,7 +166,7 @@ public sealed partial class MainWindow
             menu.Items.Add(new MenuFlyoutSeparator());
             Add("Open in New Tab", "", () =>
             {
-                OpenInNewTab(note.Path);
+                (openInNewTab ?? OpenInNewTab)(note.Path);
                 return Task.CompletedTask;
             });
             Add("Copy Note Link", "", () =>
@@ -177,6 +180,7 @@ public sealed partial class MainWindow
             menu.Items.Add(new MenuFlyoutSeparator());
             Add("Rename…", "", () => RenameAsync(note));
             Add("Move to…", "", () => MoveAsync(note));
+            AddLinkDocument(menu, note);
             menu.Items.Add(new MenuFlyoutSeparator());
             Add("Move to Trash", "", () => ToggleTrashAsync(note));
         }
@@ -389,25 +393,28 @@ public sealed partial class MainWindow
                 window.Activate();
                 return;
             }
-            var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id) { SuggestedFileName = stem };
             var extension = Zerus.Core.Export.NoteExport.Extension(format.Value);
-            picker.FileTypeChoices.Add(Zerus.Core.Export.NoteExport.Title(format.Value), ["." + extension.TrimStart('.')]);
-            var file = await picker.PickSaveFileAsync();
-            if (file is null) return;
+            // Scripted under UI automation (ZERUS_TEST_SAVE_FILE).
+            var target = await Links.LinkUi.PickSaveFileAsync(AppWindow.Id, stem, Zerus.Core.Export.NoteExport.Title(format.Value), "." + extension.TrimStart('.'));
+            if (target is null) return;
             IReadOnlyList<string> warnings;
             if (format == Zerus.Core.Export.ExportFormat.Docx)
             {
                 var output = await Task.Run(() => Zerus.Core.Export.NoteExport.Docx(library.Root, session.RelativePath, content, includeProperties));
-                await File.WriteAllBytesAsync(file.Path, output.Content);
+                await File.WriteAllBytesAsync(target, output.Content);
                 warnings = output.Warnings;
             }
             else
             {
                 var output = await Task.Run(() => Zerus.Core.Export.NoteExport.Html(library.Root, session.RelativePath, content, includeProperties));
-                await File.WriteAllTextAsync(file.Path, output.Content, new System.Text.UTF8Encoding(false));
+                await File.WriteAllTextAsync(target, output.Content, new System.Text.UTF8Encoding(false));
                 warnings = output.Warnings;
             }
-            ShowStatus(warnings.Count == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning, "Exported " + Path.GetFileName(file.Path), string.Join(" ", warnings));
+            if (await ExportResultAsync(title, target, warnings))
+            {
+                // Export again… (MacNoteExportView): the same format and properties choice.
+                await ExportAsync(session, format, includeProperties);
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VaultException or NoteOperationException)
         {

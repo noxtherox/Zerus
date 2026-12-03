@@ -88,7 +88,7 @@ internal sealed partial class BlockRow : Grid
         _gutter.Visibility = block.IsListItem ? Visibility.Visible : Visibility.Collapsed;
         _content.BorderThickness = new Thickness(0);
         _content.Padding = new Thickness(0);
-        // Code blocks: Language…, Copy Code (MacCodeEditor's sheet), Turn into Text.
+        // Code blocks: Edit Code… (MacCodeEditor's sheet), Copy Code, Turn into Text.
         _content.ContextFlyout = block.Kind == BlockKind.Code ? _editor.CodeMenu(this) : null;
         _content.Background = null;
         _content.CornerRadius = new CornerRadius(0);
@@ -296,6 +296,19 @@ internal sealed partial class BlockRow : Grid
         // The Mac's image menu (MacMarkdown menu(for:)): Expand image, then
         // Edit image… and Remove image… in an editable note.
         var menu = new MenuFlyout();
+        if (RemoteImages.IsRemote(run.Target!))
+        {
+            // Reload image (MacMarkdown retryMenuImage): always offered for web
+            // images, loaded or not; the in-memory copy is dropped first.
+            var reload = new MenuFlyoutItem { Text = "Reload Image" };
+            var reference = run.Target!;
+            reload.Click += (_, _) =>
+            {
+                RemoteImages.Forget(reference);
+                Refresh();
+            };
+            menu.Items.Add(reload);
+        }
         var expand = new MenuFlyoutItem { Text = "Expand Image", IsEnabled = false };
         expand.Click += (_, _) =>
         {
@@ -478,7 +491,7 @@ internal sealed partial class BlockRow : Grid
                     {
                         // The link menu instead of following the link.
                         e.Handled = true;
-                        if (Block.Kind != BlockKind.Code && LinkMenu(InlineMarkdown.SourceOffset(_runs, display)) is { } menu)
+                        if (Block.Kind != BlockKind.Code && LinkMenu(InlineMarkdown.SourceOffset(_runs, display), point) is { } menu)
                         {
                             menu.ShowAt(_display, point);
                         }
@@ -558,6 +571,7 @@ internal sealed partial class BlockRow : Grid
         {
             var multiline = Block.Kind is BlockKind.Code or BlockKind.Table;
             _textBox = new EditBox(multiline);
+            _textBox.Enrich = _editor.AddFragment;
             foreach (var key in new[] { "TextControlBackground", "TextControlBackgroundPointerOver", "TextControlBackgroundFocused", "TextControlBorderBrush", "TextControlBorderBrushPointerOver", "TextControlBorderBrushFocused" })
             {
                 _textBox.Control.Resources[key] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -717,6 +731,11 @@ internal sealed partial class BlockRow : Grid
     /// in the displayed block (a text range spanning blocks); empty clears it.</summary>
     internal void HighlightText(int from, int to)
     {
+        if (Block.Kind == BlockKind.Table)
+        {
+            HighlightTable(from, to);
+            return;
+        }
         _display.TextHighlighters.Clear();
         if (to <= from || _textBox is not null) return;
         var start = DisplayIndex(from);
@@ -761,11 +780,13 @@ internal sealed partial class BlockRow : Grid
             var range = box.Control.Document.GetRangeFromPoint(inBox, Microsoft.UI.Text.PointOptions.ClientCoordinates);
             return Math.Clamp(range.StartPosition, 0, Block.Text.Length);
         }
+        if (Block.Kind == BlockKind.Table) return OffsetAtPoint(e.GetCurrentPoint(this).Position, this, strict: false);
         return _display.Parent is null ? null : OffsetAtPoint(e.GetCurrentPoint(_display).Position, _display, strict: false);
     }
 
     /// <summary>Whether a text range can end inside this block (text or code).</summary>
-    private bool IsRangeEnd => Block.IsEditable && Block.Kind is not (BlockKind.Table or BlockKind.Rule or BlockKind.Blank);
+    private bool IsRangeEnd => Block.IsEditable && (Block.Kind is not (BlockKind.Table or BlockKind.Rule or BlockKind.Blank)
+        || Block.Kind == BlockKind.Table && TableRange.Length(Block.Text) is not null);
 
     /// <summary>The source offset at <paramref name="point"/> (in
     /// <paramref name="relativeTo"/>'s coordinates) in the displayed text.
@@ -773,7 +794,9 @@ internal sealed partial class BlockRow : Grid
     /// nearest position (above is the start, below the end).</summary>
     internal int? OffsetAtPoint(Windows.Foundation.Point point, UIElement relativeTo, bool strict)
     {
-        if (!IsRangeEnd || _textBox is not null || _display.Parent is null || _display.ActualHeight <= 0) return null;
+        if (!IsRangeEnd) return null;
+        if (Block.Kind == BlockKind.Table) return TableOffsetAt(point, relativeTo, strict);
+        if (_textBox is not null || _display.Parent is null || _display.ActualHeight <= 0) return null;
         var local = ReferenceEquals(relativeTo, _display) ? point : relativeTo.TransformToVisual(_display).TransformPoint(point);
         if (local.Y < 0 || local.Y > _display.ActualHeight)
         {
@@ -792,6 +815,7 @@ internal sealed partial class BlockRow : Grid
     internal Windows.Foundation.Rect? OffsetRect(int offset, UIElement relativeTo)
     {
         if (!IsRangeEnd) return null;
+        if (Block.Kind == BlockKind.Table) return TableOffsetRect(offset, relativeTo);
         offset = Math.Clamp(offset, 0, Block.Text.Length);
         if (_textBox is { } box)
         {
@@ -1116,6 +1140,8 @@ internal sealed partial class BlockRow : Grid
         var start = box.SelectionStart;
         box.Text = box.Text.Remove(start, box.SelectionLength).Insert(start, text);
         box.Select(start + text.Length, 0);
+        NoteEditor.DebugReport("DBG InsertText syncing=" + _syncingText + " text=" + box.Text);
+        box.NotifyChanged();
     }
 
     private void Wrap(string marker, string? closing = null)
@@ -1148,10 +1174,21 @@ internal sealed partial class BlockRow : Grid
 
     /// <summary>The link menu (MacMarkdown menu(for:)): Edit link…, Remove
     /// link and Copy link for the link at <paramref name="sourceOffset"/>.</summary>
-    private MenuFlyout? LinkMenu(int sourceOffset)
+    private MenuFlyout? LinkMenu(int sourceOffset, Windows.Foundation.Point at = default)
     {
         if (InlineLinks.At(Block.Text, sourceOffset, 0) is null) return null;
         var menu = new MenuFlyout();
+        // Preview linked note (MacMarkdown previewMenuLink): every link but a web address.
+        if (LinkAt(DisplayIndex(sourceOffset)) is { } link
+            && !(Uri.TryCreate(link.Target, UriKind.Absolute, out var web) && (web.Scheme == Uri.UriSchemeHttp || web.Scheme == Uri.UriSchemeHttps)))
+        {
+            var preview = new MenuFlyoutItem { Text = "Preview Linked Note" };
+            preview.Click += (_, _) =>
+            {
+                if (!_editor.Preview.ShowNow(_display, at, link.Target, link.IsWiki)) ReportProblem("The linked note couldn’t be found, so there is nothing to preview.");
+            };
+            menu.Items.Add(preview);
+        }
         if (Block.IsEditable && _editor.Session is not null)
         {
             var edit = new MenuFlyoutItem { Text = "Edit Link…" };

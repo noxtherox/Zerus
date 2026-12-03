@@ -72,13 +72,42 @@ public sealed partial class MainWindow
 
     // ---- Note menu: Link Document… ----
 
-    /// <summary>Adds Link Document… (or Replace Document… for a file note) to the open note's menu.</summary>
-    private void AddLinkDocumentItem(MenuFlyout menu, NoteSession session, int index)
+    /// <summary>Adds Link Document… (Replace Document… for a file note) to a
+    /// note menu (MacWorkspaceView noteMenu: every note that isn't in the Trash).</summary>
+    private void AddLinkDocument(MenuFlyout menu, ScannedNote note)
     {
-        var isHub = Zerus.Core.Links.Files.FileHub.From(session.Document.Serialize()) is not null;
+        var isHub = Zerus.Core.Links.Files.FileHub.From(note.Content) is not null;
         var item = new MenuFlyoutItem { Text = isHub ? "Replace Document…" : "Link Document…", Icon = new FontIcon { Glyph = "" } };
-        item.Click += async (_, _) => await LinkDocumentAsync(session);
-        menu.Items.Insert(Math.Min(index, menu.Items.Count), item);
+        item.Click += async (_, _) => await LinkDocumentAsync(note);
+        menu.Items.Add(item);
+    }
+
+    /// <summary>Link Document… for any note: the open one through its session,
+    /// another straight from disk.</summary>
+    private async Task LinkDocumentAsync(ScannedNote note)
+    {
+        if (_library is not { } library) return;
+        if (_session is { } open && open.RelativePath == note.Path)
+        {
+            await LinkDocumentAsync(open);
+            return;
+        }
+        string content;
+        try
+        {
+            content = await Task.Run(() => VaultFiles.ReadText(note.AbsolutePath));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Couldn't link a document", error.Message);
+            return;
+        }
+        var mappings = new Zerus.Core.Links.Files.FileMappings(LinkUi.DeviceDirectory, library.Root);
+        var saved = await FileHubDialog.ShowAsync(Content.XamlRoot, AppWindow.Id, library.Root, mappings, note.Path, content, null, Zerus.Core.Links.Files.FileStorage.Copy, library.FolderPaths());
+        if (saved is null || !ReferenceEquals(library, _library)) return;
+        NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, note.Path)));
+        RefreshNotes(selectPath: (NoteList.SelectedItem as NoteItem)?.Note.Path);
+        ShowStatus(InfoBarSeverity.Success, "Document linked", "Open Files in the sidebar to preview it beside this note.");
     }
 
     private async Task LinkDocumentAsync(NoteSession session)

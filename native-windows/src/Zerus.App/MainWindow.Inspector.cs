@@ -120,7 +120,8 @@ public sealed partial class MainWindow
         InspectorContent.Children.Add(footer);
     }
 
-    /// <summary>MacPaneHeader: click to collapse or expand; the ⋯ menu moves the section.</summary>
+    /// <summary>MacPaneHeader: click to collapse or expand; the ⋯ menu or a drag
+    /// onto another heading moves the section.</summary>
     private Grid SectionHeader(string root, PaneLayout layout, PaneSection section, bool collapsed, bool ready)
     {
         var title = PaneLayout.Title(section);
@@ -165,7 +166,62 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(options, "Move " + title);
         Grid.SetColumn(options, 1);
         header.Children.Add(options);
+        PaneDrag(root, header, toggle, section, ready);
         return header;
+    }
+
+    private const string PaneDragPrefix = "zerus-pane-section:";
+
+    /// <summary>MacPaneHeader.onDrag / MacPaneDrop: a heading drags onto another
+    /// heading, which puts the dragged section in that section's place.</summary>
+    private void PaneDrag(string root, Grid header, Button title, PaneSection section, bool ready)
+    {
+        header.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        header.AllowDrop = true;
+        // The title button covers most of the heading, so it is the drag source too.
+        foreach (var source in new UIElement[] { header, title })
+        {
+            source.CanDrag = ready && !_paneSaving;
+            source.DragStarting += (_, args) =>
+            {
+                args.Data.SetText(PaneDragPrefix + PaneLayout.Id(section));
+                args.Data.RequestedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move;
+            };
+        }
+        header.DragOver += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            try
+            {
+                if (!_paneSaving && await DraggedPaneSection(args.DataView) is { } dragged && dragged != section)
+                {
+                    args.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move;
+                    args.DragUIOverride.Caption = "Move to " + PaneLayout.Title(section);
+                }
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        };
+        header.Drop += async (_, args) =>
+        {
+            if (!ready || _paneSaving || await DraggedPaneSection(args.DataView) is not { } dragged || dragged == section) return;
+            await ChangePaneAsync(root, new PaneChange.Move(dragged, section));
+        };
+    }
+
+    private static async Task<PaneSection?> DraggedPaneSection(Windows.ApplicationModel.DataTransfer.DataPackageView data)
+    {
+        if (!data.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)) return null;
+        var text = await data.GetTextAsync();
+        if (!text.StartsWith(PaneDragPrefix, StringComparison.Ordinal)) return null;
+        var id = text[PaneDragPrefix.Length..];
+        foreach (var candidate in Enum.GetValues<PaneSection>())
+        {
+            if (PaneLayout.Id(candidate) == id) return candidate;
+        }
+        return null;
     }
 
     /// <summary>MacWorkspace.changePane: writes the shared layout, then every
@@ -211,31 +267,199 @@ public sealed partial class MainWindow
         }
         foreach (var field in fields)
         {
-            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(4, 3, 4, 3), CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.Children.Add(new TextBlock { Text = field.Name, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Theme("TextFillColorSecondaryBrush") });
-            var shown = new TextBlock
-            {
-                Text = DisplayValue(field),
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = field.HasValue && !field.Complex ? Theme("TextFillColorPrimaryBrush") : Theme("TextFillColorTertiaryBrush"),
-            };
-            Grid.SetColumn(shown, 1);
-            row.Children.Add(shown);
-            var editable = !field.Complex && field.Type is not (PropertyType.Relation or PropertyType.Unsupported);
-            ToolTipService.SetToolTip(row, editable ? "Edit " + field.Name : "Edit this value in a text editor.");
-            if (editable)
-            {
-                row.PointerEntered += (_, _) => row.Background = Theme("SubtleFillColorSecondaryBrush");
-                row.PointerExited += (_, _) => row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                row.Tapped += async (_, _) => await EditPropertyAsync(field);
-            }
-            InspectorContent.Children.Add(row);
+            InspectorContent.Children.Add(PropertyRow(session, library, field));
         }
         var add = LinkButton("+ Add property", new Thickness(0, 4, 0, 0));
         add.Click += async (_, _) => await EditPropertyAsync(null);
         InspectorContent.Children.Add(add);
+    }
+
+    /// <summary>MacInspectorPropertyRow: type glyph, name and a type-aware
+    /// value. The row edits on click; checkboxes toggle in place, URLs open
+    /// on click with a trailing edit button, lists show chips, and the
+    /// context menu offers "Edit property…".</summary>
+    private FrameworkElement PropertyRow(global::Zerus.App.Editor.NoteSession session, VaultLibrary library, PropertyField field)
+    {
+        var kind = PropertyRows.Kind(field);
+        var editable = PropertyRows.Editable(field);
+        var grid = new Grid { ColumnSpacing = 8, MinHeight = 22 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(116) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var key = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) };
+        key.Children.Add(new FontIcon { Glyph = PropertyRows.Glyph(field.Type), FontSize = 11, Width = 16, Foreground = Theme("TextFillColorTertiaryBrush") });
+        key.Children.Add(new TextBlock { Text = field.Name, MaxWidth = 94, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Theme("TextFillColorSecondaryBrush") });
+        ToolTipService.SetToolTip(key, field.Name);
+        grid.Children.Add(key);
+        var value = PropertyValueView(session, library, field, kind, editable);
+        Grid.SetColumn(value, 1);
+        grid.Children.Add(value);
+
+        var menu = new MenuFlyout();
+        var edit = new MenuFlyoutItem { Text = "Edit property…", Icon = new FontIcon { Glyph = "" }, IsEnabled = editable };
+        edit.Click += async (_, _) => await EditPropertyAsync(field);
+        menu.Items.Add(edit);
+
+        FrameworkElement row;
+        if (editable && kind is not (PropertyRowKind.Checkbox or PropertyRowKind.Link))
+        {
+            // The whole row is a button (Invoke edits), like the Mac's tap target.
+            var button = new Button
+            {
+                Content = grid,
+                Padding = new Thickness(6, 3, 6, 3),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                CornerRadius = new CornerRadius(6),
+            };
+            button.Click += async (_, _) => await EditPropertyAsync(field);
+            ToolTipService.SetToolTip(button, "Edit " + field.Name);
+            row = button;
+        }
+        else
+        {
+            var border = new Border { Child = grid, Padding = new Thickness(6, 3, 6, 3), CornerRadius = new CornerRadius(6), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+            border.PointerEntered += (_, _) => border.Background = Theme("SubtleFillColorSecondaryBrush");
+            border.PointerExited += (_, _) => border.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            if (!editable) ToolTipService.SetToolTip(border, "This value uses YAML the inspector does not edit. It is kept unchanged.");
+            row = border;
+        }
+        row.ContextFlyout = menu;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row, field.Name);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(row, kind switch
+        {
+            PropertyRowKind.Preserved => "Preserved YAML",
+            PropertyRowKind.Empty => "Empty",
+            _ => DisplayValue(field),
+        });
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(row, "PropertyRow:" + field.Name);
+        if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_PROPERTY_MENU") is { Length: > 0 } target
+            && target.Equals(field.Name, StringComparison.OrdinalIgnoreCase) && editable && !_propertyMenuTested)
+        {
+            // Opens the row's own context menu (UIA cannot right-click); its
+            // "Edit property…" item is then invoked through UI Automation.
+            // Startup focus changes can light-dismiss it and a refresh replaces
+            // the row, so it reopens (a few times) until the item is chosen.
+            edit.Click += (_, _) => _propertyMenuTested = true;
+            var opens = 0;
+            async void Show()
+            {
+                await Task.Delay(1000);
+                if (_propertyMenuTested || opens >= 8 || row.XamlRoot is null || row.Parent is null) return;
+                opens++;
+                menu.ShowAt(row, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { ShowMode = Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowMode.Standard });
+            }
+            row.Loaded += (_, _) => Show();
+            menu.Closed += (_, _) => Show();
+        }
+        return row;
+    }
+
+    private bool _propertyMenuTested;
+
+    private FrameworkElement PropertyValueView(global::Zerus.App.Editor.NoteSession session, VaultLibrary library, PropertyField field, PropertyRowKind kind, bool editable)
+    {
+        switch (kind)
+        {
+            case PropertyRowKind.Preserved:
+                return new TextBlock { Text = "Preserved YAML", FontStyle = Windows.UI.Text.FontStyle.Italic, Foreground = Theme("TextFillColorTertiaryBrush") };
+            case PropertyRowKind.Checkbox:
+                var box = new CheckBox { IsChecked = field.Checked, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0), IsEnabled = editable };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, field.Name);
+                ToolTipService.SetToolTip(box, field.Name);
+                async void Toggled(object sender, RoutedEventArgs args)
+                {
+                    box.IsEnabled = false;
+                    await WritePropertyAsync(session, library, field.Name, PropertyRows.Toggle(box.IsChecked == true), field.Definition);
+                    // Redraw either way, so a failed write shows the stored value again.
+                    RefreshInspector();
+                }
+                box.Checked += Toggled;
+                box.Unchecked += Toggled;
+                return box;
+            case PropertyRowKind.Empty:
+                return new TextBlock { Text = "Empty", Foreground = Theme("TextFillColorDisabledBrush") };
+            case PropertyRowKind.Chips:
+                var chips = new global::Zerus.App.Collections.WrapPanel { Spacing = 4 };
+                foreach (var item in PropertyRows.Chips(field))
+                {
+                    chips.Children.Add(new Border
+                    {
+                        Child = new TextBlock { Text = item, FontSize = 11.5, FontWeight = Microsoft.UI.Text.FontWeights.Medium, MaxWidth = 150, TextTrimming = TextTrimming.CharacterEllipsis },
+                        Padding = new Thickness(7, 2, 7, 2),
+                        CornerRadius = new CornerRadius(9),
+                        Background = global::Zerus.App.Collections.CollectionCards.Tint(0.14),
+                    });
+                }
+                return chips;
+            case PropertyRowKind.Link:
+                var display = field.Display ?? string.Empty;
+                var line = new Grid { ColumnSpacing = 4 };
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var shortText = new TextBlock { Text = PropertyRows.ShortUrl(display), TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Theme("AccentTextFillColorPrimaryBrush") };
+                if (PropertyRows.OpenableUrl(display) is { } uri)
+                {
+                    var open = new HyperlinkButton { Content = shortText, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Left };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open, "Open link");
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(open, display);
+                    ToolTipService.SetToolTip(open, "Open " + display);
+                    open.Click += async (_, _) => await OpenPropertyUrlAsync(uri);
+                    line.Children.Add(open);
+                }
+                else
+                {
+                    ToolTipService.SetToolTip(shortText, display);
+                    line.Children.Add(shortText);
+                }
+                if (editable)
+                {
+                    var pencil = new Button
+                    {
+                        Content = new FontIcon { Glyph = "", FontSize = 11 },
+                        Padding = new Thickness(4, 2, 4, 2),
+                        Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                        BorderThickness = new Thickness(0),
+                        Opacity = 0.55,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(pencil, "Edit link");
+                    ToolTipService.SetToolTip(pencil, "Edit " + field.Name);
+                    pencil.Click += async (_, _) => await EditPropertyAsync(field);
+                    Grid.SetColumn(pencil, 1);
+                    line.Children.Add(pencil);
+                }
+                return line;
+            default:
+                return new TextBlock
+                {
+                    Text = DisplayValue(field),
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxLines = 3,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Foreground = Theme("TextFillColorPrimaryBrush"),
+                };
+        }
+    }
+
+    /// <summary>Opens a URL property in the default browser (http, https and
+    /// mailto only). Under automation nothing is launched: the address is
+    /// appended to <c>ZERUS_TEST_OPENED_URLS</c> instead.</summary>
+    private async Task OpenPropertyUrlAsync(Uri uri)
+    {
+        if (App.Automation)
+        {
+            if (Environment.GetEnvironmentVariable("ZERUS_TEST_OPENED_URLS") is { Length: > 0 } log)
+            {
+                await File.AppendAllTextAsync(log, uri.AbsoluteUri + Environment.NewLine);
+            }
+            return;
+        }
+        if (!await Windows.System.Launcher.LaunchUriAsync(uri))
+        {
+            ShowStatus(InfoBarSeverity.Warning, "Couldn't open the link", uri.AbsoluteUri);
+        }
     }
 
     /// <summary>MacInspectorRevisionCard: the current revision and Version History.</summary>
@@ -628,8 +852,12 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Primary,
             RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
         };
-        dialog.PrimaryButtonClick += (_, args) =>
+        // MacPropertyEditor.save(): an invalid value, or a write that fails,
+        // keeps the sheet open with the reason inline.
+        var writtenInDialog = false;
+        dialog.PrimaryButtonClick += async (sender, args) =>
         {
+            issue.Text = string.Empty;
             try
             {
                 var kind = Current();
@@ -642,7 +870,23 @@ public sealed partial class MainWindow
                     PropertyType.List when choices is not null => new PropertyInput(kind, Items: choices.Where(box => box.IsChecked == true).Select(box => (string)box.Content).Order(StringComparer.Ordinal).ToList()),
                     _ => new PropertyInput(kind, text?.Text ?? string.Empty),
                 };
-                _pendingProperty = (name.Text.Trim(), input);
+                var chosenName = name.Text.Trim();
+                // Validates the name and the value against the definition before anything is written.
+                _ = PropertyEditing.Set(note?.Content ?? string.Empty, chosenName, input, definition);
+                _pendingProperty = (chosenName, input);
+                if (note is null)
+                {
+                    var deferral = args.GetDeferral();
+                    try
+                    {
+                        writtenInDialog = await WritePropertyAsync(session!, library, chosenName, input, definition, message => issue.Text = message);
+                        if (!writtenInDialog) args.Cancel = true;
+                    }
+                    finally
+                    {
+                        deferral.Complete();
+                    }
+                }
             }
             catch (NoteOperationException error)
             {
@@ -661,7 +905,7 @@ public sealed partial class MainWindow
         {
             await WritePropertyAsync(session!, library, field.Name, null, definition);
         }
-        else if (result == ContentDialogResult.Primary && _pendingProperty is { } pending)
+        else if (result == ContentDialogResult.Primary && !writtenInDialog && _pendingProperty is { } pending)
         {
             await WritePropertyAsync(session!, library, pending.Name, pending.Input, definition);
         }
@@ -669,13 +913,20 @@ public sealed partial class MainWindow
 
     /// <summary>MacWorkspace.setProperty: save, write the front matter change
     /// against the saved revision, then reload the note.</summary>
-    private async Task WritePropertyAsync(global::Zerus.App.Editor.NoteSession session, VaultLibrary library, string name, PropertyInput? input, PropertyDefinition? definition)
+    /// <returns>Whether the property was written; failures go to
+    /// <paramref name="report"/> (the editor sheet) or the status bar.</returns>
+    private async Task<bool> WritePropertyAsync(global::Zerus.App.Editor.NoteSession session, VaultLibrary library, string name, PropertyInput? input, PropertyDefinition? definition, Action<string>? report = null)
     {
+        void Fail(string message)
+        {
+            if (report is not null) report(message);
+            else ShowStatus(InfoBarSeverity.Error, "Couldn't update the property", message);
+        }
         await session.SaveAsync();
         if (session.State is global::Zerus.App.Editor.SaveState.Conflict or global::Zerus.App.Editor.SaveState.Failed)
         {
-            ShowStatus(InfoBarSeverity.Error, "Couldn't update the property", "Save or reload your changes first. " + session.LastError);
-            return;
+            Fail("Save or reload your changes first. " + session.LastError);
+            return false;
         }
         try
         {
@@ -695,12 +946,14 @@ public sealed partial class MainWindow
             }
             NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
             RefreshInspector();
+            return true;
         }
         catch (Exception error) when (error is NoteOperationException or EditException or IOException or UnauthorizedAccessException)
         {
-            ShowStatus(InfoBarSeverity.Error, "Couldn't update the property", error is EditException { Kind: EditErrorKind.Conflict }
+            Fail(error is EditException { Kind: EditErrorKind.Conflict }
                 ? "The note changed outside Zerus. It will reload; try again."
                 : error.Message);
+            return false;
         }
     }
 

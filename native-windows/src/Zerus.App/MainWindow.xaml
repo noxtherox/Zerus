@@ -304,12 +304,18 @@
             <TextBlock Text="Welcome to Zerus" HorizontalAlignment="Center" Style="{StaticResource SubtitleTextBlockStyle}" />
             <TextBlock Text="Choose the folder of Markdown notes to open. Zerus edits the files where they are; nothing is copied or uploaded."
                        TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <!-- Filled in code with vaults known to the Zerus CLI; never opened without a click. -->
-            <StackPanel x:Name="KnownVaults" Spacing="6" />
-            <Button x:Name="WelcomeOpen" HorizontalAlignment="Center" Style="{StaticResource AccentButtonStyle}" Click="OpenVault_Click">
-                Open another folder…
-            </Button>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10">
+                <Button x:Name="WelcomeOpen" Style="{StaticResource AccentButtonStyle}" Click="OpenVault_Click">Open Vault…</Button>
+                <Button x:Name="WelcomeNew" Click="NewVault_Click">New Vault…</Button>
+            </StackPanel>
             <ProgressRing x:Name="Loading" IsActive="False" HorizontalAlignment="Center" />
+            <!-- Filled in code (Sidebar/MainWindow.Vaults.cs): recent vaults (MacRecentVaultRow), then vaults known to the Zerus CLI; never opened without a click. -->
+            <ScrollViewer MaxHeight="420" HorizontalScrollMode="Disabled">
+                <StackPanel Spacing="12">
+                    <StackPanel x:Name="WelcomeRecents" Spacing="6" />
+                    <StackPanel x:Name="KnownVaults" Spacing="6" />
+                </StackPanel>
+            </ScrollViewer>
         </StackPanel>
 
         <!-- Search Everything (Ctrl+F, macOS ⌘F MacSearchView) -->
@@ -329,7 +335,7 @@
                 </Grid.ColumnDefinitions>
                 <TextBox x:Name="SearchQuery" Grid.ColumnSpan="2" PlaceholderText="Search notes, files and saved links" FontSize="18"
                          TextChanging="SearchQuery_TextChanging" PreviewKeyDown="SearchQuery_PreviewKeyDown" />
-                <local:SearchFilterPanel Grid.Row="1" Grid.ColumnSpan="2" xmlns:local="using:Zerus.App">
+                <local:SearchFilterPanel x:Name="SearchFilterBar" Grid.Row="1" Grid.ColumnSpan="2" xmlns:local="using:Zerus.App">
                     <ComboBox x:Name="SearchKind" MinWidth="130" SelectionChanged="SearchFilter_Changed" />
                     <ComboBox x:Name="SearchFolder" MinWidth="160" SelectionChanged="SearchFilter_Changed" />
                     <ComboBox x:Name="SearchDays" MinWidth="130" SelectionChanged="SearchFilter_Changed" />
@@ -344,9 +350,9 @@
                           IsItemClickEnabled="True" ItemClick="SearchResults_ItemClick" />
                 <ScrollViewer Grid.Row="3" Grid.Column="1" Padding="12" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                     <StackPanel Spacing="8">
-                        <TextBlock x:Name="SearchPreviewTitle" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock x:Name="SearchPreviewPath" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
-                        <TextBlock x:Name="SearchPreviewText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                        <TextBlock x:Name="SearchPreviewTitle" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                        <StackPanel x:Name="SearchPreviewBody" Spacing="6" AutomationProperties.Name="Result preview" />
                     </StackPanel>
                 </ScrollViewer>
             </Grid>

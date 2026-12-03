@@ -95,9 +95,17 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
   package identity with the `systemAIModels` capability and an NPU or
   supported GPU, and this app is unpackaged (see the parity tracker).
 - At launch, reopens the last vault chosen in this app. Otherwise the welcome
-  screen lists the vaults known to the CLI (`%APPDATA%\zerus\vaults.json`,
-  read only) to choose from. The registry's "default" can be stale, so it is
-  never opened automatically.
+  screen offers Open Vault…, New Vault…, this PC's recent vaults (icons,
+  More › Change Icon…/Show in File Explorer/Remove from Recents, which never
+  touches the folder; the first five, then Show All) and the other vaults
+  known to the CLI (`%APPDATA%\zerus\vaults.json`, read only). The
+  registry's "default" can be stale, so it is never opened automatically.
+- New Vault… (welcome screen and the sidebar vault menu; macOS
+  `createVault()`) asks for a name (default "Notes") and a location
+  (Documents; under automation none until Choose…, which uses
+  `ZERUS_TEST_PICK_FOLDER`), creates only the empty folder
+  (`Zerus.Core/RecentVaultList.Create`; an existing name is refused) and
+  opens it.
 - Per-device preferences live in `%LOCALAPPDATA%\Zerus\WinUI\settings.json`.
   The app writes into the vault only when you edit a note (no manifest is created).
 - Sidebar: All notes, Pinned, the folder tree with counts, then Archive and
@@ -372,12 +380,23 @@ not reachable through UIA; http(s) URLs load in a child frame).
 one (any other state name, such as `NotInstalled`, forces that state), and
 `ZERUS_TEST_CLI_HOME` (default `%TEMP%\zerus-test-cli-home`) receives CLI and
 agent-skill installs; the user PATH is never changed under automation.
+CLI vault registration (and its status) uses `ZERUS_TEST_VAULTS_FILE`, else
+`vaults.json` in that scratch CLI home, never the real
+`%APPDATA%\zerus\vaults.json`.
+Inspector URL properties never launch a browser under automation; set
+`ZERUS_TEST_OPENED_URLS=<file>` to record each opened address there instead.
+`ZERUS_TEST_PROPERTY_MENU=<property name>` opens that inspector row's
+context menu ("Edit property…") once at startup, since UI Automation has no
+right-click.
 
 ## On-device AI and the sparse package
 
 On-device AI (Ask Your Notes with Ctrl+J or Ctrl+Enter in Search Everything,
 Summarize, Rewrite, Edit, Add to Note, Change Properties, New Note with AI)
-ports the Mac's prompts and pipelines (`Zerus.Core/LocalAI`). The Mac runs
+ports the Mac's prompts, pipelines and semantic index (`Zerus.Core/LocalAI`;
+the index lives in `%LOCALAPPDATA%\Zerus\WinUI\LocalAI\Index`, embeddings from
+`LanguageModel.GenerateEmbeddingVectors`, a word-hashing embedder under
+`ZERUS_TEST_LOCAL_AI`). The Mac runs
 downloaded MLX models; Windows uses the system language model from the Windows
 AI APIs (`Microsoft.Windows.AI.Text.LanguageModel`, in Windows App SDK 2.7;
 no Limited Access Feature token is needed with this SDK). Everything is gated

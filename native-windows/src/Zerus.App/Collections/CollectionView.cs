@@ -87,6 +87,7 @@ internal sealed partial class CollectionView : UserControl
         layout.Children.Add(_message);
         Grid.SetRow(_body, 2);
         layout.Children.Add(_body);
+        SetUpKeyboard();
         Grid.SetRow(BarHost, 2);
         layout.Children.Add(BarHost);
         Content = layout;

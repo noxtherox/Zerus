@@ -57,6 +57,8 @@ internal static class TableView
                     cell.Tapped += (_, e) =>
                     {
                         e.Handled = true;
+                        // Shift+click extends a text range into the cell (BlockRow.SourceOffsetAt).
+                        if (BlockRow.IsDown(VirtualKey.Shift)) return;
                         Edit(owner, grid, table, r, c);
                     };
                     cell.ContextFlyout = Menu(owner, table, r, c);
@@ -70,9 +72,20 @@ internal static class TableView
         return grid;
     }
 
-    private static TextBlock Display(MarkdownTable table, int row, int column) => new()
+    /// <summary>A cell's text: a RichTextBlock (one paragraph, one run) so a text
+    /// range can hit-test and highlight characters in it (BlockRow.Table).</summary>
+    private static RichTextBlock Display(MarkdownTable table, int row, int column)
     {
-        Text = string.Concat(InlineMarkdown.Parse(table.Rows[row][column]).Select(run => run.Text)),
+        var text = DisplayBlock(table, row, column);
+        var paragraph = new Microsoft.UI.Xaml.Documents.Paragraph();
+        paragraph.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = string.Concat(InlineMarkdown.Parse(table.Rows[row][column]).Select(run => run.Text)) });
+        text.Blocks.Add(paragraph);
+        return text;
+    }
+
+    private static RichTextBlock DisplayBlock(MarkdownTable table, int row, int column) => new()
+    {
+        IsTextSelectionEnabled = false,
         FontSize = BlockRow.BodySize - 1,
         FontWeight = row == 0 ? FontWeights.SemiBold : FontWeights.Normal,
         TextWrapping = TextWrapping.Wrap,

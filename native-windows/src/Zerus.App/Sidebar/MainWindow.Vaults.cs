@@ -8,8 +8,9 @@ namespace Zerus.App;
 
 /// <summary>
 /// Recent vaults (macOS <c>MacRecentVaults</c>): the vault name at the top
-/// of the sidebar opens a menu with Open Vault…, Change Vault Icon…, Manage
-/// Vaults… and the recent vaults. Recents and icons stay on this PC
+/// of the sidebar opens a menu with Open Vault…, New Vault…, Change Vault
+/// Icon…, Manage Vaults… and the recent vaults; the welcome screen lists the
+/// recent vaults too. Recents and icons stay on this PC
 /// (<see cref="RecentVaults"/>), never in a vault.
 /// </summary>
 public sealed partial class MainWindow
@@ -27,7 +28,141 @@ public sealed partial class MainWindow
         };
     }
 
-    private void OnRecentVaultsChanged(object? sender, EventArgs e) => ShowVaultIcon();
+    private void OnRecentVaultsChanged(object? sender, EventArgs e)
+    {
+        ShowVaultIcon();
+        if (_library is null) ShowKnownVaults();
+    }
+
+    private bool _showAllRecents;
+
+    /// <summary>The welcome screen's Recent list (macOS welcome view): the
+    /// first five recent vaults with their icons, Change Icon… and Remove
+    /// from Recents, and Show All N Recent Vaults….</summary>
+    private void ShowWelcomeRecents()
+    {
+        WelcomeRecents.Children.Clear();
+        var recents = RecentVaults.Stored();
+        if (recents.Count == 0) return;
+        WelcomeRecents.Children.Add(new TextBlock
+        {
+            Text = "Recent",
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Opacity = 0.7,
+            Margin = new Thickness(4, 0, 0, 0),
+        });
+        var rows = new StackPanel();
+        var shown = _showAllRecents ? recents : recents.Take(5).ToList();
+        for (var index = 0; index < shown.Count; index++)
+        {
+            var path = shown[index];
+            rows.Children.Add(VaultRow(path, false,
+                () => _ = OpenRecentVaultAsync(path),
+                () => _ = ChangeVaultIconAsync(path),
+                () => RecentVaults.Forget(path)));
+            if (index < shown.Count - 1) rows.Children.Add(new Border { Height = 1, Margin = new Thickness(54, 0, 0, 0), Background = Theme("DividerStrokeColorDefaultBrush") });
+        }
+        WelcomeRecents.Children.Add(new Border
+        {
+            Child = rows,
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            BorderBrush = Theme("CardStrokeColorDefaultBrush"),
+            Background = Theme("CardBackgroundFillColorDefaultBrush"),
+        });
+        if (recents.Count > 5)
+        {
+            var toggle = new HyperlinkButton
+            {
+                Content = _showAllRecents ? "Show Fewer" : $"Show All {recents.Count} Recent Vaults…",
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            toggle.Click += (_, _) =>
+            {
+                _showAllRecents = !_showAllRecents;
+                ShowWelcomeRecents();
+            };
+            WelcomeRecents.Children.Add(toggle);
+        }
+    }
+
+    private void NewVault_Click(object sender, RoutedEventArgs e) => _ = NewVaultAsync();
+
+    /// <summary>New Vault… (macOS <c>createVault()</c>): choose a name and a
+    /// location, create the empty folder there and open it.</summary>
+    private async Task NewVaultAsync()
+    {
+        var location = App.Automation ? null : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) is { Length: > 0 } documents ? documents : null;
+        var panel = new StackPanel { Spacing = 10, Width = 440 };
+        panel.Children.Add(Caption("Zerus creates a new folder for your Markdown notes."));
+        var name = new TextBox { Header = "Vault name", Text = Zerus.Core.RecentVaultList.DefaultName };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(name, "Vault name");
+        name.SelectAll();
+        panel.Children.Add(name);
+        var where = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(where, "Vault location");
+        var choose = new Button { Content = "Choose…" };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(choose, "Choose location");
+        var locationRow = new Grid { ColumnSpacing = 8 };
+        locationRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        locationRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        locationRow.Children.Add(where);
+        Grid.SetColumn(choose, 1);
+        locationRow.Children.Add(choose);
+        panel.Children.Add(new TextBlock { Text = "Location" });
+        panel.Children.Add(locationRow);
+        var issue = new TextBlock { Foreground = Theme("SystemFillColorCriticalBrush"), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, IsTextSelectionEnabled = true };
+        panel.Children.Add(issue);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "New Vault",
+            Content = panel,
+            PrimaryButtonText = "Create Vault",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+        };
+        void Refresh()
+        {
+            where.Text = location ?? "Choose where to create it.";
+            where.Opacity = location is null ? 0.7 : 1;
+            ToolTipService.SetToolTip(where, location);
+            var problem = Zerus.Core.RecentVaultList.NameIssue(name.Text);
+            dialog.IsPrimaryButtonEnabled = location is not null && problem is null;
+            issue.Text = name.Text.Trim().Length == 0 ? string.Empty : problem ?? string.Empty;
+            issue.Visibility = issue.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        name.TextChanged += (_, _) => Refresh();
+        choose.Click += async (_, _) =>
+        {
+            if (await global::Zerus.App.Links.LinkUi.PickFolderAsync(AppWindow.Id) is { } picked)
+            {
+                location = picked;
+                Refresh();
+            }
+        };
+        string? created = null;
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            try
+            {
+                created = Zerus.Core.RecentVaultList.Create(location ?? string.Empty, name.Text);
+            }
+            catch (Zerus.Core.NoteOperationException error)
+            {
+                args.Cancel = true;
+                issue.Text = error.Message;
+                issue.Visibility = Visibility.Visible;
+            }
+        };
+        Refresh();
+        await dialog.ShowAsync();
+        if (created is null) return;
+        if (_session is { } session) await session.SaveAsync();
+        await OpenVaultAsync(created);
+    }
 
     /// <summary>Called once a vault is shown: remembers it and shows its icon.</summary>
     private void VaultOpened(VaultLibrary library)
@@ -57,6 +192,7 @@ public sealed partial class MainWindow
         }
         var current = _library?.Root;
         Add("Open Vault…", "", () => OpenVault_Click(this, new RoutedEventArgs()));
+        Add("New Vault…", "", () => _ = NewVaultAsync());
         Add("Note Recovery Drafts…", "", ShowNoteRecovery, current is not null);
         Add("Change Vault Icon…", "", () => { if (current is not null) _ = ChangeVaultIconAsync(current); }, current is not null);
         Add("Manage Vaults…", "", () => _ = ManageVaultsAsync());
@@ -175,7 +311,7 @@ public sealed partial class MainWindow
             });
         }
         text.Children.Add(title);
-        text.Children.Add(new TextBlock { Text = RecentVaults.Location(path), Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis });
+        text.Children.Add(new TextBlock { Text = RecentVaults.Location(path), Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], Opacity = 0.7, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
         Grid.SetColumn(text, 1);
         label.Children.Add(text);
         var openButton = new Button

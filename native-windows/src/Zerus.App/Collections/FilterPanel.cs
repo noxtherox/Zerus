@@ -266,7 +266,8 @@ internal sealed partial class FilterPanel : UserControl
             var values = (option?.Values ?? new HashSet<CollectionValue>()).Union(accepted).OrderBy(value => value.Id, StringComparer.Ordinal);
             foreach (var value in values)
             {
-                var box = new CheckBox { Content = ValueLabel(value), IsChecked = accepted.Contains(value), MinHeight = 28 };
+                // MacFilterPanel: date options read in the chosen date format (MacDateLabel).
+                var box = new CheckBox { Content = option?.IsDate == true ? Models.DateDisplay.Display(value.Value) : ValueLabel(value), IsChecked = accepted.Contains(value), MinHeight = 28 };
                 box.Click += (_, _) => Edit(target =>
                 {
                     target.Values ??= [];

@@ -76,6 +76,7 @@ public sealed partial class NoteEditor : UserControl
         root.Children.Add(bar);
         Grid.SetRow(_scroller, 1);
         root.Children.Add(_scroller);
+        InitializeSource(root);
         Content = root;
         _preview = new NotePreview(this);
         IsTabStop = true;
@@ -94,7 +95,10 @@ public sealed partial class NoteEditor : UserControl
 
     public void Load(NoteSession? session)
     {
+        // Reloading the same note keeps source mode; another note opens in rich text.
+        var same = session is not null && ReferenceEquals(session, _session);
         _session = session;
+        ResetSourceMode(keep: same);
         _selection = null;
         _text = null;
         _drag = null;
@@ -285,6 +289,7 @@ public sealed partial class NoteEditor : UserControl
 
     internal bool TextEdited(BlockRow row, string text, int caretAfter, out int caretShift)
     {
+        Report("DBG TextEdited " + text);
         var index = IndexOf(row);
         var before = Math.Max(caretAfter - (text.Length - Blocks[index].Text.Length), 0);
         Record(ChangeKind.Typing, new CaretTarget(index, before));
@@ -498,7 +503,8 @@ public sealed partial class NoteEditor : UserControl
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (_session is null) return;
+        // Source mode is plain text with its own undo.
+        if (_session is null || _sourceMode) return;
         var ctrl = BlockRow.IsDown(VirtualKey.Control);
         var shift = BlockRow.IsDown(VirtualKey.Shift);
         if (ctrl && (e.Key == VirtualKey.Y || (e.Key == VirtualKey.Z && shift)))

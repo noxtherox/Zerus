@@ -26,8 +26,9 @@ public sealed class BlockDocument
         Newline = newline;
     }
 
-    /// <summary>BOM and frontmatter exactly as read; never modified by the editor.</summary>
-    public string Header { get; }
+    /// <summary>BOM and frontmatter exactly as read; the rich editor never
+    /// modifies it (only full-source editing, <see cref="SetSource"/>).</summary>
+    public string Header { get; private set; }
 
     public IReadOnlyList<Block> Blocks => _blocks;
 
@@ -92,6 +93,48 @@ public sealed class BlockDocument
 
     public CaretTarget? Redo(CaretTarget current) => Step(_redo, _undo, current);
 
+    /// <summary>Replaces the whole body as one undo step (an approved
+    /// on-device AI edit; macOS <c>MacLocalAIEditorRequest</c> <c>.replace</c>).
+    /// The frontmatter header is not part of the editor's text and stays as is.</summary>
+    public void ReplaceBody(string body, CaretTarget caret)
+    {
+        RecordChange(ChangeKind.Structure, caret, DateTimeOffset.UtcNow);
+        _blocks.Clear();
+        _blocks.AddRange(MarkdownBlocks.Parse(body));
+        if (_blocks.Count == 0 || _blocks[^1].Ending.Length > 0)
+        {
+            _blocks.Add(new Block(BlockKind.Paragraph, string.Empty, string.Empty, string.Empty, string.Empty));
+        }
+        _lastTyping = null;
+    }
+
+    /// <summary>The body's Markdown (everything after the header).</summary>
+    public string Body => SerializeBody();
+
+    /// <summary>
+    /// Source mode (MacWorkspace <c>sourceMode</c>): replaces the body, or with
+    /// <paramref name="full"/> the whole file including its frontmatter (an
+    /// external note's "Edit full source"), from the Markdown being typed. The
+    /// caller records one undo step for the source session (<see cref="RecordChange"/>),
+    /// so this records none.
+    /// </summary>
+    public void SetSource(string text, bool full)
+    {
+        var body = text;
+        if (full)
+        {
+            body = Frontmatter.NoteBody(text);
+            Header = text[..(text.Length - body.Length)];
+        }
+        _blocks.Clear();
+        _blocks.AddRange(MarkdownBlocks.Parse(body));
+        if (_blocks.Count == 0 || _blocks[^1].Ending.Length > 0)
+        {
+            _blocks.Add(new Block(BlockKind.Paragraph, string.Empty, string.Empty, string.Empty, string.Empty));
+        }
+        _lastTyping = null;
+    }
+
     private CaretTarget? Step(List<(string Body, CaretTarget Caret)> from, List<(string Body, CaretTarget Caret)> to, CaretTarget current)
     {
         if (from.Count == 0) return null;
@@ -119,41 +162,64 @@ public sealed class BlockDocument
     }
 
     /// <summary>Whether a text range can end inside this block's text (a line
-    /// block). See <see cref="IsRangeEnd"/> for code.</summary>
+    /// block). See <see cref="IsRangeEnd"/> for code and tables.</summary>
     public bool IsTextBlock(int index) =>
         _blocks[index] is { IsEditable: true, Kind: not (BlockKind.Code or BlockKind.Table or BlockKind.Rule or BlockKind.Blank) };
 
-    /// <summary>Whether a text range can end at an offset in this block: line
-    /// blocks and code (whose lines are text in the Mac's single text view).
-    /// Tables, rules and blank lines are taken whole.</summary>
-    public bool IsRangeEnd(int index) => IsTextBlock(index) || _blocks[index].Kind == BlockKind.Code;
+    /// <summary>Whether a text range can end at a position in this block: line
+    /// blocks, code (whose lines are text in the Mac's single text view) and
+    /// tables (a position in a cell, <see cref="TableRange"/>). Rules and blank
+    /// lines have no text and are taken whole.</summary>
+    public bool IsRangeEnd(int index) => IsTextBlock(index) || _blocks[index].Kind == BlockKind.Code || IsTable(index);
+
+    /// <summary>The end position of a block for a text range: its text's length,
+    /// or a table's linear cell length (<see cref="TableRange"/>).</summary>
+    public int RangeLength(int index) =>
+        _blocks[index].Kind == BlockKind.Table ? TableRange.Length(_blocks[index].Text) ?? _blocks[index].Text.Length : _blocks[index].Text.Length;
+
+    private bool IsTable(int index) => _blocks[index].Kind == BlockKind.Table && TableRange.Length(_blocks[index].Text) is not null;
 
     /// <summary>
     /// The Markdown of a text range from (<paramref name="from"/>,
     /// <paramref name="fromOffset"/>) to (<paramref name="to"/>,
-    /// <paramref name="toOffset"/>), offsets in each block's text: the first
-    /// block's text from the offset (with its marker when it starts at 0), the
-    /// blocks between as they are, and the last block's marker and text up to
-    /// the offset. A partly selected code block is copied as a code block of
-    /// the selected lines, keeping its fence and language (MacMarkdown
-    /// serializedMarkdown over a partial MacRichCode). Other blocks are whole.
+    /// <paramref name="toOffset"/>), as the Mac copies it (MacClipboard.selection
+    /// then MacMarkdown.markdown): the first block's text from the offset (with
+    /// its marker when it starts at 0), the blocks between as they are, and the
+    /// last block's marker and text up to the offset. Formatting and links cut
+    /// by an end keep their markers around the selected part
+    /// (<see cref="InlineMarkdown.Slice"/>). A partly selected code block is a
+    /// code block of the selected lines with its fence and language; a partly
+    /// selected table gives its selected cells' text, one paragraph each.
     /// </summary>
     public string CopyText(int from, int fromOffset, int to, int toOffset)
     {
         var first = _blocks[from];
+        var last = _blocks[to];
+        fromOffset = Math.Clamp(fromOffset, 0, RangeLength(from));
+        toOffset = Math.Clamp(toOffset, 0, RangeLength(to));
         if (from == to)
         {
-            return IsRangeEnd(from) ? first.Text[Math.Clamp(fromOffset, 0, first.Text.Length)..Math.Clamp(toOffset, Math.Clamp(fromOffset, 0, first.Text.Length), first.Text.Length)] : CopySource(from, to);
+            toOffset = Math.Max(toOffset, fromOffset);
+            if (IsTextBlock(from)) return InlineMarkdown.Slice(first.Text, fromOffset, toOffset);
+            if (first.Kind == BlockKind.Code) return first.Text[fromOffset..toOffset];
+            if (IsTable(from) && (fromOffset > 0 || toOffset < RangeLength(from)))
+            {
+                return TableRange.CopyCells(MarkdownTable.Parse(first.Text)!, fromOffset, toOffset, Newline);
+            }
+            return CopySource(from, to);
         }
         var builder = new System.Text.StringBuilder();
-        fromOffset = Math.Clamp(fromOffset, 0, first.Text.Length);
-        if (IsTextBlock(from) && fromOffset > 0)
+        if (fromOffset > 0 && IsTextBlock(from))
         {
-            builder.Append(first.Text[fromOffset..]);
+            builder.Append(InlineMarkdown.Slice(first.Text, fromOffset, first.Text.Length));
         }
-        else if (first.Kind == BlockKind.Code && fromOffset > 0)
+        else if (fromOffset > 0 && first.Kind == BlockKind.Code)
         {
             builder.Append(Trimmed(first.CodeSource(first.Text[fromOffset..])));
+        }
+        else if (fromOffset > 0 && IsTable(from))
+        {
+            builder.Append(TableRange.CopyCells(MarkdownTable.Parse(first.Text)!, fromOffset, RangeLength(from), Newline));
         }
         else
         {
@@ -164,47 +230,96 @@ public sealed class BlockDocument
         {
             builder.Append(string.Concat(_blocks.Skip(from + 1).Take(to - from - 1).Select(block => block.Source)));
         }
-        var last = _blocks[to];
-        toOffset = Math.Clamp(toOffset, 0, last.Text.Length);
-        builder.Append(IsTextBlock(to) ? last.Quote + last.Prefix + last.Text[..toOffset]
-            : last.Kind == BlockKind.Code && toOffset < last.Text.Length ? Trimmed(last.CodeSource(last.Text[..toOffset]))
-            : CopySource(to, to));
+        if (IsTextBlock(to))
+        {
+            builder.Append(last.Quote + last.Prefix + InlineMarkdown.Slice(last.Text, 0, toOffset));
+        }
+        else if (last.Kind == BlockKind.Code && toOffset < last.Text.Length)
+        {
+            builder.Append(Trimmed(last.CodeSource(last.Text[..toOffset])));
+        }
+        else if (IsTable(to) && toOffset < RangeLength(to))
+        {
+            builder.Append(TableRange.CopyCells(MarkdownTable.Parse(last.Text)!, 0, toOffset, Newline));
+        }
+        else
+        {
+            builder.Append(CopySource(to, to));
+        }
         return builder.ToString();
     }
 
     private static string Trimmed(string text) =>
         text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2] : text.EndsWith('\n') ? text[..^1] : text;
 
-    /// <summary>Deletes a text range (see <see cref="CopyText"/>): two line
-    /// blocks are joined (the first keeps its text before the range and gains
-    /// the last's text after it); a code block at an end keeps its unselected
-    /// lines as code; blocks wholly inside are removed. Returns the caret.</summary>
+    /// <summary>
+    /// Deletes a text range (see <see cref="CopyText"/>) the way the Mac's text
+    /// view does: two line blocks are joined (formatting cut by the range stays
+    /// closed on each side); a code block at an end keeps its unselected lines
+    /// as code; a table at an end keeps its grid with the selected cell text
+    /// cleared (MacRichTable.replacing), and when the range starts in a table
+    /// the rest of a following text block joins the first cut cell; blocks
+    /// wholly inside are removed. Returns the caret.
+    /// </summary>
     public CaretTarget DeleteText(int from, int fromOffset, int to, int toOffset)
     {
         var first = _blocks[from];
         var last = _blocks[to];
-        bool firstText = IsTextBlock(from), lastText = IsTextBlock(to);
-        fromOffset = IsRangeEnd(from) ? Math.Clamp(fromOffset, 0, first.Text.Length) : 0;
-        toOffset = IsRangeEnd(to) ? Math.Clamp(toOffset, 0, last.Text.Length) : last.Text.Length;
+        fromOffset = IsRangeEnd(from) ? Math.Clamp(fromOffset, 0, RangeLength(from)) : 0;
+        toOffset = IsRangeEnd(to) ? Math.Clamp(toOffset, 0, RangeLength(to)) : RangeLength(to);
         if (from == to)
         {
-            if (!IsRangeEnd(from)) return DeleteRange(from, to);
-            first.SetText(first.Text.Remove(fromOffset, Math.Max(0, toOffset - fromOffset)));
-            return new CaretTarget(from, fromOffset);
+            toOffset = Math.Max(toOffset, fromOffset);
+            if (IsTextBlock(from))
+            {
+                var left = InlineMarkdown.Slice(first.Text, 0, fromOffset);
+                first.SetText(left + InlineMarkdown.Slice(first.Text, toOffset, first.Text.Length));
+                return new CaretTarget(from, left.Length);
+            }
+            if (first.Kind == BlockKind.Code)
+            {
+                first.SetText(first.Text.Remove(fromOffset, toOffset - fromOffset));
+                return new CaretTarget(from, fromOffset);
+            }
+            if (IsTable(from) && (fromOffset > 0 || toOffset < RangeLength(from)))
+            {
+                first.SetText(TableRange.ClearCells(MarkdownTable.Parse(first.Text)!, fromOffset, toOffset));
+                return new CaretTarget(from, 0);
+            }
+            return DeleteRange(from, to);
         }
+        bool firstText = IsTextBlock(from), lastText = IsTextBlock(to);
         if (firstText && lastText)
         {
-            first.SetText(first.Text[..fromOffset] + last.Text[toOffset..]);
+            var left = InlineMarkdown.Slice(first.Text, 0, fromOffset);
+            first.SetText(left + InlineMarkdown.Slice(last.Text, toOffset, last.Text.Length));
             RemoveJoined(from, to);
-            return new CaretTarget(from, fromOffset);
+            return new CaretTarget(from, left.Length);
         }
-        var keepFirst = firstText || (first.Kind == BlockKind.Code && fromOffset > 0);
-        var keepLast = lastText || (last.Kind == BlockKind.Code && toOffset < last.Text.Length);
-        // A code line break at the edge of the range goes with it.
-        if (keepFirst) first.SetText(firstText ? first.Text[..fromOffset] : first.Text[..fromOffset].TrimEnd('\n'));
-        if (keepLast) last.SetText(lastText ? last.Text[toOffset..] : last.Text[toOffset..].TrimStart('\n'));
+        var firstTable = IsTable(from) && fromOffset > 0;
+        var keepFirst = firstText || firstTable || (first.Kind == BlockKind.Code && fromOffset > 0);
+        // From a table into text, the text after the range joins the cut cell.
+        var joinIntoCell = firstTable && lastText;
+        var keepLast = !joinIntoCell && (lastText || (last.Kind == BlockKind.Code && toOffset < last.Text.Length) || (IsTable(to) && toOffset < RangeLength(to)));
+        if (firstTable)
+        {
+            var rest = joinIntoCell ? InlineMarkdown.Slice(last.Text, toOffset, last.Text.Length) : string.Empty;
+            first.SetText(TableRange.ClearCells(MarkdownTable.Parse(first.Text)!, fromOffset, RangeLength(from), rest));
+        }
+        else if (firstText)
+        {
+            first.SetText(InlineMarkdown.Slice(first.Text, 0, fromOffset));
+        }
+        else if (keepFirst)
+        {
+            // A code line break at the edge of the range goes with it.
+            first.SetText(first.Text[..fromOffset].TrimEnd('\n'));
+        }
         if (keepLast)
         {
+            if (lastText) last.SetText(InlineMarkdown.Slice(last.Text, toOffset, last.Text.Length));
+            else if (last.Kind == BlockKind.Code) last.SetText(last.Text[toOffset..].TrimStart('\n'));
+            else last.SetText(TableRange.ClearCells(MarkdownTable.Parse(last.Text)!, 0, toOffset));
             var start = keepFirst ? from + 1 : from;
             _blocks.RemoveRange(start, to - start);
             EnsureTrailingParagraph();
@@ -217,7 +332,7 @@ public sealed class BlockDocument
         {
             return DeleteRange(from, to);
         }
-        return keepFirst ? new CaretTarget(from, fromOffset) : new CaretTarget(from, 0);
+        return keepFirst && !firstTable ? new CaretTarget(from, first.Text.Length) : new CaretTarget(from, 0);
     }
 
     /// <summary>Removes blocks <paramref name="from"/>..<paramref name="to"/> (inclusive).</summary>
@@ -587,6 +702,48 @@ public sealed class BlockDocument
         EnsureTrailingParagraph();
         var first = at + (before ? 1 : 0);
         return new CaretTarget(Math.Min(first, _blocks.Count - 1), 0);
+    }
+
+    /// <summary>
+    /// The code sheet's Save code (MacCodeEditor, MacCodeRequest.replacing):
+    /// replaces a code block's code and language together. A fenced block's
+    /// fence grows when the code contains a line that would close it, so the
+    /// code stays one block. False (and nothing changes) for a language with a
+    /// line break, or a backtick with a backtick fence.
+    /// </summary>
+    public bool ReplaceCode(int index, string code, string language)
+    {
+        var block = _blocks[index];
+        language = language.Trim();
+        code = code.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        if (block.Kind != BlockKind.Code || language.IndexOfAny(['\r', '\n']) >= 0) return false;
+        if (block.CodeIndent is not null)
+        {
+            if (language.Length > 0 && language.Contains('`', StringComparison.Ordinal)) return false;
+            block.SetText(code);
+            return language.Length == 0 || SetCodeLanguage(index, language);
+        }
+        var line = block.Prefix.TrimEnd('\r', '\n');
+        var openingEnding = block.Prefix[line.Length..];
+        var indent = line[..(line.Length - line.TrimStart(' ').Length)];
+        var marks = line[indent.Length..];
+        var mark = marks[0];
+        if (mark == '`' && language.Contains('`', StringComparison.Ordinal)) return false;
+        var length = marks.TakeWhile(c => c == mark).Count();
+        // A code line that is a run of the fence character at least as long would close the block.
+        foreach (var codeLine in code.Split('\n'))
+        {
+            var trimmed = codeLine.TrimStart(' ');
+            if (codeLine.Length - trimmed.Length > 3) continue;
+            var run = trimmed.TakeWhile(c => c == mark).Count();
+            if (run >= length && trimmed[run..].Trim().Length == 0) length = run + 1;
+        }
+        var fence = new string(mark, length);
+        var closing = block.ClosingFence is { } close ? Block.LeadingWhitespace(close) + fence : null;
+        var replacement = Block.Code(indent + fence + language, openingEnding.Length > 0 ? openingEnding : block.InnerNewline, code, closing, block.Ending, block.InnerNewline, null);
+        replacement.Quote = block.Quote;
+        _blocks[index] = replacement;
+        return true;
     }
 
     /// <summary>Sets a code block's language (the code sheet's Language

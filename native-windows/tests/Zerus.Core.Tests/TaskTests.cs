@@ -374,6 +374,31 @@ public sealed class TaskTests : IDisposable
     }
 
     [Fact]
+    public void NotePickerFoldersLabelsAndListTaskCounts()
+    {
+        static ScannedNote Note(string path) => new(null, path, path, path, "# N\n", false, false, "", 0, new());
+        ScannedNote[] notes = [Note("Root.md"), Note("Work/Deep/A.md"), Note("work2/B.md"), Note(".trash/Gone/C.md")];
+        Assert.Equal(["Work", "Work/Deep", "work2"], TaskViews.NoteFolders(notes));
+        Assert.Equal("Vault root", TaskViews.FolderLabel("Root.md"));
+        Assert.Equal("Work/Deep", TaskViews.FolderLabel("Work/Deep/A.md"));
+        // Every match is a candidate (no cap), filtered by exact folder.
+        var many = Enumerable.Range(0, 30).Select(index => Note($"Inbox/N{index}.md")).ToArray();
+        Assert.Equal(30, TaskNotes.Candidates(many, "", null).Count);
+        Assert.Empty(TaskNotes.Candidates(many, "", ""));
+        var tasks = new[] { ("", false), ("", true), ("work", false), ("work", true), ("work", true) }
+            .Select(value =>
+            {
+                var task = VaultTask.Create("T", value.Item1);
+                if (value.Item2) task.SetCompleted(true, DateTimeOffset.UtcNow);
+                return task;
+            }).ToList();
+        var counts = TaskViews.TaskCounts(tasks);
+        Assert.Equal(2, counts[""]);
+        Assert.Equal(3, counts["work"]);
+        Assert.Equal(1, TaskViews.PendingCounts(tasks)["work"]);
+    }
+
+    [Fact]
     public void TaskDraftRelaunchVaultIsolationCopyCommitAndExplicitDiscardUseActualPrivateFiles()
     {
         Write("""{"categoryOptions":["Research"],"lists":[{"id":"work","name":"Work"}],"tasks":[]}""");

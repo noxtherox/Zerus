@@ -254,6 +254,7 @@ internal sealed partial class CollectionTableView : UserControl
         Place(grid, Cell(date), column);
         CollectionCards.Restyle(grid, selected);
         _data.Mark(note.Path, grid);
+        CollectionCards.AttachNoteMenu(grid, _data, note);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(grid, note.Title);
         return grid;
     }

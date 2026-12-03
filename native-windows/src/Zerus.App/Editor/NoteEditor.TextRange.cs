@@ -47,7 +47,7 @@ public sealed partial class NoteEditor
         if (!keepGoal) _goalX = null;
         anchor = Clamp(anchor);
         focus = Clamp(focus);
-        if (anchor.Block == focus.Block && Document.IsRangeEnd(anchor.Block))
+        if (anchor.Block == focus.Block && IsBoxEnd(anchor.Block))
         {
             var row = RowAt(anchor.Block)!;
             row.BeginEdit(focus.Offset);
@@ -63,10 +63,14 @@ public sealed partial class NoteEditor
         if (_drag is null) RowAt(focus.Block)?.StartBringIntoView();
     }
 
+    /// <summary>Whether a range end in this block is a position in its text box
+    /// (text and code; a table's position is over its cells, TableRange).</summary>
+    private bool IsBoxEnd(int index) => Document.IsRangeEnd(index) && Blocks[index].Kind != BlockKind.Table;
+
     private TextEnd Clamp(TextEnd end)
     {
         var block = Math.Clamp(end.Block, 0, Blocks.Count - 1);
-        return new TextEnd(block, Math.Clamp(end.Offset, 0, Blocks[block].Text.Length));
+        return new TextEnd(block, Math.Clamp(end.Offset, 0, Document.RangeLength(block)));
     }
 
     /// <summary>Highlights the range: partial text at text or code ends, whole rows otherwise.</summary>
@@ -81,7 +85,7 @@ public sealed partial class NoteEditor
             row.SetSelected(inside && !partial);
             if (partial)
             {
-                row.HighlightText(i == start.Block ? start.Offset : 0, i == end.Block ? end.Offset : Blocks[i].Text.Length);
+                row.HighlightText(i == start.Block ? start.Offset : 0, i == end.Block ? end.Offset : Document.RangeLength(i));
             }
             else
             {
@@ -108,14 +112,14 @@ public sealed partial class NoteEditor
             {
                 var focus = text.Focus;
                 var right = e.Key == VirtualKey.Right;
-                var length = Blocks[focus.Block].Text.Length;
+                var length = Document.RangeLength(focus.Block);
                 if (Document.IsRangeEnd(focus.Block) && (right ? focus.Offset < length : focus.Offset > 0))
                 {
                     focus = focus with { Offset = focus.Offset + (right ? 1 : -1) };
                 }
                 else if (Step(focus.Block, right ? 1 : -1) is var next && next != focus.Block)
                 {
-                    focus = new TextEnd(next, right ? 0 : Blocks[next].Text.Length);
+                    focus = new TextEnd(next, right ? 0 : Document.RangeLength(next));
                 }
                 SelectText(text.Anchor, focus);
                 return true;
@@ -134,7 +138,7 @@ public sealed partial class NoteEditor
             case VirtualKey.V when ctrl:
             {
                 var caret = DeleteTextRange();
-                if (RowAt(caret.Block) is { } row && Document.IsRangeEnd(caret.Block)) _ = PasteAsync(row, caret.Offset, 0, matchStyle: shift);
+                if (RowAt(caret.Block) is { } row && IsBoxEnd(caret.Block)) _ = PasteAsync(row, caret.Offset, 0, matchStyle: shift);
                 return true;
             }
             case VirtualKey.Delete:
@@ -151,7 +155,8 @@ public sealed partial class NoteEditor
                 ClearSelection();
                 var index = at.Block;
                 while (index < Blocks.Count - 1 && !Blocks[index].IsEditable) index++;
-                RowAt(index)?.BeginEdit(index == at.Block ? at.Offset : 0);
+                // A table position is a cell position, not the source's; tables start editing at their start.
+                RowAt(index)?.BeginEdit(index == at.Block && IsBoxEnd(index) ? at.Offset : 0);
                 return true;
             }
         }
@@ -189,7 +194,7 @@ public sealed partial class NoteEditor
         if (next == focus.Block)
         {
             // No block beyond: to the start or end, like the first/last line of a text view.
-            return focus with { Offset = direction < 0 ? 0 : Blocks[focus.Block].Text.Length };
+            return focus with { Offset = direction < 0 ? 0 : Document.RangeLength(focus.Block) };
         }
         return LineStepFromEdge(focus, direction);
     }
@@ -211,7 +216,7 @@ public sealed partial class NoteEditor
         if (_text is null || e.Character < ' ' || BlockRow.IsDown(VirtualKey.Control) && !BlockRow.IsDown(VirtualKey.Menu)) return;
         e.Handled = true;
         var caret = DeleteTextRange();
-        if (RowAt(caret.Block) is { IsEditing: true } row && Document.IsRangeEnd(caret.Block))
+        if (RowAt(caret.Block) is { IsEditing: true } row && IsBoxEnd(caret.Block))
         {
             row.InsertAt(caret.Offset, 0, e.Character.ToString());
         }
@@ -234,7 +239,7 @@ public sealed partial class NoteEditor
         var point = e.GetCurrentPoint(_rows);
         if (!point.Properties.IsLeftButtonPressed || BlockRow.IsDown(VirtualKey.Shift) || _session is null) return;
         // The row has already placed its caret (BeginEdit or the text box's own click).
-        if (EditingRow is { } row && Document.IsRangeEnd(IndexOf(row)))
+        if (EditingRow is { } row && IsBoxEnd(IndexOf(row)))
         {
             _drag = new TextEnd(IndexOf(row), row.Caret);
         }
@@ -267,7 +272,7 @@ public sealed partial class NoteEditor
         if (index < 0) return false;
         if (index == anchor.Block && _text is null) return false; // the text box selects within its block
         var row = RowAt(index)!;
-        var offset = row.OffsetAtPoint(point, _rows, strict: false) ?? (index > anchor.Block ? Blocks[index].Text.Length : 0);
+        var offset = row.OffsetAtPoint(point, _rows, strict: false) ?? (index > anchor.Block ? Document.RangeLength(index) : 0);
         var focus = new TextEnd(index, offset);
         if (_text is { } current && current.Focus == focus) return true;
         SelectText(anchor, focus);
@@ -343,14 +348,14 @@ public sealed partial class NoteEditor
         var index = IndexOf(row);
         if (_text is { } text)
         {
-            SelectText(text.Anchor, new TextEnd(index, offset ?? (index > text.Anchor.Block ? Blocks[index].Text.Length : 0)));
+            SelectText(text.Anchor, new TextEnd(index, offset ?? (index > text.Anchor.Block ? Document.RangeLength(index) : 0)));
             return true;
         }
         if (_selection is not null || EditingRow is not { } editing) return false;
         var from = IndexOf(editing);
-        if (from == index || !Document.IsRangeEnd(from)) return false;
+        if (from == index || !IsBoxEnd(from)) return false;
         var anchor = new TextEnd(from, index > from ? editing.Caret : editing.Caret + editing.SelectionLength);
-        SelectText(anchor, new TextEnd(index, offset ?? (index > from ? Blocks[index].Text.Length : 0)));
+        SelectText(anchor, new TextEnd(index, offset ?? (index > from ? Document.RangeLength(index) : 0)));
         return true;
     }
 
@@ -360,7 +365,7 @@ public sealed partial class NoteEditor
     internal bool ExtendTextFrom(BlockRow row, int direction)
     {
         var index = IndexOf(row);
-        if (index < 0 || Step(index, direction) == index || !Document.IsRangeEnd(index)) return false;
+        if (index < 0 || Step(index, direction) == index || !IsBoxEnd(index)) return false;
         var active = row.ActiveEnd;
         var anchor = new TextEnd(index, row.AnchorEnd);
         _goalX = row.OffsetRect(active, _rows)?.X;
@@ -379,11 +384,11 @@ public sealed partial class NoteEditor
         var target = RowAt(next)!;
         if (!Document.IsRangeEnd(next) || _goalX is not { } x)
         {
-            return new TextEnd(next, direction < 0 ? 0 : Blocks[next].Text.Length);
+            return new TextEnd(next, direction < 0 ? 0 : Document.RangeLength(next));
         }
-        var line = target.OffsetRect(direction < 0 ? Blocks[next].Text.Length : 0, _rows);
+        var line = target.OffsetRect(direction < 0 ? Document.RangeLength(next) : 0, _rows);
         return line is { } box
-            ? new TextEnd(next, target.OffsetAtPoint(new Point(x, box.Top + box.Height / 2), _rows, strict: false) ?? (direction < 0 ? Blocks[next].Text.Length : 0))
-            : new TextEnd(next, direction < 0 ? Blocks[next].Text.Length : 0);
+            ? new TextEnd(next, target.OffsetAtPoint(new Point(x, box.Top + box.Height / 2), _rows, strict: false) ?? (direction < 0 ? Document.RangeLength(next) : 0))
+            : new TextEnd(next, direction < 0 ? Document.RangeLength(next) : 0);
     }
 }

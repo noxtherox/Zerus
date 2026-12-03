@@ -60,14 +60,27 @@ internal sealed partial class TasksView
     // ---- Supporting notes picker (MacTaskNotes) ----
 
     /// <summary>Adds the supporting-notes editor to the task sheet and
-    /// returns a reader for the resulting tokens.</summary>
+    /// returns a reader for the resulting tokens (MacTaskEditor): linked notes
+    /// with Unlink, and "Link a note…" showing a picker of every matching note
+    /// (search, folder filter: All folders, No folder or one folder), each a
+    /// toggle.</summary>
     private Func<IReadOnlyList<string>> SupportingNotes(StackPanel panel, VaultTask task, IReadOnlyList<ScannedNote> notes)
     {
         var tokens = task.LinkedNoteIds.ToList();
         var rows = new StackPanel { Spacing = 2 };
-        var search = new AutoSuggestBox { PlaceholderText = "Link a note…", QueryIcon = new SymbolIcon(Symbol.Find) };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "Link a supporting note");
-        var shown = new Dictionary<string, ScannedNote>(StringComparer.Ordinal);
+        var toggle = new Button { Content = "Link a note…" };
+        var picker = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
+        var search = new TextBox { PlaceholderText = "Search notes…", MinWidth = 220 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "Search notes");
+        var folder = new ComboBox { MinWidth = 180 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(folder, "Folder");
+        folder.Items.Add(new ComboBoxItem { Content = "All folders", Tag = null });
+        folder.Items.Add(new ComboBoxItem { Content = "No folder", Tag = string.Empty });
+        foreach (var name in TaskViews.NoteFolders(notes)) folder.Items.Add(new ComboBoxItem { Content = name, Tag = name });
+        folder.SelectedIndex = 0;
+        var results = new StackPanel { Spacing = 0 };
+        var list = new ScrollViewer { Content = results, Height = 160 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(list, "Notes to link");
 
         void Render()
         {
@@ -87,55 +100,67 @@ internal sealed partial class TasksView
                 }
                 else
                 {
-                    row.Children.Add(BulkUi.Caption("Missing note (" + token + ")"));
+                    row.Children.Add(BulkUi.Caption("Unavailable linked note"));
                 }
-                var unlink = new Button { Content = new FontIcon { Glyph = "", FontSize = 10 }, Padding = new Thickness(6, 3, 6, 3) };
+                var unlink = new Button { Content = "Unlink" };
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(unlink, "Unlink " + (note?.Title ?? token));
                 var current = token;
                 unlink.Click += (_, _) =>
                 {
                     tokens.Remove(current);
                     Render();
+                    if (picker.Visibility == Visibility.Visible) Fill();
                 };
                 Grid.SetColumn(unlink, 1);
                 row.Children.Add(unlink);
                 rows.Children.Add(row);
             }
+            if (tokens.Count == 0) rows.Children.Add(BulkUi.Caption("No supporting notes"));
         }
 
-        void Suggest(string query)
+        // Every match is listed (no cap), as on the Mac.
+        void Fill()
         {
-            shown.Clear();
-            foreach (var note in TaskNotes.Candidates(notes, query.Trim(), null).Where(note => !TaskNotes.IsLinked(note, tokens, notes)).Take(20))
+            results.Children.Clear();
+            var chosen = (folder.SelectedItem as ComboBoxItem)?.Tag as string;
+            foreach (var note in TaskNotes.Candidates(notes, search.Text.Trim(), chosen))
             {
-                shown.TryAdd(note.Title + " — " + note.Path, note);
+                var label = new StackPanel();
+                label.Children.Add(new TextBlock { Text = note.Title, TextTrimming = TextTrimming.CharacterEllipsis });
+                label.Children.Add(BulkUi.Caption(TaskViews.FolderLabel(note.Path)));
+                var box = new CheckBox { Content = label, IsChecked = TaskNotes.IsLinked(note, tokens, notes) };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, note.Title);
+                var target = note;
+                box.Checked += (_, _) => { tokens = TaskNotes.Toggle(tokens, target, true, notes); Render(); };
+                box.Unchecked += (_, _) => { tokens = TaskNotes.Toggle(tokens, target, false, notes); Render(); };
+                results.Children.Add(box);
             }
+            if (results.Children.Count == 0) results.Children.Add(BulkUi.Caption("No matching notes"));
         }
-        search.TextChanged += (_, args) =>
+        search.TextChanged += (_, _) => Fill();
+        folder.SelectionChanged += (_, _) => Fill();
+        toggle.Click += (_, _) =>
         {
-            if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
-            Suggest(search.Text);
-            search.ItemsSource = new BindableItems(shown.Keys);
-        };
-        void Link(string? label)
-        {
-            if (label is null || !shown.TryGetValue(label, out var note)) return;
-            tokens = TaskNotes.Toggle(tokens, note, true, notes);
-            search.Text = string.Empty;
-            search.ItemsSource = null;
-            Render();
-        }
-        search.SuggestionChosen += (_, args) => Link(args.SelectedItem as string);
-        search.QuerySubmitted += (_, args) =>
-        {
-            // Submitting typed text (Enter or the search button) links the best match.
-            if (args.ChosenSuggestion is null && args.QueryText.Trim().Length > 0) Suggest(args.QueryText);
-            Link(args.ChosenSuggestion as string ?? shown.Keys.FirstOrDefault());
+            var show = picker.Visibility != Visibility.Visible;
+            picker.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            toggle.Content = show ? "Hide picker" : "Link a note…";
+            if (show) Fill();
         };
 
-        panel.Children.Add(new TextBlock { Text = "Supporting notes", Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"] });
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(new TextBlock { Text = "Supporting notes", Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetColumn(toggle, 1);
+        header.Children.Add(toggle);
+        var filters = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        filters.Children.Add(search);
+        filters.Children.Add(folder);
+        picker.Children.Add(filters);
+        picker.Children.Add(list);
+        panel.Children.Add(header);
         panel.Children.Add(rows);
-        panel.Children.Add(search);
+        panel.Children.Add(picker);
         Render();
         return () => tokens;
     }

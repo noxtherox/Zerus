@@ -50,39 +50,39 @@ internal static class RecentVaults
     public static void Touch(string path)
     {
         if (IsTemporary(path)) return;
-        State.Recents.RemoveAll(existing => existing.Equals(path, StringComparison.OrdinalIgnoreCase));
-        State.Recents.Insert(0, path);
-        if (State.Recents.Count > Limit) State.Recents.RemoveRange(Limit, State.Recents.Count - Limit);
+        Zerus.Core.RecentVaultList.Touch(State.Recents, path, Limit);
         Save();
     }
 
-    /// <summary>Hides a vault from the recent list. The folder and its notes are untouched.</summary>
+    /// <summary>Hides a vault from the recent list (and drops its icon). The
+    /// folder and its notes are untouched.</summary>
     public static void Forget(string path)
     {
-        State.Recents.RemoveAll(existing => existing.Equals(path, StringComparison.OrdinalIgnoreCase));
-        SetIcon(path, null);
+        DeleteImage(Zerus.Core.RecentVaultList.Forget(State.Recents, State.Icons, path), null);
+        Save();
     }
 
-    public static string? Icon(string path) => State.Icons.GetValueOrDefault(Key(path));
-
-    private static string Key(string path) => Path.TrimEndingDirectorySeparator(path).ToUpperInvariant();
+    public static string? Icon(string path) => State.Icons.GetValueOrDefault(Zerus.Core.RecentVaultList.IconKey(path));
 
     public static void SetIcon(string path, string? value)
     {
-        var key = Key(path);
-        if (State.Icons.GetValueOrDefault(key) is { } old && old.StartsWith("image:", StringComparison.Ordinal) && old != value && ImageFolder is { } folder)
-        {
-            try
-            {
-                File.Delete(Path.Combine(folder, old[6..]));
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
+        var key = Zerus.Core.RecentVaultList.IconKey(path);
+        DeleteImage(State.Icons.GetValueOrDefault(key), value);
         if (value is null) State.Icons.Remove(key);
         else State.Icons[key] = value;
         Save();
+    }
+
+    private static void DeleteImage(string? old, string? replacement)
+    {
+        if (old is null || !old.StartsWith("image:", StringComparison.Ordinal) || old == replacement || ImageFolder is not { } folder) return;
+        try
+        {
+            File.Delete(Path.Combine(folder, old[6..]));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     /// <summary>Stores <paramref name="source"/> as a 160 px square PNG

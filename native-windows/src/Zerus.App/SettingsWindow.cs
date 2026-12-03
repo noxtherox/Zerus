@@ -122,11 +122,13 @@ internal sealed partial class SettingsWindow : Window
             Choice(AppSettings.NoteSorts.Select(sort => (sort, sort)), Settings.DefaultSort, value => Settings.DefaultSort = value));
         BuildFileAssociation(panel);
         Header(panel, "Import");
-        var importResult = Caption(string.Empty);
+        // Applying can switch the theme, which rebuilds this page: the result survives in _importStatus.
+        var importResult = Caption(_importStatus ?? string.Empty);
         var import = new Button { Content = "Import Desktop Settings…" };
         import.Click += async (_, _) =>
         {
             if (_open is null) return;
+            _importStatus = null;
             // UI tests name the export instead of using the picker.
             var path = App.Automation ? Environment.GetEnvironmentVariable("ZERUS_TEST_IMPORT_FILE") : null;
             if (path is not { Length: > 0 })
@@ -138,20 +140,16 @@ internal sealed partial class SettingsWindow : Window
             if (path is null) return;
             try
             {
-                var result = Models.DesktopSettingsImport.Apply(await File.ReadAllBytesAsync(path), Settings);
-                var text = "Applied: " + string.Join(", ", result.Applied) + "." + (result.Skipped.Count > 0 ? " Not available here yet: " + string.Join(", ", result.Skipped) + "." : string.Empty);
-                if (result.DefaultFolder is { } folder && Vault?.Invoke() is { } vault)
+                if (new FileInfo(path).Length > 256 * 1024) throw new InvalidDataException("Choose a desktop settings export smaller than 256 KB.");
+                // MacDesktopSettingsImportView: validate, then review every value before applying.
+                var snapshot = Models.DesktopSettingsImport.Read(await File.ReadAllBytesAsync(path));
+                importResult.Text = string.Empty;
+                if (await ReviewImportAsync(import.XamlRoot, Path.GetFileName(path), snapshot) is { } text)
                 {
-                    Zerus.Core.NoteOperations.SetDefaultNoteFolder(vault.Root, folder);
-                    text += $" New notes now go to {folder}.";
+                    importResult.Text = text;
+                    // A theme change rebuilt the page while applying: show the result on the new one.
+                    if (!ReferenceEquals(_open?._scroller.Content, panel)) Refresh();
                 }
-                if (result.Vault is { } preferences)
-                {
-                    text += Vault?.Invoke() is { } open
-                        ? " " + Sidebar.SidebarImport.Apply(open.Root, preferences)
-                        : " Open the destination vault before importing vault settings (folder order and kept-open folders were not applied).";
-                }
-                importResult.Text = text;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or Zerus.Core.NoteOperationException or Zerus.Core.EditException)
             {
@@ -454,13 +452,16 @@ internal sealed partial class SettingsWindow : Window
         var makeDefault = new CheckBox { Content = "Default vault", IsChecked = isDefault || !registered };
         var result = Caption(registered ? (isDefault ? "Registered as the default vault." : "Registered.") : "Not registered.");
         var register = new Button { Content = registered ? "Update" : "Register" };
-        register.Click += (_, _) =>
+        register.Click += async (_, _) =>
         {
             try
             {
-                Models.CliSetup.RegisterVault(vault.Root, name.Text, makeDefault.IsChecked == true);
+                // MacCLISetupView: review what changes before writing vaults.json.
+                var review = Models.CliSetup.PrepareRegistration(vault.Root, name.Text, makeDefault.IsChecked == true);
+                if (!await ConfirmRegistrationAsync(register.XamlRoot, review.Plan)) return;
+                Models.CliSetup.CommitRegistration(review);
                 var now = Models.CliSetup.VaultStatus(vault.Root);
-                result.Text = now.Default ? "Registered as the default vault." : "Registered.";
+                result.Text = "Registered " + review.Plan.Name + (now.Default ? " as the default vault" : string.Empty) + ". Agents can find it with zerus vault list --json.";
                 register.Content = "Update";
             }
             catch (Exception error) when (error is Zerus.Core.NoteOperationException or Zerus.Core.RegistryException or Zerus.Core.VaultException or IOException or UnauthorizedAccessException)
@@ -472,9 +473,32 @@ internal sealed partial class SettingsWindow : Window
         controls2.Children.Add(name);
         controls2.Children.Add(makeDefault);
         controls2.Children.Add(register);
-        Row(panel, "Set up for CLI use", @"Adds this vault to %APPDATA%\zerus\vaults.json (shared with the CLI) and gives it a .zerus/vault.json identity.", controls2);
+        Row(panel, "Set up for CLI use", @"Adds this vault to %APPDATA%\zerus\vaults.json (shared with the CLI) and gives it a .zerus/vault.json identity. Registration keeps your notes unchanged.", controls2);
         panel.Children.Add(result);
         BuildCliMetadata(panel, vault.Root);
+    }
+
+    /// <summary>MacCLISetupView's "Register this vault?" confirmation.</summary>
+    private static async Task<bool> ConfirmRegistrationAsync(XamlRoot root, Zerus.Core.VaultRegistrationPlan plan)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            RequestedTheme = WindowDark ? ElementTheme.Dark : ElementTheme.Light,
+            Title = "Register this vault?",
+            Content = new TextBlock { Text = plan.Summary(), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            PrimaryButtonText = "Register reviewed vault",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        try
+        {
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            return false;
+        }
     }
 
     private static string Key(double value) => value.ToString(CultureInfo.InvariantCulture);

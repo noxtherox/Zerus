@@ -71,6 +71,11 @@ internal sealed partial class SettingsWindow
         actions.Children.Add(refresh);
         panel.Children.Add(actions);
 
+        if (state == OnDeviceAIState.Ready && Vault?.Invoke() is { Root: var root })
+        {
+            BuildLocalAIIndex(panel, root);
+        }
+
         Header(panel, "Requirements");
         panel.Children.Add(Caption("A Copilot+ PC (the model runs on its NPU), or a PC with a supported graphics card and the latest driver from its maker. The language model isn't offered in China."));
         if (state == OnDeviceAIState.NotRegistered)
@@ -78,6 +83,48 @@ internal sealed partial class SettingsWindow
             panel.Children.Add(Caption("Windows offers its language model only to apps registered with Windows (package identity with the systemAIModels capability). This copy of Zerus runs unregistered, so its sparse package must be registered first; see native-windows/packaging/sparse."));
         }
         Header(panel, "Ask Your Notes");
-        panel.Children.Add(Caption("Finds the most relevant notes with keyword search, then answers only from them and quotes the passages it used. Changes are always shown for review before they are saved."));
+        panel.Children.Add(Caption("Finds the most relevant notes with the vault's search index (keyword ranking until it is built), then answers only from them and quotes the passages it used. Changes are always shown for review before they are saved."));
+    }
+
+    /// <summary>macOS "This vault" section: the semantic index's progress and Rebuild Index.</summary>
+    private void BuildLocalAIIndex(StackPanel panel, string root)
+    {
+        Header(panel, "This vault");
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(status, "SearchIndexStatus");
+        var ring = new ProgressRing { IsActive = false, Width = 16, Height = 16, Visibility = Visibility.Collapsed };
+        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        line.Children.Add(ring);
+        line.Children.Add(status);
+        var issue = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Firebrick), Visibility = Visibility.Collapsed };
+        var rebuild = new Button { Content = "Rebuild Index" };
+        void Render()
+        {
+            var progress = LocalAIIndexing.Progress(root);
+            status.Text = progress.Running || progress.Total > 0
+                ? progress.Indexed.ToString(System.Globalization.CultureInfo.CurrentCulture) + " of " + progress.Total.ToString(System.Globalization.CultureInfo.CurrentCulture) + " notes"
+                : "Not built yet";
+            ring.IsActive = progress.Running;
+            ring.Visibility = progress.Running ? Visibility.Visible : Visibility.Collapsed;
+            issue.Text = progress.Issue ?? string.Empty;
+            issue.Visibility = progress.Issue is null ? Visibility.Collapsed : Visibility.Visible;
+            rebuild.IsEnabled = !progress.Running;
+        }
+        void OnChanged(string changed)
+        {
+            if (string.Equals(changed, root, StringComparison.OrdinalIgnoreCase)) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, Render);
+        }
+        LocalAIIndexing.Changed += OnChanged;
+        status.Unloaded += (_, _) => LocalAIIndexing.Changed -= OnChanged;
+        rebuild.Click += (_, _) =>
+        {
+            rebuild.IsEnabled = false;
+            Links.LinkUi.Fire(LocalAIIndexing.RebuildAsync(root));
+        };
+        Render();
+        Row(panel, "Search index", "Lets Ask Your Notes find notes by meaning, not just keywords.", line);
+        panel.Children.Add(issue);
+        panel.Children.Add(rebuild);
+        panel.Children.Add(Caption("The index is stored only on this PC and is never synced. Keyword search works while it builds."));
     }
 }

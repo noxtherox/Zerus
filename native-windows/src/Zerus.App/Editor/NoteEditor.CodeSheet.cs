@@ -5,24 +5,26 @@ using Zerus.Core.Editing;
 namespace Zerus.App.Editor;
 
 /// <summary>
-/// What the Mac's code sheet (MacCodeEditor) adds to editing code in
-/// place: the block's language, and copying the code. The code itself is
-/// edited in the block.
+/// The code sheet (MacBlockEditors MacCodeEditor): one "Code block" sheet
+/// with the language (an editable list of the highlighted languages) and the
+/// code, Copy code, and Save code, which replaces both as one undo step. The
+/// code can also be edited in place in the block.
 /// </summary>
 public sealed partial class NoteEditor
 {
-    /// <summary>The code block's menu: Edit Code, Language…, Copy Code, Turn into Text.</summary>
+    /// <summary>Languages with syntax colours (CodeHighlight), offered in the sheet's picker.</summary>
+    private static readonly string[] CodeLanguages =
+        ["bash", "css", "html", "java", "javascript", "json", "markdown", "python", "rust", "shell", "sql", "swift", "typescript", "xml", "yaml"];
+
+    /// <summary>The code block's menu: Edit Code…, Copy Code, Turn into Text.</summary>
     internal MenuFlyout CodeMenu(BlockRow row)
     {
         var menu = new MenuFlyout();
-        var edit = new MenuFlyoutItem { Text = "Edit Code" };
-        edit.Click += (_, _) => row.BeginEdit(0);
+        var edit = new MenuFlyoutItem { Text = "Edit Code…" };
+        edit.Click += async (_, _) => await EditCodeAsync(row);
         menu.Items.Add(edit);
-        var language = new MenuFlyoutItem { Text = "Language…" };
-        language.Click += async (_, _) => await ChangeCodeLanguageAsync(row);
-        menu.Items.Add(language);
         var copy = new MenuFlyoutItem { Text = "Copy Code" };
-        copy.Click += (_, _) => CopyCode(row);
+        copy.Click += (_, _) => CopyCode(row.Block.Text);
         menu.Items.Add(copy);
         menu.Items.Add(new MenuFlyoutSeparator());
         var text = new MenuFlyoutItem { Text = "Turn Code Block into Text" };
@@ -35,44 +37,105 @@ public sealed partial class NoteEditor
         return menu;
     }
 
-    /// <summary>The code sheet's Language field.</summary>
-    internal async Task ChangeCodeLanguageAsync(BlockRow row)
+    /// <summary>The "Code block" sheet: language and code, saved together.</summary>
+    internal async Task EditCodeAsync(BlockRow row)
     {
         var index = IndexOf(row);
-        if (index < 0 || Blocks[index].Kind != BlockKind.Code || _session is not { } session) return;
-        var box = new TextBox { Text = Blocks[index].CodeLanguage, PlaceholderText = "Language (optional)", Width = 320 };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "Language");
+        if (index < 0 || Blocks[index].Kind != BlockKind.Code || _session is not { } session || XamlRoot is null) return;
+        row.EndEdit();
+        var block = Blocks[index];
+        var original = block.Source;
+        var language = new ComboBox
+        {
+            Header = "Language (optional)",
+            IsEditable = true,
+            PlaceholderText = "Language (optional)",
+            Width = 260,
+            Text = CodeLanguageAt(index),
+        };
+        foreach (var name in CodeLanguages) language.Items.Add(name);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(language, "Language");
+        var code = new TextBox
+        {
+            Header = "Code",
+            Text = block.Text,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.NoWrap,
+            IsSpellCheckEnabled = false,
+            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 13,
+            Height = 300,
+            Width = 640,
+        };
+        ScrollViewer.SetHorizontalScrollBarVisibility(code, ScrollBarVisibility.Auto);
+        ScrollViewer.SetVerticalScrollBarVisibility(code, ScrollBarVisibility.Auto);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(code, "Code");
+        var issue = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = BlockRow.Brush("SystemFillColorCriticalBrush"), Visibility = Visibility.Collapsed, IsTextSelectionEnabled = true };
+        var panel = new StackPanel { Spacing = 12 };
+        panel.Children.Add(language);
+        panel.Children.Add(code);
+        panel.Children.Add(issue);
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Code block language",
-            Content = box,
-            PrimaryButtonText = "Save",
+            Title = "Code block",
+            Content = panel,
+            PrimaryButtonText = "Save code",
+            SecondaryButtonText = "Copy code",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
             RequestedTheme = EditorStyle.Dark ? ElementTheme.Dark : ElementTheme.Light,
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        index = IndexOf(row);
-        if (index < 0 || !ReferenceEquals(session, _session) || Blocks[index].Kind != BlockKind.Code) return;
-        var before = Blocks[index].Source;
-        Record(ChangeKind.Structure, new CaretTarget(index, 0));
-        if (!Document.SetCodeLanguage(index, box.Text))
+        // Wider than the default dialog, like the Mac's 720-point sheet.
+        dialog.Resources["ContentDialogMaxWidth"] = 760.0;
+        dialog.SecondaryButtonClick += (_, args) =>
         {
-            ReportProblem("A language can't contain backticks or line breaks.");
-            return;
-        }
-        if (Blocks[index].Source == before) return;
+            // Copy code keeps the sheet open.
+            args.Cancel = true;
+            CopyCode(code.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'));
+        };
+        var saved = false;
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            var at = IndexOf(row);
+            if (at < 0 || !ReferenceEquals(session, _session) || Blocks[at].Kind != BlockKind.Code || Blocks[at].Source != original)
+            {
+                args.Cancel = true;
+                issue.Text = "The code block changed. Close this sheet and open it again.";
+                issue.Visibility = Visibility.Visible;
+                return;
+            }
+            var name = (language.Text ?? string.Empty).Trim();
+            if (name.Contains('`', StringComparison.Ordinal) || name.IndexOfAny(['\r', '\n']) >= 0)
+            {
+                args.Cancel = true;
+                issue.Text = "A language can't contain backticks or line breaks.";
+                issue.Visibility = Visibility.Visible;
+                return;
+            }
+            var text = code.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+            if (text == Blocks[at].Text && name == CodeLanguageAt(at)) return;
+            Record(ChangeKind.Structure, new CaretTarget(at, 0));
+            if (!Document.ReplaceCode(at, text, name))
+            {
+                args.Cancel = true;
+                issue.Text = "This code block couldn't be saved with that language.";
+                issue.Visibility = Visibility.Visible;
+                return;
+            }
+            saved = true;
+        };
+        await dialog.ShowAsync();
+        if (!saved || !ReferenceEquals(session, _session)) return;
         session.MarkChanged();
-        // Indented code becomes fenced: the block is replaced.
+        // The block is replaced (a new fence or indented code made fenced).
         Sync();
-        if (IndexOf(row) >= 0) row.Refresh();
     }
 
-    private static void CopyCode(BlockRow row)
+    private static void CopyCode(string code)
     {
         var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-        package.SetText(row.Block.Text.Replace("\n", "\r\n", StringComparison.Ordinal));
+        package.SetText(code.Replace("\n", "\r\n", StringComparison.Ordinal));
         try
         {
             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);

@@ -80,9 +80,12 @@ public sealed partial class MainWindow : Window
     /// opens until one is clicked.</summary>
     private void ShowKnownVaults()
     {
+        ShowWelcomeRecents();
         KnownVaults.Children.Clear();
+        var recents = RecentVaults.Stored();
         foreach (var (name, path) in AppSettings.KnownVaults())
         {
+            if (recents.Contains(path, StringComparer.OrdinalIgnoreCase)) continue;
             var label = new StackPanel { Spacing = 2 };
             label.Children.Add(new TextBlock { Text = path, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis });
             label.Children.Add(new TextBlock
@@ -94,6 +97,17 @@ public sealed partial class MainWindow : Window
             var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(14, 10, 14, 10) };
             button.Click += async (_, _) => await OpenVaultAsync(path);
             KnownVaults.Children.Add(button);
+        }
+        if (KnownVaults.Children.Count > 0 && recents.Count > 0)
+        {
+            KnownVaults.Children.Insert(0, new TextBlock
+            {
+                Text = "Zerus CLI vaults",
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Opacity = 0.7,
+                Margin = new Thickness(4, 0, 0, 0),
+            });
         }
     }
 
@@ -165,6 +179,7 @@ public sealed partial class MainWindow : Window
     {
         Loading.IsActive = loading;
         WelcomeOpen.IsEnabled = !loading;
+        WelcomeNew.IsEnabled = !loading;
         if (loading && _library is null)
         {
             Welcome.Visibility = Visibility.Visible;

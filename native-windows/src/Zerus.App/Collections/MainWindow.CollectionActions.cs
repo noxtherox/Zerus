@@ -42,6 +42,28 @@ public sealed partial class MainWindow
         MarkCollectionSelection();
     }
 
+    /// <summary>Esc in a layout (<c>clearCollectionSelection</c>).</summary>
+    private void ClearCollectionSelection()
+    {
+        ExitBulkSelection();
+        MarkCollectionSelection();
+    }
+
+    /// <summary>Middle-click or Open in New Tab in a layout: leaves the
+    /// collection and opens the note in a new tab.</summary>
+    private void OpenCollectionNoteInNewTab(string path)
+    {
+        if (_session?.RelativePath == path)
+        {
+            _browsingCollection = false;
+            ApplyCollectionVisibility();
+            OpenInNewTab(path);
+            return;
+        }
+        _openNextInNewTab = true;
+        OpenFromCollection(path);
+    }
+
     private void SelectAllCollection(bool select)
     {
         if (select)
@@ -225,6 +247,46 @@ public sealed partial class MainWindow
     }
 
     private bool _boardHookRan;
+    private bool _layoutHookRan;
+
+    /// <summary>UI tests (<c>ZERUS_AUTOMATION=1</c>): <c>ZERUS_TEST_LAYOUT</c>
+    /// runs steps on the shown layout, 1.5 s apart: <c>menu:Title</c> opens
+    /// that note's context menu, <c>key:A</c> / <c>key:Escape</c> runs Ctrl+A /
+    /// Esc, <c>column:From&gt;To</c> drops a Kanban column on another (empty
+    /// for No value).</summary>
+    private void RunLayoutTestHook()
+    {
+        if (_layoutHookRan || !App.Automation || Environment.GetEnvironmentVariable("ZERUS_TEST_LAYOUT") is not { Length: > 0 } request) return;
+        _layoutHookRan = true;
+        var steps = new Queue<string>(request.Split('|', StringSplitOptions.RemoveEmptyEntries));
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(1.5);
+        timer.Tick += (_, _) =>
+        {
+            if (!steps.TryDequeue(out var step))
+            {
+                timer.Stop();
+                return;
+            }
+            var colon = step.IndexOf(':', StringComparison.Ordinal);
+            var (kind, value) = colon < 0 ? (step, string.Empty) : (step[..colon], step[(colon + 1)..]);
+            switch (kind)
+            {
+                case "menu":
+                    var found = _library?.All.FirstOrDefault(note => note.Title == value);
+                    if (found is not null && Collections.CollectionCards.TestMenus.TryGetValue(found.Path, out var show)) show();
+                    break;
+                case "key":
+                    _collectionView?.Command(value == "Escape" ? Windows.System.VirtualKey.Escape : Windows.System.VirtualKey.A);
+                    break;
+                case "column":
+                    var parts = value.Split('>');
+                    Collections.CollectionBoardView.TestMoveColumn?.Invoke(parts[0].Length == 0 ? null : parts[0], parts.Length > 1 && parts[1].Length > 0 ? parts[1] : null);
+                    break;
+            }
+        };
+        timer.Start();
+    }
 
     /// <summary>UI tests (<c>ZERUS_AUTOMATION=1</c>): <c>ZERUS_TEST_BOARD</c> =
     /// "Alpha,Beta&gt;Doing" selects those cards of the shown Kanban board and

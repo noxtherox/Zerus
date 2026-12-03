@@ -180,7 +180,7 @@ public static partial class NoteMoves
 
     /// <summary>The note's <c>zerus:&lt;id&gt;|Title</c> relation reference
     /// (<c>NativeRelationSnapshot.stableReference</c>).</summary>
-    private static (AppleNote Note, string Reference) RelationReference(AppleNote note, IReadOnlyCollection<AppleNote> notes, Func<string> newId)
+    internal static (AppleNote Note, string Reference) RelationReference(AppleNote note, IReadOnlyCollection<AppleNote> notes, Func<string> newId)
     {
         var (updated, id) = StableReference(note, notes, newId);
         return (updated, "zerus:" + id + "|" + RelationLabelPattern().Replace(note.Title, " "));

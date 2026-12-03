@@ -129,6 +129,9 @@ public sealed partial class MainWindow
             Selecting = () => _bulkSelecting,
             Toggle = ToggleCollectionSelection,
             SelectAll = SelectAllCollection,
+            ClearSelection = ClearCollectionSelection,
+            OpenInNewTab = OpenCollectionNoteInNewTab,
+            NoteMenu = note => NoteMenu(note, OpenCollectionNoteInNewTab),
             EditCell = EditCollectionCellAsync,
             MoveCards = MoveCollectionCardsAsync,
             Mark = view.Mark,
@@ -137,6 +140,7 @@ public sealed partial class MainWindow
         view.SetQuery(SearchBox.Text);
         view.Render(data, (FolderList.SelectedItem as FolderItem)?.Label ?? string.Empty, CollectionScope);
         RunBoardTestHook(data);
+        RunLayoutTestHook();
     }
 
     private CollectionView EnsureCollectionView()

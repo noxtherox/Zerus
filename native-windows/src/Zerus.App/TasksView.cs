@@ -348,6 +348,7 @@ internal sealed partial class TasksView : UserControl
             CloseButtonText = "Done",
             RequestedTheme = ActualTheme,
         };
+        var counts = TaskViews.TaskCounts(data.Tasks);
         void AddRow(string name, TaskList? list)
         {
             var row = new Grid { ColumnSpacing = 6 };
@@ -355,7 +356,19 @@ internal sealed partial class TasksView : UserControl
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var box = new TextBox { Text = name };
-            row.Children.Add(box);
+            if (list is null)
+            {
+                row.Children.Add(box);
+            }
+            else
+            {
+                // MacTaskCollectionsView: "N tasks" under each list.
+                var cell = new StackPanel { Spacing = 2 };
+                cell.Children.Add(box);
+                var count = counts.GetValueOrDefault(list.Id);
+                cell.Children.Add(new TextBlock { Text = $"{count} tasks", Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], Opacity = 0.7 });
+                row.Children.Add(cell);
+            }
             var rename = new Button { Content = "Rename" };
             Grid.SetColumn(rename, 1);
             rename.Click += async (_, _) =>

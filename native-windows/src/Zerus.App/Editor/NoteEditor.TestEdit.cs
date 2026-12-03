@@ -12,7 +12,7 @@ public sealed partial class NoteEditor
     private void RunEditTestHook()
     {
         if (_editHookRan || !App.Automation || _session is null) return;
-        // ZERUS_TEST_CODE_LANGUAGE=1 opens the first code block's Language… dialog.
+        // ZERUS_TEST_CODE_LANGUAGE=1 opens the first code block's code sheet (language and code).
         if (Environment.GetEnvironmentVariable("ZERUS_TEST_CODE_LANGUAGE") == "1" && Blocks.Any(block => block.Kind == Zerus.Core.Editing.BlockKind.Code))
         {
             _editHookRan = true;
@@ -23,7 +23,7 @@ public sealed partial class NoteEditor
             {
                 if (_rows.Children.OfType<BlockRow>().FirstOrDefault(row => row.Block.Kind == Zerus.Core.Editing.BlockKind.Code) is { } code)
                 {
-                    await ChangeCodeLanguageAsync(code);
+                    await EditCodeAsync(code);
                 }
             };
             start.Start();
@@ -76,6 +76,8 @@ public sealed partial class NoteEditor
     }
 
     /// <summary>Test hooks report through the status file (ZERUS_TEST_EDITOR_REPORT).</summary>
+    internal static void DebugReport(string line) => Report(line);
+
     private static void Report(string line)
     {
         if (Environment.GetEnvironmentVariable("ZERUS_TEST_EDITOR_REPORT") is { Length: > 0 } path) File.AppendAllText(path, line + Environment.NewLine);
@@ -142,6 +144,34 @@ public sealed partial class NoteEditor
                 if (_text is { } scrolled) Report($"scrolled {_scroller.VerticalOffset:0} range {scrolled.Anchor.Block}:{scrolled.Anchor.Offset} -> {scrolled.Focus.Block}:{scrolled.Focus.Offset}");
                 EndDrag();
                 break;
+            case ["tablerange", var from, var cellNeedle, ..] when RowWith(from) is { } first
+                && _rows.Children.OfType<BlockRow>().FirstOrDefault(row => row.Block.Kind == Zerus.Core.Editing.BlockKind.Table) is { } table:
+            {
+                // A range from the start of "from" to a pointer position just inside
+                // the end of the cell text "cellNeedle", resolved by hit-testing.
+                var local = table.TableCellPointForTest(cellNeedle);
+                var point = local is { } p ? table.TransformToVisual(_rows).TransformPoint(p) : new Windows.Foundation.Point(0, 0);
+                var offset = local is null ? null : table.OffsetAtPoint(point, _rows, strict: false);
+                var anchor = new TextEnd(IndexOf(first), first.Block.Text.IndexOf(from, StringComparison.Ordinal));
+                var focus = new TextEnd(IndexOf(table), offset ?? Document.RangeLength(IndexOf(table)));
+                Report("tablerange offset=" + (offset?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null (whole table)"));
+                SelectText(anchor, focus);
+                var (start, end) = TextRange;
+                Report("tablerange copy=" + Document.CopyText(start.Block, start.Offset, end.Block, end.Offset).Replace("\n", "\\n", StringComparison.Ordinal));
+                if (parts.Length > 3 && (parts[3] is "copy" or "cut"))
+                {
+                    await Task.Delay(800);
+                    var markdown = Document.CopyText(start.Block, start.Offset, end.Block, end.Offset);
+                    var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                    package.SetText(markdown);
+                    AddFragment(package, markdown);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                    // Rendered now, so the report survives the app closing.
+                    Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                    if (parts[3] == "cut") DeleteTextRange();
+                }
+                break;
+            }
             case ["range", var from, var to, ..] when RowWith(from) is { } first && RowWith(to) is { } last:
                 SelectText(new TextEnd(IndexOf(first), first.Block.Text.IndexOf(from, StringComparison.Ordinal)),
                     new TextEnd(IndexOf(last), last.Block.Text.IndexOf(to, StringComparison.Ordinal) + to.Length));
@@ -155,6 +185,7 @@ public sealed partial class NoteEditor
                             var markdown = Document.CopyText(start.Block, start.Offset, end.Block, end.Offset);
                             var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
                             package.SetText(markdown);
+                            AddFragment(package, markdown);
                             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
                             if (parts[3] == "cut") DeleteTextRange();
                             break;

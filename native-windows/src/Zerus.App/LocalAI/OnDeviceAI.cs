@@ -146,13 +146,112 @@ internal static class OnDeviceAI
             }
         }
 
-        private static LocalAIException Failure(string status) => new(status switch
+    }
+
+    private static LocalAIException Failure(string status) => new(status switch
+    {
+        "PromptLargerThanContext" => "The note is too long for the on-device model. Try a shorter note or selection.",
+        "BlockedByPolicy" or "PromptBlockedByContentModeration" or "ResponseBlockedByContentModeration" => "The on-device model declined this request. Try rephrasing.",
+        "UnsupportedLanguage" or "LanguageMismatch" => "The on-device model doesn't support this language yet.",
+        _ => "The on-device model couldn't answer (" + status + "). Try again.",
+    });
+
+    /// <summary>
+    /// The embedder for the semantic index (macOS: EmbeddingGemma through
+    /// MLX): the Windows language model's embedding vectors
+    /// (<c>LanguageModel.GenerateEmbeddingVectors</c>), identified by its
+    /// vector space so a model update rebuilds the index. A word-hashing
+    /// embedder under UI tests.
+    /// </summary>
+    public static async Task<ILocalEmbedding> EmbedderAsync()
+    {
+        if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_LOCAL_AI") is { Length: > 0 }) return new TestEmbedding();
+        await Gate.WaitAsync();
+        try
         {
-            "PromptLargerThanContext" => "The note is too long for the on-device model. Try a shorter note or selection.",
-            "BlockedByPolicy" or "PromptBlockedByContentModeration" or "ResponseBlockedByContentModeration" => "The on-device model declined this request. Try rephrasing.",
-            "UnsupportedLanguage" or "LanguageMismatch" => "The on-device model doesn't support this language yet.",
-            _ => "The on-device model couldn't answer (" + status + "). Try again.",
-        });
+            _model ??= await LanguageModel.CreateAsync();
+            return new WindowsEmbedding("windows-language-model:" + _model.GetVectorSpaceId().ToString("N"));
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            throw new LocalAIException("The on-device model couldn't build the search index: " + error.Message);
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    private sealed class WindowsEmbedding(string modelId) : ILocalEmbedding
+    {
+        public string ModelId => modelId;
+
+        public async Task<float[][]> EmbedAsync(IReadOnlyList<string> texts, CancellationToken cancellation)
+        {
+            await Gate.WaitAsync(cancellation);
+            try
+            {
+                _model ??= await LanguageModel.CreateAsync();
+                var model = _model;
+                var vectors = new float[texts.Count][];
+                for (var i = 0; i < texts.Count; i++)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    var text = texts[i];
+                    var result = await Task.Run(() => model.GenerateEmbeddingVectors(text), cancellation);
+                    if (result.Status != LanguageModelResponseStatus.Complete || result.EmbeddingVectors.Count == 0) throw Failure(result.Status.ToString());
+                    // Long text can come back as several vectors: average them.
+                    float[]? sum = null;
+                    foreach (var vector in result.EmbeddingVectors)
+                    {
+                        var values = new float[vector.Size];
+                        vector.GetValues(values);
+                        sum ??= new float[values.Length];
+                        for (var j = 0; j < Math.Min(sum.Length, values.Length); j++) sum[j] += values[j];
+                    }
+                    vectors[i] = sum!;
+                }
+                return vectors;
+            }
+            catch (Exception error) when (error is COMException or InvalidOperationException)
+            {
+                throw new LocalAIException("The on-device model couldn't index a note: " + error.Message);
+            }
+            finally
+            {
+                Gate.Release();
+            }
+        }
+    }
+
+    /// <summary>UI tests: bag-of-words vectors, so related notes rank first.</summary>
+    private sealed class TestEmbedding : ILocalEmbedding
+    {
+        public string ModelId => "test-embedding";
+
+        public async Task<float[][]> EmbedAsync(IReadOnlyList<string> texts, CancellationToken cancellation)
+        {
+            await Task.Delay(150, cancellation);
+            return texts.Select(text =>
+            {
+                var vector = new float[128];
+                foreach (var token in LocalAIText.Tokens(text.Split(": ", 3)[^1]))
+                {
+                    vector[(int)((uint)StableHash(token) % 128)] += 1;
+                }
+                return vector;
+            }).ToArray();
+        }
+
+        private static int StableHash(string token)
+        {
+            unchecked
+            {
+                var hash = 17;
+                foreach (var c in token) hash = (hash * 31) + c;
+                return hash;
+            }
+        }
     }
 
     /// <summary>UI tests: deterministic replies chosen from the prompt.</summary>

@@ -166,6 +166,33 @@ public static class TaskViews
         return ($"Remove “{category}”?", $"Clear this category from {assigned.Count} tasks. The tasks and their supporting notes are kept.", new TaskChange.DeleteCategory(category, assigned));
     }
 
+    /// <summary>All tasks (pending and completed) per list id, for Lists &amp;
+    /// categories (MacTaskCollectionsView "N tasks").</summary>
+    public static Dictionary<string, int> TaskCounts(IEnumerable<VaultTask> tasks) =>
+        tasks.GroupBy(task => task.ListId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+
+    /// <summary>The folders the note picker offers: each folder holding a note
+    /// outside Trash, and its parent folders, sorted (the root is "No folder").</summary>
+    public static List<string> NoteFolders(IEnumerable<ScannedNote> notes)
+    {
+        var folders = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var note in notes)
+        {
+            if (NoteOperations.IsTrashed(note.Path)) continue;
+            var folder = note.Path.LastIndexOf('/') is var slash and >= 0 ? note.Path[..slash] : string.Empty;
+            while (folder.Length > 0 && folders.Add(folder))
+            {
+                folder = folder.LastIndexOf('/') is var parent and >= 0 ? folder[..parent] : string.Empty;
+            }
+        }
+        return folders.Order(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary><c>NativeVaultRoot.label</c> of a note's folder.</summary>
+    public static string FolderLabel(string notePath) =>
+        notePath.LastIndexOf('/') is var slash and > 0 ? notePath[..slash] : "Vault root";
+
     /// <summary>A new list's identity (<c>UUID().uuidString.lowercased()</c>).</summary>
     public static string NewListId() => Guid.NewGuid().ToString("D");
 }

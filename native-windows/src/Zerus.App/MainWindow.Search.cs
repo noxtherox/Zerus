@@ -14,7 +14,8 @@ namespace Zerus.App;
 /// <summary>
 /// Search Everything (macOS ⌘F, MacSearchView): ranked, typo-tolerant
 /// search over notes with kind, folder, date and archive filters, recent
-/// results when the query is empty, highlighted matches and a preview.
+/// results when the query is empty, highlighted matches and a preview
+/// (grouped rows and the formatted preview: MainWindow.SearchResults.cs).
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -84,6 +85,7 @@ public sealed partial class MainWindow
         }
         _buildingSearchFilters = false;
         EnsureSearchRefresh();
+        EnsureSearchReset();
         SearchOverlay.Visibility = Visibility.Visible;
         if (!App.Automation)
         {
@@ -119,13 +121,11 @@ public sealed partial class MainWindow
         {
             case VirtualKey.Down when count > 0:
                 e.Handled = true;
-                SearchResults.SelectedIndex = Math.Min(count - 1, SearchResults.SelectedIndex + 1);
-                SearchResults.ScrollIntoView(SearchResults.SelectedItem);
+                MoveSearchSelection(1);
                 break;
             case VirtualKey.Up when count > 0:
                 e.Handled = true;
-                SearchResults.SelectedIndex = Math.Max(0, SearchResults.SelectedIndex - 1);
-                SearchResults.ScrollIntoView(SearchResults.SelectedItem);
+                MoveSearchSelection(-1);
                 break;
             case VirtualKey.Enter when (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0:
                 // Ctrl+Enter: Ask your notes (MacSearchView localAsk).
@@ -136,6 +136,7 @@ public sealed partial class MainWindow
                 e.Handled = true;
                 if ((SearchResults.SelectedItem as ListViewItem)?.Tag is SearchHit hit) OpenHit(hit);
                 else if ((SearchResults.SelectedItem as ListViewItem)?.Tag is AskRow) AskFromSearch();
+                else if ((SearchResults.SelectedItem as ListViewItem)?.Tag is SearchMoreRow) ShowMoreSearchResults();
                 break;
             case VirtualKey.Escape:
                 e.Handled = true;
@@ -144,7 +145,16 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>Searches from the first page (MacSearchModel.run(resetLimit: true)).</summary>
     private void RunSearch()
+    {
+        _searchLimit = SearchEngine.PageSize;
+        RunSearchPage(null);
+    }
+
+    /// <summary>Searches up to <see cref="_searchLimit"/> results, then
+    /// selects <paramref name="selectId"/>'s row (else the first result).</summary>
+    private void RunSearchPage(string? selectId)
     {
         if (_library is null || SearchOverlay.Visibility != Visibility.Visible) return;
         var filters = new SearchFilters
@@ -161,7 +171,7 @@ public sealed partial class MainWindow
         SearchResult result;
         try
         {
-            result = _search.Search(SearchQuery.Text, filters, _recents.Items, limit: 80);
+            result = _search.Search(SearchQuery.Text, filters, _recents.Items, limit: _searchLimit);
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException)
         {
@@ -175,24 +185,14 @@ public sealed partial class MainWindow
         ShowSearchTaskFilters();
         _buildingSearchFilters = false;
 
+        if (_searchReset is not null) _searchReset.Visibility = filters.IsEmpty ? Visibility.Collapsed : Visibility.Visible;
         SearchSummary.Text = result.BrowsingRecent
-            ? (result.Hits.Count == 0 ? "Type to search your vault." : "Recent")
+            ? (result.Hits.Count == 0 ? "Type to search your vault." : string.Empty)
             : result.Total == 1 ? "1 result" : $"{result.Total} results";
         SearchResults.Items.Clear();
-        foreach (var hit in result.Hits)
-        {
-            var row = new StackPanel { Spacing = 2, Padding = new Thickness(2, 6, 2, 6) };
-            row.Children.Add(Highlighted(hit.Item.Title, hit.TitleHighlights, bold: true));
-            var subtitle = Highlighted(hit.Subtitle, hit.SubtitleHighlights, bold: false);
-            subtitle.FontSize = 12;
-            subtitle.Opacity = 0.75;
-            subtitle.MaxLines = 2;
-            row.Children.Add(subtitle);
-            SearchResults.Items.Add(new ListViewItem { Content = row, Tag = hit });
-        }
+        AddSearchRows(result);
         AddAskRow(SearchQuery.Text);
-        if (SearchResults.Items.Count > 0) SearchResults.SelectedIndex = 0;
-        else ShowSearchPreview(null);
+        SelectSearchRow(selectId);
         OpenTestSearchResult();
     }
 
@@ -212,8 +212,11 @@ public sealed partial class MainWindow
         return block;
     }
 
-    private void SearchResults_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    private void SearchResults_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (RejectSearchHeading(e)) return;
         ShowSearchPreview((SearchResults.SelectedItem as ListViewItem)?.Tag as SearchHit);
+    }
 
     private void SearchResults_ItemClick(object sender, ItemClickEventArgs e) => OpenSearchRow(e.ClickedItem);
 
@@ -222,14 +225,7 @@ public sealed partial class MainWindow
     {
         if ((item as ListViewItem)?.Tag is SearchHit hit) OpenHit(hit);
         else if ((item as ListViewItem)?.Tag is AskRow) AskFromSearch();
-    }
-
-    private void ShowSearchPreview(SearchHit? hit)
-    {
-        SearchPreviewTitle.Text = hit?.Item.Title ?? string.Empty;
-        SearchPreviewPath.Text = hit?.Item.Location ?? string.Empty;
-        var preview = hit?.Item.Preview ?? string.Empty;
-        SearchPreviewText.Text = preview.Length > 6000 ? preview[..6000] + "…" : preview;
+        else if ((item as ListViewItem)?.Tag is SearchMoreRow) ShowMoreSearchResults();
     }
 
     /// <summary>Opens a result and records it in recent searches.</summary>

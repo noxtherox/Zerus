@@ -17,6 +17,10 @@ public sealed partial class SearchFilterPanel : Panel
 
     public double RowSpacing { get; set; } = 8;
 
+    /// <summary>A child kept at the right edge of its row (the Mac's
+    /// trailing "Reset" after a spacer).</summary>
+    public UIElement? Trailing { get; set; }
+
     protected override Size MeasureOverride(Size availableSize)
     {
         foreach (var child in Children) child.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -36,6 +40,7 @@ public sealed partial class SearchFilterPanel : Panel
             foreach (var child in row)
             {
                 var size = child.DesiredSize;
+                if (ReferenceEquals(child, Trailing) && ReferenceEquals(child, row[^1])) x = Math.Max(x, finalSize.Width - size.Width);
                 child.Arrange(new Rect(x, y + (height - size.Height) / 2, Math.Min(size.Width, finalSize.Width), size.Height));
                 x += size.Width + Spacing;
             }
