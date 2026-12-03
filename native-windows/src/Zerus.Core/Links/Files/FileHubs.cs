@@ -393,12 +393,12 @@ public static partial class FileHubs
     /// (writing nothing) when notes were added or removed, a note or the file
     /// locations changed, or the chosen original changed since
     /// <see cref="Prepare(string, FileHubRequest)"/>. Records version history
-    /// for an existing note.</summary>
+    /// for an existing note in the same journal (<c>applyTransaction</c>).</summary>
     public static void Apply(string root, FileHubPlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
         var prepared = SavedLinks.IncludingIndex(root, plan.Changes);
-        VaultTransaction.Apply(root, prepared, () =>
+        VaultTransaction.ApplyRecordingHistory(root, prepared, () =>
         {
             if (!LinkFiles.Inventory(root).SetEquals(plan.Inventory))
             {
@@ -409,10 +409,6 @@ public static partial class FileHubs
                 throw new NoteOperationException("The original file changed while saving. Choose it again to review the current file.");
             }
         });
-        if (plan.Previous is { } previous && previous != plan.Content)
-        {
-            NoteHistory.RecordSave(root, plan.NotePath, previous, plan.Content);
-        }
     }
 
     /// <summary>Lists the backup in <c>zerus-attachments</c> and appends a

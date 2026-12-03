@@ -14,6 +14,9 @@ internal sealed partial class VaultWatcher : IDisposable
     private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan Poll = TimeSpan.FromSeconds(60);
 
+    /// <summary>Without a live watcher, the Mac's fallback poll (MacVaultWatcher: 8 seconds).</summary>
+    private static readonly TimeSpan UnwatchedPoll = TimeSpan.FromSeconds(8);
+
     private readonly FileSystemWatcher? _watcher;
     private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherQueueTimer _debounce;
@@ -57,6 +60,7 @@ internal sealed partial class VaultWatcher : IDisposable
             App.Log(error);
             _watcher?.Dispose();
             _watcher = null;
+            _poll.Interval = UnwatchedPoll;
         }
     }
 

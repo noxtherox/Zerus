@@ -84,6 +84,12 @@ public sealed partial class MainWindow
                 Add("Empty Trash…", "", () => PurgeNotesAsync(null));
                 Add("Deleted Folders…", "", ShowDeletedFoldersAsync);
                 Add("Deleted Revisions…", "", ShowDeletedRevisionsAsync);
+                // MacTrashView's Images… (deleted images, with or without an open note).
+                Add("Deleted Images…", "", () =>
+                {
+                    ShowImages(null);
+                    return Task.CompletedTask;
+                });
                 break;
             default:
                 Add("New Folder…", "", () => NewFolderAsync(null));
@@ -192,14 +198,14 @@ public sealed partial class MainWindow
 
     private async Task NewNoteInAsync(string folder)
     {
-        if (_library is not { } library) return;
+        if (_library is not { } library || !await SaveBeforeCreatingAsync()) return;
         using var busy = BeginBusy();
         try
         {
             var created = await Task.Run(() => NoteOperations.CreateNote(library.Root, folder));
             library.Replace(await Task.Run(() => Vault.ReadNote(library.Root, created)));
             RefreshSidebar(selectKey: "folder:" + folder);
-            SearchBox.Text = string.Empty;
+            ResetFiltersForNewNote();
             await SelectAndOpenAsync(created);
             if (!App.Automation) Editor.EditTitle();
         }
@@ -245,7 +251,15 @@ public sealed partial class MainWindow
         try
         {
             var path = FolderOperations.CleanForWindows(parent is null ? name : parent + "/" + name.Trim());
-            await Task.Run(() => FolderOperations.Create(library.Root, path));
+            // MacWorkspace.createFolder: new levels get a suggested icon.
+            var warning = await Task.Run(() =>
+            {
+                var previous = FolderIconSuggestions.Folders(library.Root);
+                FolderOperations.Create(library.Root, path);
+                return FolderIconSuggestions.Suggest(library.Root, (string[])[path], previous, Models.FolderIcons.Keywords());
+            });
+            _folderIcons = null;
+            if (warning is not null) ShowStatus(InfoBarSeverity.Warning, "Folder created", warning);
             library.RefreshFolders();
             RefreshSidebar(selectKey: "folder:" + path);
             RefreshNotes();

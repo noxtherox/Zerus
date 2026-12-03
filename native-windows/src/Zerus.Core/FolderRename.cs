@@ -625,7 +625,8 @@ public static partial class FolderOperations
         {
             map.Remove("defaultFolder");
         }
-        return Encoding.UTF8.GetBytes(Writable(() => AppleJson.Write(map, pretty: true), "the note defaults file"));
+        // Unknown empty lists or objects are written as Foundation pretty-prints them.
+        return Encoding.UTF8.GetBytes(Writable(() => AppleJson.Write(map, pretty: true, emptyContainers: true, fractions: false), "the note defaults file"));
     }
 
     private static JsonDocument? TryParse(byte[] bytes)

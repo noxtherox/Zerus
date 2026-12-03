@@ -224,7 +224,7 @@ public sealed class HtmlClipboardTests
     }
 
     [Fact]
-    public void embedded_images_are_saved_to_assets_and_unreadable_ones_keep_their_text()
+    public void embedded_images_are_saved_to_assets_and_a_missing_one_refuses_the_paste()
     {
         var root = Directory.CreateTempSubdirectory("zerus-html").FullName;
         try
@@ -234,10 +234,16 @@ public sealed class HtmlClipboardTests
             Assert.Equal(2, paste.Images.Count);
             Assert.NotNull(paste.Images[0].Bytes);
             Assert.Equal("https://example.com/a.png", paste.Images[1].Url!.AbsoluteUri);
-            var markdown = HtmlClipboard.ImportImages(root, paste, new Dictionary<string, byte[]>());
-            Assert.Matches(@"^!\[Chart\]\(assets/[0-9a-f-]{36}-Chart\.png\) and Remote\n$", markdown);
-            var saved = Directory.GetFiles(Path.Combine(root, "assets"));
-            Assert.Single(saved);
+            // NativeHTMLClipboard: an image that can't be loaded refuses the whole paste, writing nothing.
+            var refused = Assert.Throws<NoteOperationException>(() => HtmlClipboard.Fragment(paste, new Dictionary<string, byte[]>()));
+            Assert.Equal(HtmlClipboard.ImageDownloadFailed, refused.Message);
+            Assert.False(Directory.Exists(Path.Combine(root, "assets")));
+            var jpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2 };
+            var fetched = new Dictionary<string, byte[]> { [paste.Images[1].Reference] = jpeg };
+            var markdown = HtmlClipboard.Fragment(paste, fetched).Import(root, "Note.md");
+            Assert.Matches(@"^!\[Chart\]\(assets/[0-9a-f-]{36}-Chart\.png\) and !\[Remote\]\(assets/[0-9a-f-]{36}-Remote\.jpeg\)
+$", markdown);
+            Assert.Equal(2, Directory.GetFiles(Path.Combine(root, "assets")).Length);
         }
         finally
         {

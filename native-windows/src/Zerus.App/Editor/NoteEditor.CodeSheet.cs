@@ -46,14 +46,14 @@ public sealed partial class NoteEditor
         row.EndEdit();
         var original = Blocks[index].Source;
         var saved = false;
-        await ShowCodeSheetAsync(CodeLanguageAt(index), Blocks[index].Text, (name, text) =>
+        await ShowCodeSheetAsync(CodeInfoAt(index), Blocks[index].Text, (name, text) =>
         {
             var at = IndexOf(row);
             if (at < 0 || !ReferenceEquals(session, _session) || Blocks[at].Kind != BlockKind.Code || Blocks[at].Source != original)
             {
                 return "The code block changed. Close this sheet and open it again.";
             }
-            if (text == Blocks[at].Text && name == CodeLanguageAt(at)) return null;
+            if (text == Blocks[at].Text && name == CodeInfoAt(at) && Blocks[at].ClosingFence is not null) return null;
             Record(ChangeKind.Structure, new CaretTarget(at, 0));
             if (!Document.ReplaceCode(at, text, name)) return "This code block couldn't be saved with that language.";
             saved = true;
@@ -176,12 +176,9 @@ public sealed partial class NoteEditor
         dialog.PrimaryButtonClick += (_, args) =>
         {
             var name = (language.Text ?? string.Empty).Trim();
-            string? problem = null;
-            if (name.Contains('`', StringComparison.Ordinal) || name.IndexOfAny(['\r', '\n']) >= 0)
-            {
-                problem = "A language can't contain backticks or line breaks.";
-            }
-            problem ??= save(name, code.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'));
+            // FencedCode.replacing: line breaks are dropped; a backtick switches the fence to tildes.
+            name = name.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal);
+            var problem = save(name, code.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'));
             if (problem is null) return;
             args.Cancel = true;
             issue.Text = problem;

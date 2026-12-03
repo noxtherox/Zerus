@@ -4,8 +4,9 @@ namespace Zerus.App.Links;
 
 internal sealed partial class ExternalNotesView
 {
-    /// <summary>Selects and opens a tracked file (a Search Everything result).</summary>
-    public async Task ShowAsync(Guid id)
+    /// <summary>Selects and opens a tracked file (a Search Everything
+    /// result); false when it is no longer tracked.</summary>
+    public async Task<bool> ShowAsync(Guid id)
     {
         if (!IsLoaded)
         {
@@ -19,6 +20,8 @@ internal sealed partial class ExternalNotesView
             await loaded.Task;
         }
         Reload(id);
-        if (_entries.FirstOrDefault(entry => entry.Id == id) is { } found) await OpenEntryAsync(found);
+        if (_entries.FirstOrDefault(entry => entry.Id == id) is not { } found) return false;
+        await OpenEntryAsync(found);
+        return true;
     }
 }

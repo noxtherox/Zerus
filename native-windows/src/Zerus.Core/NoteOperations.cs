@@ -75,7 +75,10 @@ public static partial class NoteOperations
             return null;
         }
         return parts.All(part => part.Length > 0 && !part.StartsWith('.') && NoteEdit.Utf8.GetByteCount(part) <= 100
-                && !part.Contains('\\', StringComparison.Ordinal) && !part.Contains(':', StringComparison.Ordinal) && !part.Any(char.IsControl))
+                && !part.Contains('\\', StringComparison.Ordinal) && !part.Contains(':', StringComparison.Ordinal)
+                // CharacterSet.controlCharacters: categories Cc and Cf, so
+                // invisible format characters (such as U+200B) are refused too.
+                && !part.EnumerateRunes().Any(rune => Rune.GetUnicodeCategory(rune) is System.Globalization.UnicodeCategory.Control or System.Globalization.UnicodeCategory.Format))
             ? value
             : null;
     }

@@ -184,13 +184,24 @@
                           ContextRequested="NoteList_ContextRequested" KeyDown="NoteList_KeyDown">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="models:NoteItem">
-                            <StackPanel Padding="4,10" Spacing="2">
-                                <TextBlock Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{x:Bind Excerpt, Mode=OneWay}" Visibility="{x:Bind ExcerptVisibility, Mode=OneWay}" TextTrimming="CharacterEllipsis" MaxLines="2" TextWrapping="Wrap"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="{x:Bind Meta, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis"
-                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                            </StackPanel>
+                            <!-- Files rows (NativeFilesView): a document icon, the linked file's name, its connection and location. -->
+                            <Grid Padding="4,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon Glyph="{x:Bind FileGlyph, Mode=OneWay}" Visibility="{x:Bind FileVisibility, Mode=OneWay}" FontSize="20" Width="28"
+                                          VerticalAlignment="Top" Margin="0,2,10,0" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" AutomationProperties.AccessibilityView="Raw" />
+                                <StackPanel Grid.Column="1" Spacing="2">
+                                    <TextBlock Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{x:Bind FileName, Mode=OneWay}" Visibility="{x:Bind FileVisibility, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.Name="Linked file" />
+                                    <TextBlock Text="{x:Bind Excerpt, Mode=OneWay}" Visibility="{x:Bind ExcerptVisibility, Mode=OneWay}" TextTrimming="CharacterEllipsis" MaxLines="2" TextWrapping="Wrap"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind Meta, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis"
+                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                </StackPanel>
+                            </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>

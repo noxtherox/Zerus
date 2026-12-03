@@ -249,7 +249,18 @@ internal static class TableView
                 return;
             }
             if (finished) return;
-            if (!text.Contains('\t', StringComparison.Ordinal) || MarkdownTable.Spreadsheet(text) is not { } pasted)
+            MarkdownTable? pasted;
+            try
+            {
+                pasted = MarkdownTable.Spreadsheet(text);
+            }
+            catch (Zerus.Core.NoteOperationException error)
+            {
+                // An unfinished quoted cell (MacTableClipboard.spreadsheet).
+                owner.ReportProblem(error.Message);
+                return;
+            }
+            if (pasted is null)
             {
                 var start = box.SelectionStart;
                 var single = text.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);

@@ -368,7 +368,8 @@ public static partial class RevisionEditing
         {
             throw new NoteOperationException("Another note now has this revision identity. Resolve the duplicate before continuing.");
         }
-        VaultTransaction.Apply(root, plan.Changes, () =>
+        // applyTransaction records the note's automatic history in the same journal.
+        VaultTransaction.ApplyRecordingHistory(root, plan.Changes, () =>
         {
             foreach (var (notePath, reference, resolved) in plan.Bindings)
             {

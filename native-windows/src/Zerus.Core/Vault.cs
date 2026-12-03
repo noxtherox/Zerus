@@ -25,6 +25,11 @@ public sealed record ScannedNote(
 {
     /// <summary>The vault-relative folder ("" for the vault root).</summary>
     public string Folder => Path.LastIndexOf('/') is var slash and >= 0 ? Path[..slash] : string.Empty;
+
+    /// <summary><c>NoteDocument.stableID</c>: the raw <c>zerus-id</c> value,
+    /// UUID or not (<see cref="Id"/> holds it only when it parses as a UUID).
+    /// Set by <see cref="Vault.FromContent"/>.</summary>
+    public string? StableId { get; init; }
 }
 
 /// <summary>The result of <see cref="Vault.Reconcile"/>. <see cref="Updated"/>
@@ -181,9 +186,10 @@ public static class Vault
         return ReadManifest(root) ?? throw new VaultException("vault metadata is invalid: null manifest");
     }
 
-    /// <summary>Returns vault-relative Markdown paths ("/"-separated) in the
-    /// same order as Rust's component-wise <c>PathBuf</c> sort. Hidden folders
-    /// other than <c>.trash</c> and symbolic links/junctions are skipped.</summary>
+    /// <summary>Returns the CLI's vault-relative Markdown paths ("/"-separated;
+    /// see <see cref="Visit"/>) in the same order as Rust's component-wise
+    /// <c>PathBuf</c> sort. Symbolic links/junctions are skipped. The app's
+    /// notes are <see cref="ListNotePaths"/>.</summary>
     public static List<string> ListMarkdownPaths(string root)
     {
         if (!Directory.Exists(root))
@@ -208,7 +214,7 @@ public static class Vault
             throw new VaultException($"vault path does not exist or is not a directory: {root}");
         }
         var files = new List<(string Path, FileInfo File)>();
-        Visit(new DirectoryInfo(root), string.Empty, files);
+        VisitNotes(new DirectoryInfo(root), string.Empty, files);
         var updated = new List<ScannedNote>();
         var unreadable = new List<(string, Exception)>();
         var present = new HashSet<string>(StringComparer.Ordinal);
@@ -234,6 +240,61 @@ public static class Vault
         return new VaultChanges(updated, removed, unreadable);
     }
 
+    /// <summary>
+    /// The notes the Mac's <c>VaultFiles.scan</c> inventories outside the
+    /// managed <c>.zerus/links</c> and <c>.zerus/files</c> folders (read by
+    /// <c>ManagedNotes</c>): every non-hidden <c>*.md</c> file (any letter
+    /// case) in non-hidden folders and in the root <c>.trash</c>. Dot-prefixed
+    /// files, <c>*.markdown</c> files (listed as vault files instead) and
+    /// hidden folders, including a nested <c>.trash</c>, are not notes.
+    /// </summary>
+    private static void VisitNotes(DirectoryInfo directory, string relative, List<(string, FileInfo)> output)
+    {
+        foreach (var entry in directory.EnumerateFileSystemInfos())
+        {
+            if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget is not null)
+            {
+                continue;
+            }
+            var name = entry.Name;
+            var child = relative.Length == 0 ? name : $"{relative}/{name}";
+            if (entry is DirectoryInfo folder)
+            {
+                if (!name.StartsWith('.') || child == NoteOperations.TrashFolder)
+                {
+                    VisitNotes(folder, child, output);
+                }
+            }
+            else if (entry is FileInfo file && IsNoteFileName(name))
+            {
+                output.Add((child, file));
+            }
+        }
+    }
+
+    /// <summary>A file name the Mac scan reads as a note: not dot-prefixed,
+    /// with the extension <c>md</c> in any letter case.</summary>
+    public static bool IsNoteFileName(string name) =>
+        !name.StartsWith('.') && AppleText.PathExtension(name).Equals("md", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary><c>VaultFiles.scan</c>'s note paths (see <see cref="VisitNotes"/>),
+    /// in the component-wise order of <see cref="ListMarkdownPaths"/>.</summary>
+    public static List<string> ListNotePaths(string root)
+    {
+        if (!Directory.Exists(root))
+        {
+            throw new VaultException($"vault path does not exist or is not a directory: {root}");
+        }
+        var output = new List<(string, FileInfo)>();
+        VisitNotes(new DirectoryInfo(root), string.Empty, output);
+        var paths = output.ConvertAll(entry => entry.Item1);
+        paths.Sort(ComparePathComponents);
+        return paths;
+    }
+
+    /// <summary>The CLI's inventory (Rust <c>visit_markdown</c>, the Mac's
+    /// <c>cliNotes</c>): <c>.md</c> and <c>.markdown</c>, dot-prefixed names
+    /// included, every hidden folder skipped except any <c>.trash</c>.</summary>
     private static void Visit(DirectoryInfo directory, string relative, List<(string, FileInfo)> output)
     {
         foreach (var entry in directory.EnumerateFileSystemInfos())
@@ -305,20 +366,29 @@ public static class Vault
     public static ScannedNote FromContent(string root, string relativePath, string content, long updatedAtMs)
     {
         var absolute = System.IO.Path.Combine(root, relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
-        var metadata = Metadata.ReadNoteMetadataOrDefault(content);
-        var fileName = relativePath[(relativePath.LastIndexOf('/') + 1)..];
+        // NoteDocument: the title is the first "# " body line, else the file
+        // name; each zerus-* key is read on its own (a malformed one leaves
+        // the others intact), flags are true only for "true" in any case.
+        var apple = new AppleNote(relativePath, content);
+        var stableId = apple.StableId;
         return new ScannedNote(
-            Id: metadata.Id,
+            Id: stableId is not null && Metadata.TryParseNoteId(stableId, out var id) ? id : null,
             Path: relativePath,
             AbsolutePath: absolute,
-            Title: Frontmatter.NoteTitle(content, RustFileStem(fileName)),
+            Title: apple.Title,
             Content: content,
-            Pinned: metadata.Pinned,
-            Archived: metadata.Archived,
+            Pinned: IsTrue(apple.Property(Metadata.ZerusPinnedKey)),
+            Archived: IsTrue(apple.Property(Metadata.ZerusArchivedKey)),
             Revision: Metadata.ContentRevision(content),
             UpdatedAtMs: updatedAtMs,
-            Properties: Frontmatter.NoteProperties(content));
+            Properties: Frontmatter.NoteProperties(content))
+        {
+            StableId = stableId,
+        };
     }
+
+    /// <summary><c>property(key)?.lowercased() == "true"</c>.</summary>
+    private static bool IsTrue(string? value) => string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Reads every note. Like the Rust core, an unreadable note fails
     /// the whole scan unless <paramref name="onUnreadable"/> is supplied, in
@@ -329,7 +399,7 @@ public static class Vault
         CancellationToken cancellation = default)
     {
         var notes = new List<ScannedNote>();
-        foreach (var path in ListMarkdownPaths(root))
+        foreach (var path in ListNotePaths(root))
         {
             cancellation.ThrowIfCancellationRequested();
             try

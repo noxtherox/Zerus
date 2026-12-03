@@ -40,8 +40,25 @@ internal sealed partial class ExternalNotesView : UserControl
     private NoteSession? _session;
     private bool _filling;
 
-    public ExternalNotesView(Microsoft.UI.WindowId window, Func<string?> vaultRoot, Func<IReadOnlyList<string>> folders, Action<string> openVaultNote, Action vaultChanged)
+    /// <summary>The editor alone, without the file list: the editor that
+    /// Search Everything opens over its panel (MacSearchView's external
+    /// editor sheet), with the same saving, drafts and recovery.</summary>
+    public bool Standalone { get; }
+
+    /// <summary>Done in the standalone editor (MacExternalEditor's Done).</summary>
+    public event EventHandler? DoneRequested;
+
+    public ExternalNotesView(Microsoft.UI.WindowId window, Func<string?> vaultRoot, Func<IReadOnlyList<string>> folders, Action<string> openVaultNote, Action vaultChanged, bool standalone = false)
     {
+        Standalone = standalone;
+        _refreshTimer = DispatcherQueue.CreateTimer();
+        _refreshTimer.Interval = ExternalEditing.RefreshInterval;
+        _refreshTimer.IsRepeating = true;
+        _refreshTimer.Tick += async (_, _) => await RefreshOpenAsync();
+        _draftTimer = DispatcherQueue.CreateTimer();
+        _draftTimer.Interval = TimeSpan.FromMilliseconds(300);
+        _draftTimer.IsRepeating = false;
+        _draftTimer.Tick += async (_, _) => await KeepEditedDraftAsync();
         _window = window;
         _vaultRoot = vaultRoot;
         _folders = folders;
@@ -99,14 +116,30 @@ internal sealed partial class ExternalNotesView : UserControl
         side.Children.Add(footer);
 
         var layout = new Grid();
-        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
-        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        layout.Children.Add(side);
         _detail.BorderBrush = LinkUi.Brush("CardStrokeColorDefaultBrush");
-        _detail.BorderThickness = new Thickness(1, 1, 0, 0);
         _detail.Background = LinkUi.Brush("LayerFillColorDefaultBrush");
-        Grid.SetColumn(_detail, 1);
-        layout.Children.Add(_detail);
+        if (standalone)
+        {
+            // The list's problems show above the editor.
+            var column = new Grid();
+            column.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            column.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            _issue.Margin = new Thickness(16, 8, 16, 0);
+            column.Children.Add(_issue);
+            Grid.SetRow(_detail, 1);
+            column.Children.Add(_detail);
+            layout.Children.Add(column);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, "External note editor");
+        }
+        else
+        {
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            layout.Children.Add(side);
+            _detail.BorderThickness = new Thickness(1, 1, 0, 0);
+            Grid.SetColumn(_detail, 1);
+            layout.Children.Add(_detail);
+        }
         Content = layout;
         RenderDetail();
         Loaded += (_, _) =>
@@ -190,10 +223,7 @@ internal sealed partial class ExternalNotesView : UserControl
         if (_draft is { } kept && kept.NoteId == snapshot.Entry.Id && kept.Content == content) return null;
         try
         {
-            var keep = ExternalDraft.Create(snapshot.Entry.Id, snapshot.Entry.Name, snapshot.Bytes, content);
-            var previous = _draft;
-            await Task.Run(() => _store.KeepDraft(keep, previous));
-            _draft = keep;
+            await KeepDraftAsync(ExternalDraft.Create(snapshot.Entry.Id, snapshot.Entry.Name, ExternalEditing.DraftBaseline(snapshot, _draft, session.State == SaveState.Conflict), content));
             return null;
         }
         catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
@@ -207,15 +237,32 @@ internal sealed partial class ExternalNotesView : UserControl
     public async Task<string?> CloseAsync()
     {
         if (_session is not { } session) return null;
-        _session = null;
-        _editor.Load(null);
-        _editor.ToolbarAccessory = null;
         await session.SaveAsync();
+        if (session.State is SaveState.Conflict or SaveState.Failed || session.HasUnsavedChanges)
+        {
+            // Keep the unsaved text as this PC's recovery draft before closing.
+            await PrepareToCloseAsync();
+        }
+        if (!ReferenceEquals(session, _session)) return null;
         var failure = session.State is SaveState.Conflict or SaveState.Failed ? $"Changes to {session.RelativePath} were not saved; a recovery draft is kept on this PC. {session.LastError}" : null;
-        session.Dispose();
+        DropSession();
         _snapshot = null;
         _draft = null;
         return failure;
+    }
+
+    /// <summary>Closes the editor's session (its claim on the file, the
+    /// re-read and draft timers) without saving.</summary>
+    private void DropSession()
+    {
+        _refreshTimer.Stop();
+        _draftTimer.Stop();
+        if (_session is not { } session) return;
+        _session = null;
+        _editor.Load(null);
+        _editor.ToolbarAccessory = null;
+        session.Dispose();
+        if (_snapshot is { } snapshot) ExternalEditorClaims.Release(snapshot.Entry.Id, this);
     }
 
     // ---- Connecting files ----
@@ -277,6 +324,7 @@ internal sealed partial class ExternalNotesView : UserControl
     private async Task OpenEntryAsync(ExternalEntry entry)
     {
         if (_snapshot?.Entry.Id == entry.Id && _session is not null) return;
+        if (FocusOtherEditor(entry.Id)) return;
         if (await CloseAsync() is { } failure) _issue.Text = failure;
         try
         {
@@ -315,6 +363,15 @@ internal sealed partial class ExternalNotesView : UserControl
 
     private async Task ShowSnapshotAsync(ExternalSnapshot snapshot)
     {
+        // One editor per file (MacExternalLibrary keeps a single selected session).
+        if (!ExternalEditorClaims.TryClaim(snapshot.Entry.Id, this, out var owner))
+        {
+            _snapshot = null;
+            RenderDetail();
+            _issue.Text = OpenElsewhere;
+            owner?.FocusRequested?.Invoke();
+            return;
+        }
         _snapshot = snapshot;
         _editorIssue.Text = string.Empty;
         try
@@ -328,14 +385,124 @@ internal sealed partial class ExternalNotesView : UserControl
         }
         var folder = Path.GetDirectoryName(snapshot.Path)!;
         var session = NoteSession.ForExternal(folder, Path.GetFileName(snapshot.Path), snapshot.Content, WriteAsync, DispatcherQueue);
+        // MacExternalSession.init: an unsaved recovery draft opens in the
+        // editor; one written against bytes the file no longer has is a
+        // conflict that blocks saving until it is exported or reloaded.
+        var opening = ExternalEditing.Open(snapshot, _draft);
+        if (opening.Recovered) session.LoadRecovered(opening.Text, opening.Failure);
+        _recoveredAt = opening.Recovered && _draft is { } draft ? ExternalNotesReference + TimeSpan.FromSeconds(draft.Updated) : null;
         _session = session;
         session.StateChanged += (_, _) => UpdateStatus();
+        session.ExternalEdited += (_, _) =>
+        {
+            if (!ReferenceEquals(session, _session)) return;
+            _recoveredAt = null;
+            _recovery.IsOpen = false;
+            _draftTimer.Stop();
+            _draftTimer.Start();
+        };
         session.Project = await LoadProjectAsync(snapshot);
         _editor.Load(session);
         RenderProjectAccessory();
         RenderDetail(snapshot.Entry);
         UpdateStatus();
+        _refreshTimer.Start();
     }
+
+    public const string OpenElsewhere = "This file is open in another editor. Finish there first.";
+
+    /// <summary>When the shown text came from a recovery draft (for the notice).</summary>
+    private DateTimeOffset? _recoveredAt;
+
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _refreshTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _draftTimer;
+    private Task _draftChain = Task.CompletedTask;
+    private bool _refreshing;
+
+    /// <summary>Writes a recovery draft (one at a time, replacing the last one kept).</summary>
+    private async Task KeepDraftAsync(ExternalDraft next)
+    {
+        // Writes run one after another (all on the UI thread), each replacing the last kept draft.
+        var before = _draftChain;
+        var done = new TaskCompletionSource();
+        _draftChain = done.Task;
+        try
+        {
+            await before;
+            var previous = _draft;
+            await Task.Run(() => _store.KeepDraft(next, previous));
+            _draft = next;
+        }
+        finally
+        {
+            done.SetResult();
+        }
+    }
+
+    /// <summary>An edit keeps the draft current (<c>changeContent</c> →
+    /// <c>keepDraft</c>), also while saving is blocked by a conflict, whose
+    /// draft keeps its original baseline.</summary>
+    private async Task KeepEditedDraftAsync()
+    {
+        if (_session is not { } session || _snapshot is not { } snapshot) return;
+        var content = session.Document.Serialize();
+        if (_draft is { } kept && kept.NoteId == snapshot.Entry.Id && kept.Content == content) return;
+        try
+        {
+            await KeepDraftAsync(ExternalDraft.Create(snapshot.Entry.Id, snapshot.Entry.Name, ExternalEditing.DraftBaseline(snapshot, _draft, session.State == SaveState.Conflict), content));
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            if (ReferenceEquals(session, _session)) _editorIssue.Text = "Recovery draft could not be saved: " + error.Message;
+        }
+    }
+
+    /// <summary>
+    /// MacExternalNotesView re-reads the open file every 8 seconds
+    /// (<c>session.refresh</c>): a change made elsewhere is shown when
+    /// nothing is unsaved, and is a conflict that keeps the draft and blocks
+    /// saving otherwise.
+    /// </summary>
+    private async Task RefreshOpenAsync()
+    {
+        if (_refreshing || _session is not { } session || _snapshot is not { } shown || session.State == SaveState.Saving) return;
+        _refreshing = true;
+        try
+        {
+            ExternalSnapshot current;
+            try
+            {
+                current = await Task.Run(() => _store.Refresh(shown));
+            }
+            catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+            {
+                if (ReferenceEquals(session, _session)) _editorIssue.Text = error.Message;
+                return;
+            }
+            if (!ReferenceEquals(session, _session) || !ReferenceEquals(shown, _snapshot) || session.State == SaveState.Saving) return;
+            switch (ExternalEditing.Refresh(shown, current, session.ExternalDirty))
+            {
+                case ExternalRefresh.Reload:
+                    _snapshot = current;
+                    session.ResetExternal(current.Content);
+                    _editor.Reload();
+                    _editorIssue.Text = string.Empty;
+                    UpdateStatus();
+                    break;
+                case ExternalRefresh.Conflict when session.State != SaveState.Conflict:
+                    session.MarkExternalChange(ExternalEditing.ChangedElsewhere);
+                    await KeepEditedDraftAsync();
+                    break;
+            }
+        }
+        finally
+        {
+            _refreshing = false;
+        }
+    }
+
+    /// <summary>UI tests: re-reads the open file now instead of after 8 seconds.</summary>
+    internal Task RefreshNowAsync() => RefreshOpenAsync();
 
     /// <summary>The session's writer: keeps a recovery draft, then saves only
     /// when the file still has the bytes it was read as.</summary>
@@ -343,16 +510,13 @@ internal sealed partial class ExternalNotesView : UserControl
     {
         if (_snapshot is not { } snapshot) throw new NoteOperationException("This file is no longer open.");
         var pending = ExternalDraft.Create(snapshot.Entry.Id, snapshot.Entry.Name, snapshot.Bytes, content);
-        var previous = _draft;
-        await Task.Run(() => _store.KeepDraft(pending, previous));
-        _draft = pending;
+        await KeepDraftAsync(pending);
         var saved = await Task.Run(() => _store.Save(snapshot, content));
         _snapshot = saved;
         var clean = ExternalDraft.Create(saved.Entry.Id, saved.Entry.Name, saved.Bytes, content);
         try
         {
-            await Task.Run(() => _store.KeepDraft(clean, pending));
-            _draft = clean;
+            await KeepDraftAsync(clean);
         }
         catch (NoteOperationException error)
         {
@@ -388,6 +552,7 @@ internal sealed partial class ExternalNotesView : UserControl
             empty.Children.Add(new FontIcon { Glyph = "", FontSize = 40, Opacity = 0.5 });
             empty.Children.Add(new TextBlock { Text = "Your files, in place", HorizontalAlignment = HorizontalAlignment.Center, Style = LinkUi.Style("BodyStrongTextBlockStyle") });
             empty.Children.Add(LinkUi.Caption("Connect a Markdown file to edit its original. Connections and recovery drafts stay on this PC; your file stays where it is."));
+            if (Standalone) empty.Children.Add(DoneButton());
             _detail.Children.Add(empty);
             return;
         }
@@ -425,6 +590,7 @@ internal sealed partial class ExternalNotesView : UserControl
         export.Click += (_, _) => LinkUi.Fire(ExportDraftAsync(entry));
         ((MenuFlyout)more.Flyout).Items.Insert(1, export);
         buttons.Children.Add(more);
+        if (Standalone) buttons.Children.Add(DoneButton());
         Grid.SetColumn(buttons, 1);
         header.Children.Add(buttons);
         _detail.Children.Add(header);
@@ -438,15 +604,15 @@ internal sealed partial class ExternalNotesView : UserControl
 
         // Recovery: a draft with unsaved changes from an earlier session.
         _recovery.Margin = new Thickness(16, 0, 16, 8);
-        _recovery.IsOpen = _draft is { HasUnsavedChanges: true } && _session is not null;
-        if (_recovery.IsOpen && _draft is { } draft)
+        // The editor shows a recovered draft (MacExternalSession.init); a
+        // conflicted one shows the conflict notice below instead.
+        _recovery.IsOpen = _recoveredAt is not null && _session is { State: not SaveState.Conflict };
+        if (_recovery.IsOpen && _recoveredAt is { } recovered)
         {
-            var when = (ExternalNotesReference + TimeSpan.FromSeconds(draft.Updated)).ToLocalTime();
-            _recovery.Message = $"Unsaved changes from {Models.DateDisplay.DayTime(when)} are kept on this PC." + (_snapshot is { } current && !current.Bytes.AsSpan().SequenceEqual(draft.Baseline) ? " The original changed since then." : string.Empty);
+            _recovery.Message = $"The editor shows unsaved changes from {Models.DateDisplay.DayTime(recovered.ToLocalTime())}, kept on this PC. Save writes them to the original.";
             var restore = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 12) };
-            restore.Children.Add(LinkUi.Button("Restore draft", () => RestoreDraft(draft)));
             restore.Children.Add(LinkUi.Button("Export draft…", () => LinkUi.Fire(ExportDraftAsync(entry))));
-            restore.Children.Add(LinkUi.Button("Discard draft", () => LinkUi.Fire(DiscardDraftAsync())));
+            restore.Children.Add(LinkUi.Button("Discard draft…", () => LinkUi.Fire(DiscardDraftAsync())));
             _recovery.Content = restore;
         }
         Grid.SetRow(_recovery, 2);
@@ -478,41 +644,34 @@ internal sealed partial class ExternalNotesView : UserControl
 
     private static readonly DateTimeOffset ExternalNotesReference = new(2001, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-    private void RestoreDraft(ExternalDraft draft)
-    {
-        if (_session is not { } session) return;
-        session.ReplaceText(draft.Content);
-        _editor.Reload();
-        _recovery.IsOpen = false;
-        UpdateStatus();
-    }
+    /// <summary>Discard draft…: the recovered text leaves the editor and this
+    /// PC (<c>reloadDiscardingDraft</c>), after the same review as Reload original….</summary>
+    private Task DiscardDraftAsync() => ReloadOriginalAsync();
 
-    private async Task DiscardDraftAsync()
+    /// <summary>
+    /// Export draft… (<c>MacExternalDraftExport</c>): the exact bytes of the
+    /// draft that is shown (the open editor's text, else the kept recovery
+    /// draft, or <paramref name="shown"/> from the draft review), with the
+    /// original's byte-order mark, to a separate file. The original, an alias
+    /// of it and the private recovery folder are refused, and the copy is
+    /// read back before it is reported.
+    /// </summary>
+    private async Task ExportDraftAsync(ExternalEntry entry, ExternalDraft? shown = null)
     {
-        if (_snapshot is not { } snapshot || !await LinkUi.ConfirmAsync(XamlRoot, "Discard the recovery draft?", "Its unsaved text is deleted from this PC. The original file is unchanged.", "Discard draft")) return;
-        try
+        byte[]? bytes = null;
+        if (shown is not null)
         {
-            var clean = ExternalDraft.Create(snapshot.Entry.Id, snapshot.Entry.Name, snapshot.Bytes, snapshot.Content);
-            var previous = _draft;
-            await Task.Run(() => _store.KeepDraft(clean, previous));
-            _draft = clean;
-            _recovery.IsOpen = false;
+            bytes = ExternalEditing.Encoded(shown);
         }
-        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        else if (_snapshot is { } open && open.Entry.Id == entry.Id && _session is { } session)
         {
-            _editorIssue.Text = error.Message;
+            bytes = open.Encoded(session.Document.Serialize());
         }
-    }
-
-    /// <summary>Saves the current text (or the recovery draft) as a new file elsewhere (<c>MacExternalDraftExport</c>).</summary>
-    private async Task ExportDraftAsync(ExternalEntry entry)
-    {
-        string? text = _snapshot?.Entry.Id == entry.Id ? _session?.Document.Serialize() : null;
-        if (text is null)
+        else
         {
             try
             {
-                text = (await Task.Run(() => _store.Draft(entry.Id)))?.Content;
+                if (await Task.Run(() => _store.Draft(entry.Id)) is { } kept) bytes = ExternalEditing.Encoded(kept);
             }
             catch (NoteOperationException error)
             {
@@ -520,28 +679,36 @@ internal sealed partial class ExternalNotesView : UserControl
                 return;
             }
         }
-        if (text is null)
+        if (bytes is null)
         {
             _editorIssue.Text = "This file has no recovery draft.";
             return;
         }
         var target = await LinkUi.PickSaveFileAsync(_window, Path.GetFileNameWithoutExtension(entry.Name) + " (draft).md", "Markdown", ".md");
         if (target is null) return;
+        await ExportDraftToAsync(entry, bytes, target);
+    }
+
+    private async Task ExportDraftToAsync(ExternalEntry entry, byte[] bytes, string target)
+    {
         try
         {
-            if (string.Equals(FileMappings.CanonicalPath(target), entry.Path, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new NoteOperationException("Choose another file than the original for the exported draft.");
-            }
-            await File.WriteAllBytesAsync(target, LinkUi.Utf8.GetBytes(text));
+            var directory = _store.Directory;
+            await Task.Run(() => ExternalDraftExport.Create(bytes, target, entry.Path, directory));
             _editorIssue.Text = string.Empty;
-            _status.Text = "Draft exported to " + target;
+            _status.Text = "Exported draft verified: " + target;
         }
         catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
         {
             _editorIssue.Text = error.Message;
         }
     }
+
+    /// <summary>UI tests: Export draft… of the open file to <paramref name="target"/> without a picker.</summary>
+    internal Task ExportOpenDraftAsync(string target) =>
+        _snapshot is { } open && _session is { } session
+            ? ExportDraftToAsync(open.Entry, open.Encoded(session.Document.Serialize()), target)
+            : Task.CompletedTask;
 
     private async Task ShowDraftAsync(ExternalEntry entry)
     {
@@ -564,45 +731,41 @@ internal sealed partial class ExternalNotesView : UserControl
             PrimaryButtonText = draft is { HasUnsavedChanges: true } ? "Export draft…" : string.Empty,
             CloseButtonText = "Close",
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary) await ExportDraftAsync(entry);
+        // The draft shown here is what is exported, not the open editor's text.
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary && draft is not null) await ExportDraftAsync(entry, draft);
     }
 
+    /// <summary>Reload original… / Discard draft… (<c>reloadDiscardingDraft</c>):
+    /// after the review, reads the current file, replaces the recovery draft
+    /// with a clean one first (a failure keeps the shown draft), then shows
+    /// the file. Export the draft before this to keep it.</summary>
     private async Task ReloadOriginalAsync()
     {
-        if (_snapshot is not { } snapshot) return;
-        if (_session?.DiffersFrom(snapshot.Content) == true
-            && !await LinkUi.ConfirmAsync(XamlRoot, "Reload the original?", "Your unsaved text stays in the recovery draft on this PC until you edit again; the editor shows the file as it is now.", "Reload original"))
+        if (_snapshot is not { } snapshot || _session is not { } session) return;
+        if (session.ExternalDirty
+            && !await LinkUi.ConfirmAsync(XamlRoot, "Discard this draft and reload?", "The editor's unsaved text and its recovery draft on this PC are discarded, and the original is shown as it is now. Export the draft first to keep it.", "Reload original"))
         {
             return;
         }
-        if (_session is { } session)
-        {
-            // Keep the unsaved text as the draft before replacing the editor.
-            try
-            {
-                var keep = ExternalDraft.Create(snapshot.Entry.Id, snapshot.Entry.Name, snapshot.Bytes, session.Document.Serialize());
-                var previous = _draft;
-                await Task.Run(() => _store.KeepDraft(keep, previous));
-                _draft = keep;
-            }
-            catch (NoteOperationException error)
-            {
-                App.Log(error);
-            }
-            _session = null;
-            _editor.Load(null);
-            _editor.ToolbarAccessory = null;
-            session.Dispose();
-        }
+        if (!ReferenceEquals(session, _session) || !ReferenceEquals(snapshot, _snapshot)) return;
+        _draftTimer.Stop();
         try
         {
-            var fresh = await Task.Run(() => _store.Reopen(snapshot.Entry.Id));
-            await ShowSnapshotAsync(fresh);
+            var current = await Task.Run(() => _store.Refresh(snapshot));
+            if (!ReferenceEquals(session, _session)) return;
+            await KeepDraftAsync(ExternalDraft.Create(current.Entry.Id, current.Entry.Name, current.Bytes, current.Content));
+            if (!ReferenceEquals(session, _session)) return;
+            _snapshot = current;
+            _recoveredAt = null;
+            session.ResetExternal(current.Content);
+            _editor.Reload();
+            _editorIssue.Text = string.Empty;
+            RenderDetail(current.Entry);
+            UpdateStatus();
         }
         catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
         {
             _editorIssue.Text = error.Message;
-            RenderDetail(snapshot.Entry);
         }
     }
 
@@ -787,13 +950,7 @@ internal sealed partial class ExternalNotesView : UserControl
         _vaultChanged();
         if (outcome.SourceRemoved || review.Mode == ExternalTransferMode.Move && !outcome.RecoveryPending)
         {
-            if (_session is { } session)
-            {
-                _session = null;
-                _editor.Load(null);
-                _editor.ToolbarAccessory = null;
-                session.Dispose();
-            }
+            DropSession();
             _snapshot = null;
             _draft = null;
             RenderDetail();

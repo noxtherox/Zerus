@@ -67,52 +67,50 @@ public static partial class NoteOperations
         }
     }
 
-    /// <summary>NativeDefaultNoteFolder.updating: read-modify-write of
-    /// <c>.zerus/note-defaults.json</c> keeping unknown keys, <c>version</c> 1,
-    /// written pretty-printed with sorted keys like JSONSerialization; null
-    /// removes the saved folder.</summary>
+    /// <summary><c>defaultNoteFolderOptions</c>: the vault's folders plus the
+    /// effective default, ordinary ones only (<c>MacNewNotePreferences.ordinary</c>),
+    /// in Finder order. There is no "automatic" choice: the effective folder is selected.</summary>
+    public static List<string> DefaultNoteFolderOptions(IEnumerable<string> folders, string effective)
+    {
+        static bool Ordinary(string path)
+        {
+            var parts = path.Split('/');
+            return path != "assets" && !path.StartsWith("assets/", StringComparison.Ordinal)
+                && parts.All(part => part.Length > 0 && !part.StartsWith('.') && !part.Any(c => c is ':' or '\\' or < ' '));
+        }
+        return folders.Append(effective).Distinct(StringComparer.Ordinal).Where(Ordinary).Order(Collections.CollectionText.Standard).ToList();
+    }
+
     /// <summary>NativeDefaultNoteFolder.clean: a typed folder path, trimmed;
     /// the folder need not exist yet (it is created when a note is first saved there).</summary>
     public static string CleanDefaultFolder(string input) =>
         ValidFolder(AppleText.TrimWhitespaceAndNewlines(input ?? string.Empty))
         ?? throw new NoteOperationException("Use a folder path such as Work/Projects, with up to eight folder names. Hidden folders, assets, empty names, colons and backslashes are unavailable.");
 
+    /// <summary>
+    /// <c>VaultFiles.setDefaultNoteFolder</c>: saves the vault-wide default
+    /// folder (null removes it) through the vault journal. Nothing is written
+    /// when the file already holds that folder, or when there is no file and
+    /// nothing to remove. <c>NativeDefaultNoteFolder.updating</c> keeps
+    /// unknown keys and sets <c>version</c> 1, pretty-printed with sorted keys.
+    /// </summary>
     public static void SetDefaultNoteFolder(string root, string? folder)
     {
         if (folder is not null && ValidFolder(folder) is null)
         {
             throw new NoteOperationException("Choose an ordinary folder for new notes.");
         }
-        var file = Full(root, NoteDefaultsPath);
-        var json = new Dictionary<string, object?>(StringComparer.Ordinal);
-        string? before = null;
-        if (File.Exists(file))
+        var before = VaultTransaction.Existing(Full(root, NoteDefaultsPath));
+        if ((before is null && folder is null) || (folder is not null && FolderOperations.StoredDefaultFolder(before) == folder))
         {
-            before = VaultFiles.ReadText(file);
-            try
-            {
-                if (AppleJson.Parse(NoteEdit.Utf8.GetBytes(before)) is Dictionary<string, object?> existing) json = existing;
-            }
-            catch (System.Text.Json.JsonException)
-            {
-                // An unreadable file starts a new object, as on macOS.
-            }
+            return;
         }
-        json["version"] = new AppleJsonNumber("1");
-        if (folder is null) json.Remove("defaultFolder");
-        else json["defaultFolder"] = folder;
-        string text;
-        try
+        var after = FolderOperations.UpdatedDefaults(before, folder);
+        if (VaultTransaction.Same(before, after))
         {
-            // Unknown keys are kept; empty lists or objects among them are
-            // written as Foundation pretty-prints them (see AppleJson).
-            text = AppleJson.Write(json, pretty: true, emptyContainers: true, fractions: false);
+            return;
         }
-        catch (AppleJsonUnsupportedException error)
-        {
-            throw new NoteOperationException("The new-note settings file holds values Zerus on Windows can't rewrite exactly (" + error.Message + "). Change it on Mac or iPhone.");
-        }
-        NoteEdit.AtomicWrite(file, text, before is null ? null : Metadata.ContentRevision(before));
+        VaultTransaction.Apply(root, [new FileChange(NoteDefaultsPath, before, after)]);
     }
 
     /// <summary>MacTitleFileSync.title: the title to rename a note's file to

@@ -308,32 +308,50 @@ public sealed class LocalAIPipelines(ILocalLanguageModel model)
         return updated;
     }
 
-    /// <summary>The note's editable properties (non-<c>zerus-</c> front matter keys).</summary>
+    /// <summary><c>LocalAIActions.properties</c>: the note's user-visible
+    /// properties (Zerus-managed keys and complex YAML values are left out).</summary>
     public static Dictionary<string, LocalAIPropertyValue> Properties(string content)
     {
         var result = new Dictionary<string, LocalAIPropertyValue>(StringComparer.Ordinal);
         foreach (var entry in new AppleFrontmatter(content).Entries)
         {
-            if (entry.Key.StartsWith("zerus-", StringComparison.OrdinalIgnoreCase)) continue;
-            result[entry.Key] = entry.Value is { Kind: AppleValueKind.List } list ? LocalAIPropertyValue.List(list.Items)
-                : LocalAIPropertyValue.Text(entry.Value?.Display ?? string.Empty);
+            if (entry.Key.StartsWith("zerus-", StringComparison.OrdinalIgnoreCase) || entry.Value is not { } value) continue;
+            result[entry.Key] = value.Kind == AppleValueKind.List ? LocalAIPropertyValue.List(value.Items) : LocalAIPropertyValue.Text(value.Display);
         }
         return result;
     }
 
-    /// <summary>Writes the operations into the note's front matter (macOS
-    /// applyLocalAIProperties); Zerus-managed keys are refused.</summary>
-    public static string ApplyProperties(string content, IReadOnlyList<LocalAIPropertyOperation> ops)
+    /// <summary><c>LocalAIActions.applying(_:to:definitions:)</c>: the
+    /// operations written into the front matter, typed by the note's property
+    /// definitions (checkbox, number, single-choice list); relation
+    /// properties are refused and values are validated like the inspector.</summary>
+    public static string ApplyProperties(string content, IReadOnlyList<LocalAIPropertyOperation> ops, IReadOnlyList<PropertyDefinition>? definitions = null)
     {
-        var current = Properties(content);
-        var updated = Applying(ops, current);
-        foreach (var op in ops)
+        var updated = Applying(ops, Properties(content));
+        var text = content;
+        foreach (var key in ops.Select(op => op.Key).Distinct(StringComparer.Ordinal))
         {
-            content = updated.TryGetValue(op.Key, out var value)
-                ? PropertyEditing.Set(content, op.Key, value.IsList ? new PropertyInput(PropertyType.List, Items: value.Values) : new PropertyInput(PropertyType.Text, value.Display), null)
-                : PropertyEditing.Set(content, op.Key, null, null);
+            var definition = definitions?.FirstOrDefault(item => AppleText.EqualsIgnoringCase(item.Name, key));
+            if (definition?.Type == PropertyType.Relation)
+            {
+                throw new NoteOperationException($"Relations need their dedicated editor; {key} was left unchanged.");
+            }
+            AppleValue? value = null;
+            if (updated.TryGetValue(key, out var proposed))
+            {
+                var single = proposed.Values.Count > 0 ? proposed.Values[0] : string.Empty;
+                value = proposed.IsList ? AppleValue.FromList(proposed.Values) : definition?.Type switch
+                {
+                    PropertyType.Checkbox => new AppleValue(AppleValueKind.Checkbox, single.ToLowerInvariant() is "true" or "yes" or "1" ? "true" : "false", []),
+                    PropertyType.Number => new AppleValue(AppleValueKind.Number, single, []),
+                    PropertyType.List => AppleValue.FromList([single]),
+                    _ => AppleValue.FromText(single),
+                };
+            }
+            if (value is not null && definition is not null) PropertyEditing.ValidateValue(definition, value);
+            text = new AppleFrontmatter(text).Setting(key, value);
         }
-        return content;
+        return text;
     }
 
     public static string StripThinking(string text)
@@ -448,6 +466,102 @@ public sealed class LocalAIPipelines(ILocalLanguageModel model)
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array
             ? value.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object).Select(item => item.Clone()).ToList()
             : [];
+}
+
+/// <summary>
+/// <c>LocalAIActions</c> and <c>LocalAIAsk</c> (native-ios/Sources/NativeLocalAI.swift,
+/// MacLocalAIViews): Summarize, Rewrite, Edit and Add to Note read and
+/// replace only the note's body (the editor Markdown) — the front matter is
+/// kept byte for byte — while Rewrite context, Add to Note context, Change
+/// Properties and New Note's reference get the whole note.
+/// </summary>
+public static class LocalAIActions
+{
+    /// <summary>Ask's follow-up field is disabled after this many turns (MacLocalAskView).</summary>
+    public const int MaxAskTurns = 6;
+
+    /// <summary>The editor body: the note without its front matter.</summary>
+    public static string Body(string content) => Frontmatter.NoteBody(content);
+
+    /// <summary>The note with its body replaced; the front matter is unchanged.</summary>
+    public static string WithBody(string content, string body) => content[..(content.Length - Body(content).Length)] + body;
+
+    /// <summary><c>validateRewrite</c>: null when the selection can be placed, otherwise why not.</summary>
+    public static string? RewriteIssue(string? selection, string markdown)
+    {
+        if (selection is null || selection.Trim().Length == 0) return "Select the text to rewrite first.";
+        return markdown.Split(selection).Length != 2
+            ? "The selection appears more than once or spans formatting the rewrite can't place. Select a passage within one section."
+            : null;
+    }
+
+    /// <summary>The body with the rewritten selection in place (a trailing newline is kept).</summary>
+    public static string Rewritten(string markdown, string selection, string rewritten)
+    {
+        if (selection.EndsWith('\n') && !rewritten.EndsWith('\n')) rewritten += "\n";
+        return markdown.Replace(selection, rewritten, StringComparison.Ordinal);
+    }
+
+    /// <summary>MacLocalAskView: the last two answered turns as "Q/A" pairs.</summary>
+    public static IReadOnlyList<string> AskPrevious(IEnumerable<(string Question, string? Answer)> turns) =>
+        turns.Where(turn => turn.Answer is not null).Select(turn => $"Q: {turn.Question}\nA: {turn.Answer}").TakeLast(2).ToList();
+
+    /// <summary><c>LocalAIAsk.respond</c>: the text the notes are searched with
+    /// (the question and the first 300 characters of each earlier pair).</summary>
+    public static string AskRetrieval(string text, IReadOnlyList<string> previous) =>
+        string.Join("\n", previous.Select(pair => Prefix(pair, 300)).Prepend(text));
+
+    /// <summary><c>LocalAIAsk.respond</c>: the question given to the model,
+    /// with the earlier pairs for a follow-up.</summary>
+    public static string AskQuestion(string text, IReadOnlyList<string> previous) =>
+        previous.Count == 0 ? text : $"Earlier in this conversation:\n{string.Join("\n", previous)}\n\nQuestion: {text}";
+
+    /// <summary><c>bodyWithoutTitle</c>: a new note's body without a repeated
+    /// <c># Title</c> heading (the new note already has one).</summary>
+    public static string BodyWithoutTitle(string body, string title)
+    {
+        var text = TrimNewlines(body);
+        // Swift splits on the "\n" character, which "\r\n" is not.
+        var end = 0;
+        while ((end = text.IndexOf('\n', end)) > 0 && text[end - 1] == '\r') end++;
+        var first = end < 0 ? text : text[..end];
+        if (first.StartsWith("# ", StringComparison.Ordinal) && AppleText.EqualsIgnoringCase(TrimSpaces(first[2..]), title))
+        {
+            text = TrimNewlines(text[first.Length..]);
+        }
+        return text;
+    }
+
+    /// <summary><c>createLocalAINote</c>: the created note's text followed by
+    /// the AI-written body.</summary>
+    public static string NewNoteContent(string created, string body, string title) =>
+        TrimNewlines(created) + "\n\n" + BodyWithoutTitle(body, title) + "\n";
+
+    private static bool IsNewline(char character) => character is >= (char)0x0A and <= (char)0x0D or (char)0x85 or (char)0x2028 or (char)0x2029;
+
+    private static string TrimNewlines(string text)
+    {
+        int start = 0, end = text.Length;
+        while (start < end && IsNewline(text[start])) start++;
+        while (end > start && IsNewline(text[end - 1])) end--;
+        return text[start..end];
+    }
+
+    private static string TrimSpaces(string text)
+    {
+        int start = 0, end = text.Length;
+        while (start < end && IsSpace(text[start])) start++;
+        while (end > start && IsSpace(text[end - 1])) end--;
+        return text[start..end];
+    }
+
+    private static bool IsSpace(char character) => character == '\t' || CharUnicodeInfo.GetUnicodeCategory(character) == UnicodeCategory.SpaceSeparator;
+
+    private static string Prefix(string text, int characters)
+    {
+        var info = new StringInfo(text);
+        return info.LengthInTextElements <= characters ? text : info.SubstringByTextElements(0, characters);
+    }
 }
 
 /// <summary><c>LocalAIGrounding</c>: a quote is grounded when each of its

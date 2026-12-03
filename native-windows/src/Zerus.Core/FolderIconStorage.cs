@@ -34,6 +34,10 @@ public sealed partial class FolderIconSnapshot
 
     public string? Icon(string folder) => _icons.GetValueOrDefault(folder);
 
+    /// <summary>Whether the file has a member for <paramref name="folder"/>,
+    /// whatever its value (<c>document.entries.contains</c>).</summary>
+    public bool HasEntry(string folder) => _entries.Exists(entry => entry.Key == folder);
+
     /// <summary>Parses <paramref name="original"/> (null: no file yet).</summary>
     /// <exception cref="NoteOperationException">Not a JSON object this editor can keep intact.</exception>
     public FolderIconSnapshot(byte[]? original)
@@ -233,4 +237,153 @@ public sealed partial class FolderIconSnapshot
 
     [GeneratedRegex("^[A-Za-z][A-Za-z0-9]*$")]
     private static partial Regex TablerName();
+}
+
+/// <summary>
+/// Automatic icons for newly created folders, as the Mac suggests them after
+/// New folder and reviewed note moves (<c>MacWorkspace.suggestingFolderIcons</c>,
+/// <c>MacFolderIconCatalog.suggestion</c>, <c>VaultFiles.macSuggestFolderIcons</c>).
+/// Every new level of a destination whose name matches a catalogue keyword
+/// gets <c>tabler:Name</c>; folders that already have a member (any value)
+/// keep it. The change is one journaled write of <c>.zerus/type-icons.json</c>.
+/// </summary>
+public static partial class FolderIconSuggestions
+{
+    /// <summary>The <c>keywords</c> map of the bundled <c>catalog.json</c>
+    /// (version 1 with uniquely named icons, as <c>MacFolderIconCatalog.load</c> checks).</summary>
+    /// <exception cref="NoteOperationException">The catalogue is missing or unsupported.</exception>
+    public static IReadOnlyDictionary<string, string> LoadKeywords(string catalogPath)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(File.ReadAllBytes(catalogPath));
+            var root = json.RootElement;
+            var names = root.GetProperty("icons").EnumerateArray().Select(icon => icon.GetProperty("name").GetString()).ToList();
+            if (root.GetProperty("version").GetInt32() != 1 || names.Count == 0 || names.Distinct(StringComparer.Ordinal).Count() != names.Count)
+            {
+                throw new NoteOperationException("The offline icon catalog has an unsupported format.");
+            }
+            var keywords = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in root.GetProperty("keywords").EnumerateObject())
+            {
+                keywords[pair.Name] = pair.Value.GetString() ?? throw new NoteOperationException("The offline icon catalog has an unsupported format.");
+            }
+            return keywords;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new NoteOperationException("The offline icon catalog is missing. Reinstall the app to restore it.");
+        }
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            throw new NoteOperationException("The offline icon catalog has an unsupported format.");
+        }
+    }
+
+    /// <summary><c>MacFolderIconCatalog.suggestion</c>: the icon for the first
+    /// word of <paramref name="name"/> (ASCII letters and digits, lowercased),
+    /// or one of its simple singulars, that is a catalogue keyword.</summary>
+    public static string? Suggestion(string name, IReadOnlyDictionary<string, string> keywords)
+    {
+        var words = NonWord().Split(name.ToLowerInvariant()).Where(word => word.Length > 0);
+        static IEnumerable<string> Singulars(string word)
+        {
+            if (word.Length > 3 && word.EndsWith("ies", StringComparison.Ordinal)) return [word[..^3] + "y", word[..^1]];
+            if (word.Length > 3 && word.EndsWith("es", StringComparison.Ordinal)) return [word[..^1], word[..^2]];
+            if (word.Length > 2 && word.EndsWith('s')) return [word[..^1]];
+            return [];
+        }
+        foreach (var word in words.SelectMany(word => Singulars(word).Prepend(word)))
+        {
+            if (keywords.TryGetValue(word, out var icon)) return "tabler:" + icon;
+        }
+        return null;
+    }
+
+    /// <summary><c>suggestingFolderIcons</c>: each level of each destination
+    /// folder that was not in <paramref name="previousFolders"/>, once, with
+    /// its suggested icon.</summary>
+    public static List<(string Folder, string Icon)> Plan(IEnumerable<string> destinations, IEnumerable<string> previousFolders, IReadOnlyDictionary<string, string> keywords)
+    {
+        var previous = previousFolders.ToHashSet(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var suggestions = new List<(string, string)>();
+        foreach (var destination in destinations)
+        {
+            var parts = destination.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            for (var depth = 1; depth <= parts.Length; depth++)
+            {
+                var path = string.Join('/', parts.Take(depth));
+                if (previous.Contains(path) || !seen.Add(path) || Suggestion(parts[depth - 1], keywords) is not { } icon) continue;
+                suggestions.Add((path, icon));
+            }
+        }
+        return suggestions;
+    }
+
+    /// <summary>The scan's folder list (<c>VaultSnapshot.folders</c>): every
+    /// folder outside hidden folders and <c>assets</c>; links are skipped.</summary>
+    public static List<string> Folders(string root)
+    {
+        var folders = new List<string>();
+        void Visit(DirectoryInfo directory, string relative)
+        {
+            foreach (var child in directory.EnumerateDirectories())
+            {
+                if (child.Name.StartsWith('.') || (child.Attributes.HasFlag(FileAttributes.ReparsePoint) && child.LinkTarget is not null)) continue;
+                var path = relative.Length == 0 ? child.Name : relative + "/" + child.Name;
+                if (path != "assets" && !path.StartsWith("assets/", StringComparison.Ordinal)) folders.Add(path);
+                Visit(child, path);
+            }
+        }
+        Visit(new DirectoryInfo(root), string.Empty);
+        folders.Sort(StringComparer.Ordinal);
+        return folders;
+    }
+
+    /// <summary><c>macSuggestFolderIcons</c>: writes the suggestions for
+    /// folders that are new since <paramref name="previousFolders"/>, still
+    /// exist and have no member yet, in one journaled transaction.</summary>
+    public static void Apply(string root, IEnumerable<(string Folder, string Icon)> suggestions, IEnumerable<string> previousFolders)
+    {
+        var existing = previousFolders.ToHashSet(StringComparer.Ordinal);
+        var available = Folders(root).ToHashSet(StringComparer.Ordinal);
+        var original = FolderIconSnapshot.Read(root);
+        var after = original.Bytes;
+        foreach (var (folder, icon) in suggestions)
+        {
+            if (existing.Contains(folder) || !available.Contains(folder)) continue;
+            AppleSchema.ValidateOwner(folder);
+            var document = new FolderIconSnapshot(after);
+            // An existing value of any kind is an override, never replaced.
+            if (document.HasEntry(folder)) continue;
+            after = document.Setting(folder, icon);
+        }
+        if (!VaultTransaction.Same(original.Bytes, after))
+        {
+            VaultTransaction.Apply(root, [new FileChange(FolderIconSnapshot.FilePath, original.Bytes, after)]);
+        }
+    }
+
+    /// <summary>
+    /// Plans and applies the suggestions after the primary change already
+    /// succeeded; returns the Mac's warning when they could not be saved.
+    /// </summary>
+    public static string? Suggest(string root, IEnumerable<string> destinations, IReadOnlyCollection<string> previousFolders, IReadOnlyDictionary<string, string> keywords)
+    {
+        var suggestions = Plan(destinations, previousFolders, keywords);
+        if (suggestions.Count == 0) return null;
+        try
+        {
+            Apply(root, suggestions, previousFolders);
+            return null;
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException or VaultException)
+        {
+            return "Files were saved, but suggested folder icons could not be saved. " + error.Message;
+        }
+    }
+
+    [GeneratedRegex("[^a-z0-9]+")]
+    private static partial Regex NonWord();
 }

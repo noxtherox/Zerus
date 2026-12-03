@@ -69,7 +69,7 @@ internal sealed partial class VaultNotePane : UserControl
         NoteSession session;
         try
         {
-            session = await NoteSession.OpenAsync(_root, relativePath, DispatcherQueue);
+            session = await NoteSession.OpenAsync(_root, relativePath, DispatcherQueue, MainWindow.DraftOwnerFor(XamlRoot));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
         {
@@ -159,6 +159,7 @@ internal sealed partial class VaultNotePane : UserControl
         _status.Text = session.State switch
         {
             SaveState.Saved => "Saved",
+            SaveState.Pending when session.RecoveredUnsaved => "Recovered draft — Save to keep",
             SaveState.Pending => "Edited",
             SaveState.Saving => "Saving…",
             SaveState.Conflict => "Not saved",

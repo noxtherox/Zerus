@@ -160,7 +160,9 @@ public sealed partial class MainWindow
     {
         if (_library is not { } library || _localAIOpen || Content.XamlRoot is null) return;
         var session = _session;
-        string content = string.Empty, selection = string.Empty;
+        // MacLocalAIRequest: the editor body (Markdown without front matter) for
+        // the text actions, the whole note for context and properties.
+        string content = string.Empty, markdown = string.Empty, selection = string.Empty;
         if (session is not null)
         {
             await session.SaveAsync();
@@ -170,6 +172,7 @@ public sealed partial class MainWindow
                 return;
             }
             content = session.Document.Serialize();
+            markdown = session.Document.Body;
             selection = Editor.LastSelectedText;
         }
         else if (kind != LocalAIKind.Create)
@@ -177,12 +180,13 @@ public sealed partial class MainWindow
             ShowStatus(InfoBarSeverity.Informational, AITitle(kind), "Open a note first.");
             return;
         }
+        // MacLocalAIActionView.create: the open note's folder (the vault root for a root note).
+        string? folder = session is { IsExternal: false } open
+            ? open.RelativePath.Contains('/', StringComparison.Ordinal) ? open.RelativePath[..open.RelativePath.LastIndexOf('/')] : string.Empty
+            : null;
         if (kind == LocalAIKind.Rewrite)
         {
-            var issue = selection.Trim().Length == 0 ? "Select the text to rewrite first."
-                : content.Split(selection).Length != 2 ? "The selection appears more than once or spans formatting the rewrite can't place. Select a passage within one section."
-                : null;
-            if (issue is not null)
+            if (LocalAIActions.RewriteIssue(selection, markdown) is { } issue)
             {
                 ShowStatus(InfoBarSeverity.Informational, AITitle(kind), issue);
                 return;
@@ -298,7 +302,7 @@ public sealed partial class MainWindow
             var grid = new Grid { ColumnSpacing = 8 };
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition());
-            foreach (var (index, header, text) in new[] { (0, "Before", content), (1, "After", after) })
+            foreach (var (index, header, text) in new[] { (0, "Before", markdown), (1, "After", after) })
             {
                 var view = new TextBox { Header = header, AcceptsReturn = true, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Height = 300 };
                 view.Text = text; // after AcceptsReturn, or the TextBox keeps only the first line
@@ -308,7 +312,8 @@ public sealed partial class MainWindow
                 grid.Children.Add(view);
             }
             body.Children.Add(grid);
-            Buttons("Apply", () => LinkUi.Fire(ApplyAsync(after, "Changes saved.")), "Try Again", Run, "Discard");
+            // Only the body changes; the front matter is kept byte for byte.
+            Buttons("Apply", () => LinkUi.Fire(ApplyAsync(LocalAIActions.WithBody(content, after), "Changes saved.")), "Try Again", Run, "Discard");
         }
 
         async Task ApplyAsync(string after, string done)
@@ -362,10 +367,10 @@ public sealed partial class MainWindow
                 switch (kind)
                 {
                     case LocalAIKind.Summarize:
-                        var summary = await pipelines.SummarizeAsync(content, cancellation: token);
+                        var summary = await pipelines.SummarizeAsync(markdown, cancellation: token);
                         body.Children.Clear();
                         body.Children.Add(new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-                        Buttons("Add to Note…", () => Review(LocalAIPipelines.Appending("## Summary\n\n" + summary, content)), "Copy", () =>
+                        Buttons("Add to Note…", () => Review(LocalAIPipelines.Appending("## Summary\n\n" + summary, markdown)), "Copy", () =>
                         {
                             var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
                             package.SetText(summary);
@@ -374,15 +379,13 @@ public sealed partial class MainWindow
                         break;
                     case LocalAIKind.Rewrite:
                         var rewritten = await pipelines.RewriteAsync(selection, content, text, token);
-                        if (selection.EndsWith('\n') && !rewritten.EndsWith('\n')) rewritten += "\n";
-                        var index = content.IndexOf(selection, StringComparison.Ordinal);
-                        Review(string.Concat(content.AsSpan(0, index), rewritten, content.AsSpan(index + selection.Length)));
+                        Review(LocalAIActions.Rewritten(markdown, selection, rewritten));
                         break;
                     case LocalAIKind.Append:
-                        Review(LocalAIPipelines.Appending(await pipelines.AppendAsync(content, text, token), content));
+                        Review(LocalAIPipelines.Appending(await pipelines.AppendAsync(content, text, token), markdown));
                         break;
                     case LocalAIKind.Edit:
-                        Review((await pipelines.EditAsync(content, text, token)).Result);
+                        Review((await pipelines.EditAsync(markdown, text, token)).Result);
                         break;
                     case LocalAIKind.Properties:
                         var before = LocalAIPipelines.Properties(content);
@@ -399,7 +402,8 @@ public sealed partial class MainWindow
                         {
                             try
                             {
-                                LinkUi.Fire(ApplyAsync(LocalAIPipelines.ApplyProperties(content, ops), "Properties updated."));
+                                // Typed by the note's property definitions (MacWorkspace.applyLocalAIProperties).
+                                LinkUi.Fire(ApplyAsync(LocalAIPipelines.ApplyProperties(content, ops, PropertyDefinitions(library.Root, session!.RelativePath)), "Properties updated."));
                             }
                             catch (NoteOperationException error)
                             {
@@ -415,7 +419,7 @@ public sealed partial class MainWindow
                         Buttons("Create Note", () =>
                         {
                             dialog.Hide();
-                            LinkUi.Fire(CreateLocalAINoteAsync(library, title, noteBody));
+                            LinkUi.Fire(CreateLocalAINoteAsync(library, title, noteBody, folder));
                         }, "Try Again", Run, "Discard");
                         break;
                 }
@@ -478,18 +482,36 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>Creates the reviewed note in the default folder (or the selected folder) and opens it.</summary>
-    private async Task CreateLocalAINoteAsync(VaultLibrary library, string title, string body)
+    /// <summary>The note's effective property definitions; none when they can't be read (the Mac's <c>try?</c>).</summary>
+    private static List<PropertyDefinition> PropertyDefinitions(string root, string notePath)
+    {
+        try
+        {
+            return PropertyEditing.Definitions(root, notePath);
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>MacWorkspace.createLocalAINote: creates the reviewed note in
+    /// <paramref name="folder"/> (the open note's folder), or with no note open
+    /// in the selected or default folder, then writes the body after the
+    /// template's <c># Title</c> without repeating that heading, and opens it.</summary>
+    private async Task CreateLocalAINoteAsync(VaultLibrary library, string title, string body, string? folder)
     {
         var selected = FolderList.SelectedItem as FolderItem;
-        var folder = selected is { Kind: CollectionKind.Folder, Path: { } path } ? path : NoteOperations.DefaultNoteFolder(library.Root);
+        folder ??= selected is { Kind: CollectionKind.Folder, Path: { } path } ? path : NoteOperations.DefaultNoteFolder(library.Root);
         try
         {
             var created = await Task.Run(() =>
             {
                 var relative = NoteOperations.CreateNote(library.Root, folder, title.Trim().Length == 0 ? NoteOperations.DefaultTitle : title.Trim());
                 var full = Path.Combine(library.Root, relative.Replace('/', Path.DirectorySeparatorChar));
-                if (body.Trim().Length > 0) NoteEdit.AtomicWrite(full, LocalAIPipelines.Appending(body, VaultFiles.ReadText(full)), null);
+                var initial = VaultFiles.ReadText(full);
+                var noteTitle = Vault.FromContent(library.Root, relative, initial, 0).Title;
+                NoteEdit.AtomicWrite(full, LocalAIActions.NewNoteContent(initial, body, noteTitle), Metadata.ContentRevision(initial));
                 return relative;
             });
             library.Replace(Vault.ReadNote(library.Root, created));
@@ -596,6 +618,8 @@ public sealed partial class MainWindow
         };
         using var work = new CancellationTokenSource();
         Action? handOff = null;
+        // MacLocalAskView: earlier answered turns give a follow-up its context.
+        var conversation = new List<(string Question, string? Answer)>();
 
         void Open(string path)
         {
@@ -606,9 +630,12 @@ public sealed partial class MainWindow
         async Task AskAsync()
         {
             var text = box.Text.Trim();
-            if (text.Length == 0) return;
+            if (text.Length == 0 || conversation.Count >= LocalAIActions.MaxAskTurns) return;
             box.Text = string.Empty;
             box.PlaceholderText = "Ask a follow-up";
+            var previous = LocalAIActions.AskPrevious(conversation);
+            var index = conversation.Count;
+            conversation.Add((text, null));
             var turn = new StackPanel { Spacing = 6 };
             turn.Children.Add(new TextBlock { Text = text, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"], TextWrapping = TextWrapping.Wrap });
             var progress = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -620,8 +647,9 @@ public sealed partial class MainWindow
             dialog.IsPrimaryButtonEnabled = false;
             try
             {
-                var sources = await AskSourcesAsync(library, text, work.Token);
-                var intent = await pipelines.RouteAsync(text, work.Token);
+                // LocalAIAsk.respond: follow-ups skip the router and stay questions.
+                var sources = await AskSourcesAsync(library, LocalAIActions.AskRetrieval(text, previous), work.Token);
+                var intent = previous.Count == 0 ? await pipelines.RouteAsync(text, work.Token) : LocalAIIntent.Ask;
                 turn.Children.Remove(progress);
                 switch (intent)
                 {
@@ -629,7 +657,7 @@ public sealed partial class MainWindow
                         message.Text = "Summarizing…";
                         turn.Children.Add(progress);
                         var source = sources[0];
-                        var summary = await pipelines.SummarizeAsync(library.Find(source.Path)?.Content ?? source.Content, cancellation: work.Token);
+                        var summary = await pipelines.SummarizeAsync(library.Find(source.Path) is { } found ? LocalAIActions.Body(found.Content) : source.Content, cancellation: work.Token);
                         turn.Children.Remove(progress);
                         turn.Children.Add(new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
                         turn.Children.Add(SourceButton(source.Id, source.Path, Open));
@@ -662,7 +690,8 @@ public sealed partial class MainWindow
                         }
                         message.Text = "Thinking…";
                         turn.Children.Add(progress);
-                        var answer = await pipelines.AskAsync(text, sources, work.Token);
+                        var answer = await pipelines.AskAsync(LocalAIActions.AskQuestion(text, previous), sources, work.Token);
+                        conversation[index] = (text, answer.Answer);
                         turn.Children.Remove(progress);
                         var reply = new TextBlock { Text = answer.Answer.Length == 0 ? "Your notes don't say." : answer.Answer, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
                         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(reply, "Answer: " + reply.Text);
@@ -691,7 +720,10 @@ public sealed partial class MainWindow
             }
             finally
             {
-                dialog.IsPrimaryButtonEnabled = true;
+                // MacLocalAskView disables the follow-up field after six turns.
+                var more = conversation.Count < LocalAIActions.MaxAskTurns;
+                dialog.IsPrimaryButtonEnabled = more;
+                box.IsEnabled = more;
             }
         }
 

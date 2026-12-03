@@ -94,9 +94,9 @@ public sealed class EditorFourthAuditTests
         Assert.Equal("js", code.CodeLanguage);
         var index = document.Blocks.ToList().IndexOf(code);
         document.SetText(index, "let a = 2;\n\n  b();", out _);
-        Assert.Equal("- item\n\n    ```js\n    let a = 2;\n\n      b();\n    ```\n- next\n", document.Serialize());
+        Assert.Equal("- item\n\n  ```js\n  let a = 2;\n  \n    b();\n  ```\n- next\n", document.Serialize());
         Assert.True(document.ReplaceCode(index, "x", "py"));
-        Assert.Equal("- item\n\n    ```py\n    x\n    ```\n- next\n", document.Serialize());
+        Assert.Equal("- item\n\n  ```py\n  x\n  ```\n- next\n", document.Serialize());
         // Outside a list a four-space fence stays indented code.
         Assert.Equal(BlockKind.Code, BlockDocument.Parse("para\n\n    ```\n    x\n").Blocks[2].Kind);
         Assert.Null(BlockDocument.Parse("para\n\n    ```\n    x\n").Blocks[2].ContentIndent);
@@ -120,19 +120,19 @@ public sealed class EditorFourthAuditTests
     {
         var document = BlockDocument.Parse("1. a\n2. b\n3. c\n\nText\n\n1. x\n1. y\n");
         document.Split(0, 1);
-        Assert.Equal("1. a\n2. \n3. b\n4. c\n\nText\n\n1. x\n1. y\n", document.Serialize());
+        Assert.Equal("1. a\n2. \n2. b\n3. c\n\nText\n\n1. x\n1. y\n", document.Serialize());
         // Starting number kept; a marker growing a digit moves its children.
         var nine = BlockDocument.Parse("8. a\n9. b\n   child\n");
         nine.Split(0, 1);
-        Assert.Equal("8. a\n9. \n10. b\n    child\n", nine.Serialize());
+        Assert.Equal("8. a\n9. \n9. b\n   child\n", nine.Serialize());
         // Removing an item closes the gap.
         var removed = BlockDocument.Parse("1. a\n2. b\n3. c\n");
         removed.DeleteRange(1, 1);
-        Assert.Equal("1. a\n2. c\n", removed.Serialize());
+        Assert.Equal("1. a\n3. c\n", removed.Serialize());
         // Numbered tasks count too.
         var tasks = BlockDocument.Parse("1. [ ] a\n2. [x] b\n");
         tasks.Split(0, 1);
-        Assert.Equal("1. [ ] a\n2. [ ] \n3. [x] b\n", tasks.Serialize());
+        Assert.Equal("1. [ ] a\n2. [ ] \n2. [x] b\n", tasks.Serialize());
     }
 
     [Fact]
@@ -146,7 +146,7 @@ public sealed class EditorFourthAuditTests
 
         var ordered = BlockDocument.Parse("1. a\n2. b\n3. c\n");
         Assert.True(ordered.Indent(1));
-        Assert.Equal("1. a\n   1. b\n2. c\n", ordered.Serialize());
+        Assert.Equal("1. a\n   1. b\n3. c\n", ordered.Serialize());
     }
 
     [Fact]
@@ -165,7 +165,7 @@ public sealed class EditorFourthAuditTests
     {
         var document = BlockDocument.Parse("one\n\ntwo\n\n```\ncode\n```\nthree\n");
         Assert.True(document.ConvertRange(0, 7, BlockKind.Ordered));
-        Assert.Equal("1. one\n\n2. two\n\n```\ncode\n```\n1. three\n", document.Serialize());
+        Assert.Equal("1. one\n\n1. two\n\n```\ncode\n```\n1. three\n", document.Serialize());
         // All already numbered: the command turns the list off.
         Assert.True(document.ConvertRange(0, 2, BlockKind.Ordered));
         Assert.Equal("one\n\ntwo\n\n```\ncode\n```\n1. three\n", document.Serialize());

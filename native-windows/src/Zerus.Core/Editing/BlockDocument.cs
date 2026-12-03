@@ -15,7 +15,7 @@ public enum ChangeKind
 /// the body as <see cref="Block"/>s. <see cref="Serialize"/> reproduces the
 /// original file exactly until something is edited, and afterwards changes
 /// only the edited blocks.</summary>
-public sealed class BlockDocument
+public sealed partial class BlockDocument
 {
     private readonly List<Block> _blocks;
 
@@ -692,9 +692,22 @@ public sealed class BlockDocument
     /// <summary>Backspace at the start of a block. Structured blocks first
     /// become plain paragraphs; a paragraph joins the previous text block.
     /// Returns null when nothing changes.</summary>
-    public CaretTarget? MergeBackward(int index)
+    public CaretTarget? MergeBackward(int index) => MergeBackward(index, out _);
+
+    /// <inheritdoc cref="MergeBackward(int)"/>
+    /// <param name="index">The block whose start the caret is at.</param>
+    /// <param name="refusal">The Mac's message when the edit is refused
+    /// (nothing changes); null otherwise.</param>
+    public CaretTarget? MergeBackward(int index, out string? refusal)
     {
         var block = _blocks[index];
+        refusal = null;
+        // Quoted text (MacQuoteEditing): merges into the text before it, or
+        // unwraps the quote that starts the note.
+        if (block.Kind == BlockKind.Quote && block.Text.Trim().Length > 0 && BackspaceQuote(index, out refusal) is { } quoted)
+        {
+            return quoted.Caret;
+        }
         // A nested item lifts one level with its children (MacListEditing.lift).
         if (block.IsListItem && block.Indent > 0 && Outdent(index))
         {
@@ -781,44 +794,110 @@ public sealed class BlockDocument
         EnsureTrailingParagraph();
     }
 
-    /// <summary>Tab on a list item: nest it under the item above, carrying
-    /// its children along (MacListEditing.indent).</summary>
-    public bool Indent(int index)
+    /// <summary>
+    /// Tab on a list item (MacListEditing.indent): it becomes the last child
+    /// of the previous item of its list, at that item's content column (its
+    /// indentation, marker and all the spacing after it), carrying everything
+    /// it owns along. A numbered item is written as <c>1.</c>, whatever list it
+    /// joins; the other items keep their saved numbers (they are renumbered
+    /// on screen only, <see cref="NormalizeNumbers"/>).
+    /// </summary>
+    public bool Indent(int index) => Indent(index, 1);
+
+    private bool Indent(int index, int number)
     {
         var block = _blocks[index];
-        if (!block.IsListItem) return false;
-        var parent = PreviousListItem(index, block.Indent, sameOrDeeper: true);
-        if (parent is null) return false;
-        var contentColumn = parent.Prefix.Length - parent.Prefix.TrimStart(' ', '\t').Length + parent.ListMarker.Length + 1;
-        var whitespace = new string(' ', Math.Max(contentColumn, block.Indent + 2));
-        if (Block.IndentWidth(whitespace) <= block.Indent) return false;
+        if (!block.IsListItem || PreviousSibling(index) is not { } previous) return false;
+        var parent = _blocks[previous];
+        var width = parent.Indent + parent.ListPadding;
         var end = DescendantsEnd(index);
-        var delta = Block.IndentWidth(whitespace) - block.Indent;
-        var next = NextSibling(index);
-        block.Reshape(block.Kind, whitespace + block.Prefix.TrimStart(' ', '\t'), block.Text);
-        ShiftBlocks(index + 1, end, delta);
-        // The first item of a new numbered sublist starts at 1.
-        if (IsNumbered(block) && RunStart(index) == index) SetNumber(index, 1);
-        Renumber(index);
-        if (next is { } sibling) Renumber(sibling);
+        var (oldIndent, oldPadding) = (block.Indent, block.ListPadding);
+        block.Reshape(block.Kind, new string(' ', width) + block.Prefix.TrimStart(' ', '\t'), block.Text);
+        if (IsNumbered(block)) WriteNumber(block, number);
+        ShiftBlocks(index + 1, end, width - oldIndent + block.ListPadding - oldPadding);
+        NormalizeNumbers();
         return true;
     }
 
-    /// <summary>Shift+Tab on a list item: it moves out one level with its
-    /// children (MacListEditing.indent, lift).</summary>
-    public bool Outdent(int index)
+    /// <summary>
+    /// Shift+Tab on a list item (MacListEditing.indent backward): it leaves its
+    /// parent item, at the parent's indentation, with everything it owns, and
+    /// moves after the parent's remaining items and text, so its later
+    /// siblings stay with the parent. A numbered item is written as the
+    /// parent's number plus one; the list it left is written numbered on from
+    /// its first item where the shown number differs.
+    /// </summary>
+    public bool Outdent(int index) => Outdent(index, adopt: false);
+
+    /// <param name="index">The item.</param>
+    /// <param name="adopt">Backspace or Enter on an empty nested item
+    /// (MacListEditing.lift, Lexical's lift in place): the item stays where
+    /// it is and its later siblings become its children.</param>
+    /// <param name="number">The number to write (a range's later roots).</param>
+    private bool Outdent(int index, bool adopt, int? number = null)
     {
         var block = _blocks[index];
-        if (!block.IsListItem || block.Indent == 0) return false;
-        var parent = PreviousListItem(index, block.Indent, sameOrDeeper: false);
-        var whitespace = parent is null ? string.Empty : Block.LeadingWhitespace(parent.Prefix);
+        if (!block.IsListItem || ParentItem(index) is not { } parentIndex) return false;
+        var parent = _blocks[parentIndex];
+        var siblings = Siblings(index);
+        var position = siblings.IndexOf(index);
+        var firstNumber = IsNumbered(_blocks[siblings[0]]) ? _blocks[siblings[0]].ShownNumber : (int?)null;
+        var later = siblings.Skip(position + 1).Select(at => _blocks[at]).ToList();
+        var remaining = siblings.Take(position).Select(at => _blocks[at]).Concat(adopt ? [] : later).ToList();
         var end = DescendantsEnd(index);
-        var delta = Block.IndentWidth(whitespace) - block.Indent;
-        var next = NextSibling(index);
-        block.Reshape(block.Kind, whitespace + block.Prefix.TrimStart(' ', '\t'), block.Text);
-        ShiftBlocks(index + 1, end, delta);
-        Renumber(index);
-        if (next is { } sibling) Renumber(sibling);
+        var parentEnd = DescendantsEnd(parentIndex);
+        var (oldIndent, oldPadding) = (block.Indent, block.ListPadding);
+        var width = parent.Indent;
+        block.Reshape(block.Kind, new string(' ', width) + block.Prefix.TrimStart(' ', '\t'), block.Text);
+        if (IsNumbered(block)) WriteNumber(block, number ?? (IsNumbered(parent) ? Math.Min(MaxOrdinal, parent.ShownNumber + 1) : 1));
+        ShiftBlocks(index + 1, end, width - oldIndent + block.ListPadding - oldPadding);
+        if (adopt)
+        {
+            // The later siblings move to the lifted item's content column and
+            // are written numbered on from the old list's first number.
+            var ordinal = firstNumber;
+            foreach (var sibling in later)
+            {
+                var at = _blocks.IndexOf(sibling);
+                ShiftBlocks(at, DescendantsEnd(at), width - oldIndent + block.ListPadding);
+                if (ordinal is { } value)
+                {
+                    SetNumber(_blocks.IndexOf(sibling), value);
+                    ordinal = Math.Min(MaxOrdinal, value + 1);
+                }
+            }
+        }
+        if (firstNumber is { } first)
+        {
+            // A first ordered child that leaves must not leave a list starting above 1.
+            var ordinal = first;
+            foreach (var sibling in remaining)
+            {
+                if (IsNumbered(sibling) && sibling.ShownNumber != ordinal) SetNumber(_blocks.IndexOf(sibling), ordinal);
+                ordinal = Math.Min(MaxOrdinal, ordinal + 1);
+            }
+        }
+        if (!adopt && parentEnd > end)
+        {
+            // The blank lines before it go with it, unless it was the first
+            // item and its list stays (the list keeps its leading gap).
+            var start = index;
+            if (!(position == 0 && later.Count > 0))
+            {
+                while (start > parentIndex + 1 && _blocks[start - 1].Kind == BlockKind.Blank) start--;
+            }
+            var moved = _blocks.GetRange(start, end - start);
+            _blocks.RemoveRange(start, moved.Count);
+            var destination = parentEnd - moved.Count;
+            if (_blocks[destination - 1].Ending.Length == 0)
+            {
+                _blocks[destination - 1].Ending = Newline;
+                _blocks[destination - 1].MarkDirty();
+            }
+            _blocks.InsertRange(destination, moved);
+            EnsureTrailingParagraph();
+        }
+        NormalizeNumbers();
         return true;
     }
 
@@ -890,24 +969,51 @@ public sealed class BlockDocument
     /// Items whose parent is in the range move with it as its children.</summary>
     public bool IndentRange(int from, int to, bool outdent)
     {
-        var changed = false;
+        // The selected items whose parent isn't selected too (MacListEditing.indent's roots).
+        var roots = new List<Block>();
         var moved = new HashSet<Block>();
         for (var index = from; index <= to && index < _blocks.Count; index++)
         {
             var block = _blocks[index];
             if (!block.IsListItem || moved.Contains(block)) continue;
-            var end = DescendantsEnd(index);
-            if (outdent ? Outdent(index) : Indent(index))
+            roots.Add(block);
+            for (var child = index + 1; child < DescendantsEnd(index); child++) moved.Add(_blocks[child]);
+        }
+        var changed = false;
+        if (!outdent)
+        {
+            // Numbered roots are written 1., 2., … in their new list.
+            var number = 1;
+            foreach (var root in roots)
             {
+                if (!Indent(_blocks.IndexOf(root), number)) continue;
                 changed = true;
-                for (var child = index + 1; child < end; child++) moved.Add(_blocks[child]);
+                if (IsNumbered(root)) number++;
             }
+            return changed;
+        }
+        // Numbered roots follow their parent's number; the last moves first
+        // so that each lands after the one before it.
+        var numbers = new Dictionary<Block, int>();
+        int? next = null;
+        foreach (var root in roots)
+        {
+            if (!IsNumbered(root) || ParentItem(_blocks.IndexOf(root)) is not { } parent) continue;
+            next ??= IsNumbered(_blocks[parent]) ? _blocks[parent].ShownNumber + 1 : 1;
+            numbers[root] = Math.Min(MaxOrdinal, next.Value);
+            next++;
+        }
+        for (var at = roots.Count - 1; at >= 0; at--)
+        {
+            var root = roots[at];
+            changed |= Outdent(_blocks.IndexOf(root), adopt: false, numbers.TryGetValue(root, out var value) ? value : null);
         }
         return changed;
     }
 
-    /// <summary>The index after a list item's children: the blank lines,
-    /// deeper items, continuation paragraphs and nested code after it.</summary>
+    /// <summary>The index after a list item's children: the blank lines and
+    /// everything indented past the item after it (deeper items, continuation
+    /// paragraphs, code, tables, quotes, rules and headings it owns).</summary>
     private int DescendantsEnd(int index)
     {
         var item = _blocks[index];
@@ -916,18 +1022,16 @@ public sealed class BlockDocument
         {
             var block = _blocks[cursor];
             if (block.Kind == BlockKind.Blank) continue;
-            if (block.Quote != item.Quote || block.Indent <= item.Indent
-                || !(block.IsListItem || block.Kind == BlockKind.Paragraph || (block.Kind == BlockKind.Code && block.CodeIndent is null)))
-            {
-                break;
-            }
+            if (block.Quote != item.Quote || block.Indent <= item.Indent || block is { Kind: BlockKind.Code, CodeIndent: not null }) break;
             end = cursor + 1;
         }
         return end;
     }
 
     /// <summary>Moves blocks <paramref name="from"/>..<paramref name="end"/>
-    /// (exclusive) <paramref name="delta"/> columns, continuation lines included.</summary>
+    /// (exclusive) <paramref name="delta"/> columns, continuation lines included.
+    /// A moved numbered item is written with its shown number (the Mac
+    /// re-spells every moved row from what it shows).</summary>
     private void ShiftBlocks(int from, int end, int delta)
     {
         if (delta == 0) return;
@@ -940,6 +1044,12 @@ public sealed class BlockDocument
                 block.ShiftCode(delta);
                 continue;
             }
+            if (block.Kind == BlockKind.Table)
+            {
+                block.ShiftTable(delta);
+                continue;
+            }
+            if (IsNumbered(block) && block.DisplayMarker is not null) WriteNumber(block, block.ShownNumber);
             var text = block.Text.Contains('\n')
                 ? string.Join('\n', block.Text.Split('\n').Select((line, at) => at == 0 || line.Length == 0 ? line : Block.Shifted(line, delta)))
                 : block.Text;
@@ -953,19 +1063,19 @@ public sealed class BlockDocument
     private enum Member { Skip, Sibling, Stop }
 
     /// <summary>How a block relates to a numbered list at
-    /// <paramref name="indent"/>: a sibling item, something inside an item
-    /// (children, blank lines, continuation text), or the list's end.</summary>
-    private static Member RunMember(Block block, int indent, string quote)
+    /// <paramref name="indent"/>: a sibling item (the same delimiter, as
+    /// CommonMark starts a new list at <c>)</c> after <c>.</c>), something
+    /// inside an item (children, blank lines, continuation text, code, tables,
+    /// quotes, rules), or the list's end.</summary>
+    private static Member RunMember(Block block, int indent, string quote, char delimiter)
     {
         if (block.Kind == BlockKind.Blank) return Member.Skip;
         if (block.Quote != quote) return Member.Stop;
-        if (block.IsListItem)
-        {
-            if (block.Indent > indent) return Member.Skip;
-            return block.Indent == indent && IsNumbered(block) ? Member.Sibling : Member.Stop;
-        }
-        return block.Kind is BlockKind.Paragraph or BlockKind.Code && block.Indent > indent ? Member.Skip : Member.Stop;
+        if (block.Indent > indent) return Member.Skip;
+        return block.IsListItem && block.Indent == indent && IsNumbered(block) && block.ListMarker[^1] == delimiter ? Member.Sibling : Member.Stop;
     }
+
+    private static Member RunMember(Block block, Block item) => RunMember(block, item.Indent, item.Quote, item.ListMarker[^1]);
 
     /// <summary>The first item of the numbered list holding item <paramref name="index"/>.</summary>
     private int RunStart(int index)
@@ -974,7 +1084,7 @@ public sealed class BlockDocument
         var first = index;
         for (var cursor = index - 1; cursor >= 0; cursor--)
         {
-            var member = RunMember(_blocks[cursor], item.Indent, item.Quote);
+            var member = RunMember(_blocks[cursor], item);
             if (member == Member.Stop) break;
             if (member == Member.Sibling) first = cursor;
         }
@@ -989,62 +1099,58 @@ public sealed class BlockDocument
         {
             var block = _blocks[cursor];
             if (block.IsListItem && block.Quote == item.Quote && block.Indent <= item.Indent) return block.Indent == item.Indent ? cursor : null;
-            if (RunMember(block, item.Indent, item.Quote) == Member.Stop) return null;
+            if (block.Kind != BlockKind.Blank && (block.Quote != item.Quote || block.Indent <= item.Indent)) return null;
         }
         return null;
     }
 
+    /// <summary>The largest ordinal a marker takes (MacBlockPrefix: nine digits).</summary>
+    private const int MaxOrdinal = 999_999_999;
+
     /// <summary>
-    /// Numbers the ordered list holding block <paramref name="index"/> on from
-    /// its first item's number (MacMarkdown.normalizingOrderedLists), so an
-    /// item inserted, removed, nested or lifted leaves no gap or duplicate.
-    /// Only that list changes, and only items whose number is wrong; when a
-    /// marker gets wider or narrower its children move with its text.
+    /// MacMarkdown.normalizingOrderedLists: every numbered list is shown
+    /// numbered on from its first item's shown number, so an item inserted,
+    /// removed, nested or lifted leaves no gap or duplicate on screen. This is
+    /// presentation only (<see cref="Block.DisplayMarker"/>): the file keeps
+    /// each item's own marker (sourceOrderedLists), so <c>1. 1. 1.</c> and
+    /// the items after an inserted one are saved as they were written.
     /// </summary>
-    internal void Renumber(int index)
+    internal void NormalizeNumbers()
     {
-        if (index < 0 || index >= _blocks.Count || !IsNumbered(_blocks[index])) return;
-        var item = _blocks[index];
-        var first = RunStart(index);
-        var number = _blocks[first].Number;
-        for (var cursor = first; cursor < _blocks.Count; cursor++)
+        var next = new Dictionary<int, int>();
+        for (var index = 0; index < _blocks.Count; index++)
         {
-            var member = RunMember(_blocks[cursor], item.Indent, item.Quote);
-            if (member == Member.Stop) break;
-            if (member != Member.Sibling) continue;
-            SetNumber(cursor, number);
-            number++;
+            var block = _blocks[index];
+            if (!IsNumbered(block))
+            {
+                block.DisplayMarker = null;
+                continue;
+            }
+            var start = RunStart(index);
+            var number = start == index ? block.ShownNumber : next[start];
+            next[start] = Math.Min(MaxOrdinal, number + 1);
+            var shown = number.ToString(System.Globalization.CultureInfo.InvariantCulture) + block.ListMarker[^1];
+            block.DisplayMarker = shown == block.ListMarker ? null : shown;
         }
     }
 
-    /// <summary>Renumbers the list that continues after block <paramref name="index"/>
-    /// (an item removed or turned into text).</summary>
-    private void RenumberAfter(int index)
-    {
-        for (var cursor = index + 1; cursor < _blocks.Count; cursor++)
-        {
-            if (_blocks[cursor].Kind == BlockKind.Blank) continue;
-            Renumber(cursor);
-            return;
-        }
-    }
+    // The ordered-list commands only change what is shown; see NormalizeNumbers.
+    internal void Renumber(int index) => NormalizeNumbers();
 
-    /// <summary>Renumbers the lists around blocks <paramref name="from"/>..<paramref name="to"/>.</summary>
-    private void RenumberNear(int from, int to)
-    {
-        to = Math.Min(_blocks.Count - 1, to);
-        for (var cursor = Math.Max(0, from); cursor <= to; cursor++)
-        {
-            Renumber(cursor);
-        }
-        if (to >= 0) RenumberAfter(to);
-    }
+    private void RenumberAfter(int index) => NormalizeNumbers();
 
+    private void RenumberNear(int from, int to) => NormalizeNumbers();
+
+    /// <summary>Writes <paramref name="number"/> into a numbered item's marker
+    /// (a command that re-spells the item, MacMarkdown.settingBlock); its
+    /// children move with its text when the marker's width changes.</summary>
     private void SetNumber(int index, int number)
     {
         var block = _blocks[index];
+        if (!IsNumbered(block)) return;
         var marker = block.ListMarker;
-        var next = number.ToString(System.Globalization.CultureInfo.InvariantCulture) + marker[^1];
+        var next = Math.Min(MaxOrdinal, number).ToString(System.Globalization.CultureInfo.InvariantCulture) + marker[^1];
+        block.DisplayMarker = null;
         if (next == marker) return;
         var at = Block.LeadingWhitespace(block.Prefix).Length;
         var end = DescendantsEnd(index);
@@ -1052,16 +1158,68 @@ public sealed class BlockDocument
         ShiftBlocks(index + 1, end, next.Length - marker.Length);
     }
 
-    private Block? PreviousListItem(int index, int indent, bool sameOrDeeper)
+    /// <summary>Writes <paramref name="number"/> into a numbered item's marker
+    /// only: the caller moves what the item owns (it accounts for the marker's
+    /// new width through <see cref="Block.ListPadding"/>).</summary>
+    private static void WriteNumber(Block block, int number)
     {
+        if (!IsNumbered(block)) return;
+        var marker = block.ListMarker;
+        var next = Math.Clamp(number, 0, MaxOrdinal).ToString(System.Globalization.CultureInfo.InvariantCulture) + marker[^1];
+        block.DisplayMarker = null;
+        if (next == marker) return;
+        var at = Block.LeadingWhitespace(block.Prefix).Length;
+        block.Reshape(block.Kind, block.Prefix[..at] + next + block.Prefix[(at + marker.Length)..], block.Text);
+    }
+
+    /// <summary>Writes the shown number into the marker of an item a command
+    /// re-spells (MacMarkdown.settingBlock drops the saved marker).</summary>
+    private void AdoptShownNumber(int index)
+    {
+        if (_blocks[index].DisplayMarker is not null) SetNumber(index, _blocks[index].ShownNumber);
+    }
+
+    /// <summary>The previous item of the same list as item <paramref name="index"/>
+    /// (MacListEditing.indent's previous item in the container), or null.</summary>
+    private int? PreviousSibling(int index)
+    {
+        var item = _blocks[index];
         for (var cursor = index - 1; cursor >= 0; cursor--)
         {
             var candidate = _blocks[cursor];
-            if (!candidate.IsListItem || candidate.Quote != _blocks[index].Quote) return null;
-            if (sameOrDeeper ? candidate.Indent == indent : candidate.Indent < indent) return candidate;
-            if (sameOrDeeper && candidate.Indent < indent) return null;
+            if (candidate.Kind == BlockKind.Blank) continue;
+            if (candidate.Quote != item.Quote) return null;
+            if (candidate.Indent > item.Indent) continue;
+            return candidate.IsListItem && candidate.Indent == item.Indent ? cursor : null;
         }
         return null;
+    }
+
+    /// <summary>The item a nested item belongs to (the nearest item above
+    /// that is less indented), or null.</summary>
+    private int? ParentItem(int index)
+    {
+        var item = _blocks[index];
+        for (var cursor = index - 1; cursor >= 0; cursor--)
+        {
+            var candidate = _blocks[cursor];
+            if (candidate.Kind == BlockKind.Blank) continue;
+            if (candidate.Quote != item.Quote) return null;
+            if (candidate.Indent >= item.Indent) continue;
+            return candidate.IsListItem ? cursor : null;
+        }
+        return null;
+    }
+
+    /// <summary>The items of the list holding item <paramref name="index"/>
+    /// (its container), first to last.</summary>
+    private List<int> Siblings(int index)
+    {
+        var first = index;
+        while (PreviousSibling(first) is { } previous) first = previous;
+        var result = new List<int> { first };
+        while (NextSibling(result[^1]) is { } following) result.Add(following);
+        return result;
     }
 
     public void ToggleTask(int index)
@@ -1193,76 +1351,73 @@ public sealed class BlockDocument
     }
 
     /// <summary>
-    /// The code sheet's Save code (MacCodeEditor, MacCodeRequest.replacing):
-    /// replaces a code block's code and language together. A fenced block's
-    /// fence grows when the code contains a line that would close it, so the
-    /// code stays one block. False (and nothing changes) for a language with a
-    /// line break, or a backtick with a backtick fence.
+    /// The code sheet's Save code (MacCodeEditor, FencedCode.replacing):
+    /// replaces a code block's code and info string together. Nothing is
+    /// rewritten when neither changed. Otherwise the opening fence line is
+    /// kept byte for byte while its fence and info string stay the same
+    /// (<c>``` python title="a.py"</c> keeps its spacing); the fence grows past
+    /// the longest run of its character starting a code line, and becomes
+    /// tildes for an info string containing a backtick. An edited block is
+    /// always closed. False (and nothing changes) for other blocks.
     /// </summary>
     public bool ReplaceCode(int index, string code, string language)
     {
         var block = _blocks[index];
-        language = language.Trim();
+        if (block.Kind != BlockKind.Code) return false;
+        language = language.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal).Trim(' ', '\t');
         code = code.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        if (block.Kind != BlockKind.Code || language.IndexOfAny(['\r', '\n']) >= 0) return false;
         if (block.CodeIndent is not null)
         {
-            if (language.Length > 0 && language.Contains('`', StringComparison.Ordinal)) return false;
-            block.SetText(code);
-            return language.Length == 0 || SetCodeLanguage(index, language);
+            // MacCodeBlock.replacing: indented code stays indented without an info string.
+            if (language.Length == 0)
+            {
+                block.SetText(code);
+                return true;
+            }
+            var mark = language.Contains('`', StringComparison.Ordinal) ? '~' : '`';
+            var fence = new string(mark, Math.Max(3, LongestFenceRun(code, mark) + 1));
+            var fenced = Block.Code(fence + language, block.InnerNewline, code, fence, block.Ending, block.InnerNewline, null);
+            fenced.Quote = block.Quote;
+            _blocks[index] = fenced;
+            return true;
         }
+        if (code == block.Text && language == block.CodeLanguage && block.ClosingFence is not null) return true;
         var line = block.Prefix.TrimEnd('\r', '\n');
         var openingEnding = block.Prefix[line.Length..];
         var indent = line[..(line.Length - line.TrimStart(' ').Length)];
         var marks = line[indent.Length..];
-        var mark = marks[0];
-        if (mark == '`' && language.Contains('`', StringComparison.Ordinal)) return false;
-        var length = marks.TakeWhile(c => c == mark).Count();
-        // A code line that is a run of the fence character at least as long would close the block.
-        foreach (var codeLine in code.Split('\n'))
-        {
-            var trimmed = codeLine.TrimStart(' ');
-            if (codeLine.Length - trimmed.Length > 3) continue;
-            var run = trimmed.TakeWhile(c => c == mark).Count();
-            if (run >= length && trimmed[run..].Trim().Length == 0) length = run + 1;
-        }
-        var fence = new string(mark, length);
-        var closing = block.ClosingFence is { } close ? Block.LeadingWhitespace(close) + fence : null;
-        var replacement = Block.Code(indent + fence + language, openingEnding.Length > 0 ? openingEnding : block.InnerNewline, code, closing, block.Ending, block.InnerNewline, null, block.ContentIndent);
+        var oldMark = marks[0];
+        var oldLength = marks.TakeWhile(c => c == oldMark).Count();
+        var newMark = language.Contains('`', StringComparison.Ordinal) ? '~' : oldMark;
+        var length = Math.Max(oldLength, Math.Max(LongestFenceRun(code, newMark) + 1, 3));
+        var delimiter = new string(newMark, length);
+        var opening = newMark == oldMark && length == oldLength && language == block.CodeLanguage ? line : indent + delimiter + language;
+        var replacement = Block.Code(opening, openingEnding.Length > 0 ? openingEnding : block.InnerNewline, code, indent + delimiter, block.Ending, block.InnerNewline, null, block.ContentIndent);
         replacement.Quote = block.Quote;
         _blocks[index] = replacement;
         return true;
     }
 
-    /// <summary>Sets a code block's language (the code sheet's Language
-    /// field, MacCodeRequest.replacing(body:info:)): the opening fence keeps
-    /// its indentation and fence characters; indented code becomes fenced.
-    /// Returns false when the language can't be written on a fence line.</summary>
+    /// <summary>The longest run of <paramref name="mark"/> starting a code line (after spaces and tabs).</summary>
+    private static int LongestFenceRun(string code, char mark) =>
+        code.Split('\n').Max(line => line.Trim(' ', '\t').TakeWhile(c => c == mark).Count());
+
+    /// <summary>Sets a code block's info string, keeping its code
+    /// (FencedCode.replacing(body:info:)); indented code becomes fenced.</summary>
     public bool SetCodeLanguage(int index, string language)
     {
         var block = _blocks[index];
-        language = language.Trim();
         if (block.Kind != BlockKind.Code || language.IndexOfAny(['\r', '\n']) >= 0) return false;
-        if (block.CodeIndent is not null)
+        if (block.CodeIndent is not null && language.Trim().Length == 0)
         {
-            var fence = "```";
-            while (block.Text.Contains(fence, StringComparison.Ordinal)) fence += "`";
-            if (language.Contains('`', StringComparison.Ordinal)) return false;
-            var code = Block.Code(fence + language, block.InnerNewline, block.Text, fence, block.Ending, block.InnerNewline, null);
+            // An empty info string still turns indented code into a fence here.
+            var fence = new string('`', Math.Max(3, LongestFenceRun(block.Text, '`') + 1));
+            var code = Block.Code(fence, block.InnerNewline, block.Text, fence, block.Ending, block.InnerNewline, null);
             code.Quote = block.Quote;
             _blocks[index] = code;
             return true;
         }
-        var line = block.Prefix.TrimEnd('\r', '\n');
-        var ending = block.Prefix[line.Length..];
-        var indent = line[..(line.Length - line.TrimStart(' ').Length)];
-        var marks = line[indent.Length..];
-        var fenceMarks = marks[..marks.TakeWhile(c => c == marks[0]).Count()];
-        if (fenceMarks[0] == '`' && language.Contains('`', StringComparison.Ordinal)) return false;
-        var prefix = indent + fenceMarks + language + ending;
-        if (prefix == block.Prefix) return true;
-        block.Reshape(BlockKind.Code, prefix, block.Text);
-        return true;
+        return ReplaceCode(index, block.Text, language);
     }
 
     /// <summary>"Turn code block into text" (MacMarkdown codeToText): each code
@@ -1335,8 +1490,10 @@ public sealed class BlockDocument
         {
             prefix = MarkdownBlocks.TaskBox().Replace(prefix, "[ ]", 1);
         }
+        // MacBlockPrefix.next: any number (0 too) continues as number + 1;
+        // at the nine-digit limit the marker is repeated unchanged.
         var number = block.Number;
-        if (number > 0)
+        if (IsNumbered(block) && number < MaxOrdinal)
         {
             var marker = block.ListMarker;
             var next = (number + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + marker[^1];

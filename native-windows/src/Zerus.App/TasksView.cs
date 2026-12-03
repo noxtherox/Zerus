@@ -349,6 +349,9 @@ internal sealed partial class TasksView : UserControl
             RequestedTheme = ActualTheme,
         };
         var counts = TaskViews.TaskCounts(data.Tasks);
+        // MacTaskNameForm: a failed rename keeps the dialog open with the reason.
+        var issue = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = BlockRow.Brush("SystemFillColorCriticalBrush"), Visibility = Visibility.Collapsed, IsTextSelectionEnabled = true };
+        panel.Children.Add(issue);
         void AddRow(string name, TaskList? list)
         {
             var row = new Grid { ColumnSpacing = 6 };
@@ -373,8 +376,18 @@ internal sealed partial class TasksView : UserControl
             Grid.SetColumn(rename, 1);
             rename.Click += async (_, _) =>
             {
-                dialog.Hide();
-                await ApplyAsync(new TaskChange.RenameList(list, name, box.Text.Trim()));
+                if (box.Text.Trim().Length == 0) return;
+                rename.IsEnabled = false;
+                if (await ApplyAsync(new TaskChange.RenameList(list, name, box.Text.Trim())))
+                {
+                    dialog.Hide();
+                    return;
+                }
+                issue.Text = _lastIssue ?? "The list could not be renamed.";
+                issue.Visibility = Visibility.Visible;
+                _lastIssue = null;
+                Reload();
+                rename.IsEnabled = true;
             };
             row.Children.Add(rename);
             if (list is not null)

@@ -166,8 +166,9 @@ public sealed class NoteDrafts(string directory)
         }, pretty: false).Replace("/", "\\/", StringComparison.Ordinal)); // JSONSerialization escapes slashes
 
     /// <summary>Removes this window's draft for the note, and the adopted
-    /// drafts of earlier sessions when they are unchanged.</summary>
-    public void Remove(string root, string path, string windowId, IEnumerable<NoteDraftRecord>? adopted = null)
+    /// drafts of earlier sessions when they are unchanged (<c>removeDraft</c>):
+    /// an adopted draft whose owner is now a live window (<paramref name="liveOwners"/>) stays.</summary>
+    public void Remove(string root, string path, string windowId, IEnumerable<NoteDraftRecord>? adopted = null, ISet<string>? liveOwners = null)
     {
         lock (_lock)
         {
@@ -180,6 +181,7 @@ public sealed class NoteDrafts(string directory)
             }
             foreach (var record in adopted ?? [])
             {
+                if (record.WindowId is { } owner && liveOwners?.Contains(owner) == true) continue;
                 Discard(record);
             }
         }

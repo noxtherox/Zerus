@@ -117,6 +117,22 @@ public static class NoteLinkResolver
         return matches.Count == 1 ? matches[0] : null;
     }
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ScannedNote, AppleNote> Parsed = new();
+
+    /// <summary><c>MacCollectionViews.relationTitle</c>: the title of the
+    /// first note a relation value names (no heading fragments, Trash
+    /// skipped), else its explicit label, else "Unavailable note".</summary>
+    public static string RelationTitle(string text, IReadOnlyList<ScannedNote> notes)
+    {
+        if (AppleReference.FromWikilink("[[" + text + "]]") is not { } reference)
+        {
+            return "Unavailable note";
+        }
+        // Cards resolve many values over the same notes: parse each note once.
+        var found = reference.Targets(notes.Select(note => Parsed.GetValue(note, item => new AppleNote(item.Path, item.Content))).ToList(), headingFragments: false);
+        return found.Count > 0 ? found[0].Title : reference.ExplicitLabel ? reference.Label : "Unavailable note";
+    }
+
     private static (List<ScannedNote> Notes, string? Heading) Targets(AppleReference reference, IReadOnlyList<ScannedNote> notes)
     {
         var apple = new List<AppleNote>(notes.Count);

@@ -359,7 +359,13 @@ internal sealed partial class FolderPropertiesWindow : Window
                 {
                     throw new NoteOperationException("Save or resolve open drafts and finish other vault changes before applying these changes.");
                 }
-                await Task.Run(() => SchemaMaintenance.Apply(review));
+                // MacRelationRepair applyMacSchemaMaintenance: a retained draft refuses the change.
+                var drafts = Recovery.NoteDraftQueue.Store;
+                await Task.Run(() =>
+                {
+                    Recovery.NoteDraftQueue.Flush();
+                    SchemaMaintenance.Apply(review, drafts);
+                });
                 await PropertiesUi.ChangedAsync(_root);
                 CloseReview();
                 await ReloadAsync(review.Definition?.Name);

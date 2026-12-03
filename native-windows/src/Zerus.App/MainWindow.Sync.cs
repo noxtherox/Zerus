@@ -18,6 +18,8 @@ public sealed partial class MainWindow
         _watcher = new VaultWatcher(library.Root, DispatcherQueue);
         _watcher.Changed += async (_, _) => await ReconcileAsync();
         _watcher.Changed += async (_, _) => await RefreshOutsideFoldersAsync();
+        // A linked document (in the vault, or outside it on the poll) may have changed.
+        _watcher.Changed += async (_, _) => await CheckDocumentPaneAsync();
         // The poll (and other changes) also re-check views, for drives that drop events.
         _watcher.Changed += (_, _) => SharedViewsChanged();
         _watcher.ViewsChanged += (_, _) => SharedViewsChanged();
@@ -67,7 +69,7 @@ public sealed partial class MainWindow
                 {
                     await ApplyOutsideChangesAsync(library, changes);
                 }
-                if (managedChanged && ReferenceEquals(library, _library)) ManagedNotesChanged();
+                if (managedChanged && ReferenceEquals(library, _library)) await ManagedNotesChangedAsync(library);
             }
             while (_reconcileAgain && ReferenceEquals(library, _library));
         }
@@ -162,5 +164,7 @@ public sealed partial class MainWindow
         {
             _applyingOutsideChanges = false;
         }
+        // A reloaded note's saved link or linked document shows its new fields.
+        if (ReferenceEquals(library, _library)) await ShowDocumentPaneAsync();
     }
 }

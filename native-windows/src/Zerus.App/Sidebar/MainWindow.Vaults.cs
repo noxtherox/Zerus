@@ -160,8 +160,7 @@ public sealed partial class MainWindow
         };
         Refresh();
         await dialog.ShowAsync();
-        if (created is null) return;
-        if (_session is { } session) await session.SaveAsync();
+        if (created is null || !await SaveBeforeVaultSwitchAsync()) return;
         await OpenVaultAsync(created);
     }
 
@@ -216,7 +215,7 @@ public sealed partial class MainWindow
             await ReconnectVaultAsync(path);
             return;
         }
-        if (_session is { } session) await session.SaveAsync();
+        if (!await SaveBeforeVaultSwitchAsync()) return;
         await OpenVaultAsync(path);
     }
 
@@ -237,8 +236,7 @@ public sealed partial class MainWindow
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         // ZERUS_TEST_PICK_FOLDER stands in for the picker under automation.
-        if (await Links.LinkUi.PickFolderAsync(AppWindow.Id) is not { } chosen) return;
-        if (_session is { } session) await session.SaveAsync();
+        if (await Links.LinkUi.PickFolderAsync(AppWindow.Id) is not { } chosen || !await SaveBeforeVaultSwitchAsync()) return;
         await OpenVaultAsync(chosen);
         if (_library is { } library && string.Equals(Path.GetFullPath(library.Root), Path.GetFullPath(chosen), StringComparison.OrdinalIgnoreCase))
         {

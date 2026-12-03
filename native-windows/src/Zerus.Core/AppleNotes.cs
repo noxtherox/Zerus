@@ -750,12 +750,13 @@ internal sealed record AppleReference(string Target, string Label, bool Explicit
         return paths.Count > 0 ? paths : candidates.Where(note => AppleText.EqualsIgnoringCase(note.Title, Target)).ToList();
     }
 
-    /// <summary><c>targets(in:includeHeadingFragments: true)</c> without Trash.</summary>
-    public List<AppleNote> Targets(IReadOnlyList<AppleNote> notes)
+    /// <summary><c>targets(in:includeHeadingFragments:)</c> without Trash
+    /// (heading fragments included unless <paramref name="headingFragments"/> is false).</summary>
+    public List<AppleNote> Targets(IReadOnlyList<AppleNote> notes, bool headingFragments = true)
     {
         var candidates = notes.Where(note => !note.Trashed).ToList();
         var direct = ExactTargets(candidates);
-        if (direct.Count > 0)
+        if (direct.Count > 0 || !headingFragments)
         {
             return direct;
         }

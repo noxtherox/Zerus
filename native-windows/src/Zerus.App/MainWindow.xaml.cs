@@ -115,9 +115,15 @@ public sealed partial class MainWindow : Window
 
     private async void OpenVault_Click(object sender, RoutedEventArgs e)
     {
+        // MacWorkspace.chooseVault/openVault: not while busy; the open note saves first.
+        if (_library is not null && WindowBusy)
+        {
+            ShowStatus(InfoBarSeverity.Warning, VaultSwitchFailure, "Finish the current change before switching vaults.");
+            return;
+        }
         var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(AppWindow.Id);
         var result = await picker.PickSingleFolderAsync();
-        if (result is not null)
+        if (result is not null && await SaveBeforeVaultSwitchAsync())
         {
             await OpenVaultAsync(result.Path);
         }
@@ -389,6 +395,12 @@ public sealed partial class MainWindow : Window
             }
             return;
         }
+        // MacWorkspace.openNote: a note that fails to save stays open with its draft.
+        if (_session is { } leaving && leaving.RelativePath != note?.Path && !await SaveBeforeOpeningAsync(note?.Path))
+        {
+            ReselectOpenNote(leaving.RelativePath);
+            return;
+        }
         var version = ++_noteVersion;
         // A note with a tab keeps its session (undo, scroll, caret) for when it comes back.
         var fresh = _reopenRequested;
@@ -416,7 +428,7 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                session = await NoteSession.OpenAsync(_library.Root, note.Path, DispatcherQueue);
+                session = await NoteSession.OpenAsync(_library.Root, note.Path, DispatcherQueue, DraftOwner);
                 session.StateChanged += (_, _) =>
                 {
                     if (!ReferenceEquals(session, _session)) return;
@@ -449,7 +461,7 @@ public sealed partial class MainWindow : Window
         RefreshInspector();
         _ = ShowDocumentPaneAsync();
         UpdateSaveStatus();
-        if (session.RecoveryNotice is { } recovered) ShowStatus(session.RecoveryNeedsReview ? InfoBarSeverity.Warning : InfoBarSeverity.Informational, session.RecoveryNeedsReview ? "Retained drafts" : "Unsaved text restored", recovered);
+        if (session.RecoveryNotice is { } recovered) ShowStatus(InfoBarSeverity.Warning, session.RecoveryNeedsReview ? "Retained drafts" : "Recovered draft — Save to keep", recovered);
     }
 
     private async Task CloseSessionAsync()
@@ -481,6 +493,7 @@ public sealed partial class MainWindow : Window
         var state = session.State switch
         {
             SaveState.Saved => "Saved",
+            SaveState.Pending when session.RecoveredUnsaved => "Recovered draft — Save to keep",
             SaveState.Pending => "Edited",
             SaveState.Saving => "Saving…",
             SaveState.Conflict => "Not saved",
@@ -520,6 +533,8 @@ public sealed partial class MainWindow : Window
                 item.Update(saved);
             }
         }
+        // An edited saved-link address or file connection updates its bar or card.
+        if (saved.Path == _session?.RelativePath) _ = ShowDocumentPaneAsync();
     }
 
     /// <summary>MacRetainedNoteBanner "Use saved version" / "Close retained

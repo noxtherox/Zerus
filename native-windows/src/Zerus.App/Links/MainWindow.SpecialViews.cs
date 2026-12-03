@@ -21,6 +21,7 @@ public sealed partial class MainWindow
     {
         FrameworkElement view = new ExternalNotesView(AppWindow.Id, () => _library?.Root, () => _library?.FolderPaths() ?? [], OpenVaultNoteFromView, LinkVaultChanged) { OpenVault = OpenRecentVaultAsync };
         WireLinkFollowing(view);
+        if (view is ExternalNotesView external) WireExternalFocus(external);
         return view;
     }
 
@@ -204,7 +205,7 @@ public sealed partial class MainWindow
     private static readonly HashSet<string> TextFormats = new(StringComparer.OrdinalIgnoreCase)
     {
         ".txt", ".text", ".csv", ".tsv", ".json", ".jsonl", ".xml", ".html", ".htm", ".css", ".js", ".jsx", ".ts", ".tsx", ".swift", ".py", ".rs", ".go",
-        ".java", ".c", ".h", ".cpp", ".hpp", ".m", ".mm", ".sql", ".sh", ".zsh", ".bash", ".yaml", ".yml", ".toml", ".ini", ".log", ".cs", ".ps1",
+        ".java", ".c", ".h", ".cpp", ".hpp", ".m", ".mm", ".sql", ".sh", ".zsh", ".bash", ".yaml", ".yml", ".toml", ".ini", ".log", ".cs", ".ps1", ".markdown",
     };
 
     /// <summary>Non-Markdown vault files (<c>MacFileSearchIndex</c> limits:
@@ -237,7 +238,8 @@ public sealed partial class MainWindow
                     pending.Push(entry.FullName);
                     continue;
                 }
-                if (entry.Extension.Equals(".md", StringComparison.OrdinalIgnoreCase) || entry.Extension.Equals(".markdown", StringComparison.OrdinalIgnoreCase)) continue;
+                // Only .md files are notes; .markdown files are vault files (VaultFiles.scan).
+                if (Zerus.Core.Vault.IsNoteFileName(entry.Name)) continue;
                 var relative = Path.GetRelativePath(root, entry.FullName).Replace(Path.DirectorySeparatorChar, '/');
                 var info = (FileInfo)entry;
                 var modified = new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds();

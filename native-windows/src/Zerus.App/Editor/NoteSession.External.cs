@@ -60,6 +60,49 @@ public sealed partial class NoteSession
     /// <summary>Whether the text differs from <paramref name="baseline"/>.</summary>
     internal bool DiffersFrom(string baseline) => !string.Equals(Document.Serialize(), baseline, StringComparison.Ordinal);
 
+    /// <summary>Raised on every edit of an external file, so its recovery
+    /// draft is kept even while saving is blocked (MacExternalSession
+    /// <c>changeContent</c> keeps the draft before each save).</summary>
+    internal event EventHandler? ExternalEdited;
+
+    private void RaiseExternalEdited() => ExternalEdited?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>Shows a kept recovery draft instead of the file
+    /// (<c>MacExternalSession.init</c>) without saving it yet; with
+    /// <paramref name="conflict"/> saving stays blocked until the draft is
+    /// exported or the original reloaded.</summary>
+    internal void LoadRecovered(string text, string? conflict)
+    {
+        _timer.Stop();
+        Document = BlockDocument.Parse(text);
+        if (conflict is not null)
+        {
+            LastError = conflict;
+            SetState(SaveState.Conflict);
+        }
+        else
+        {
+            SetState(HasUnsavedChanges ? SaveState.Pending : SaveState.Saved);
+        }
+    }
+
+    /// <summary>Shows the file's new text after it changed elsewhere while
+    /// nothing was unsaved (<c>refreshAccepted</c>), or after an explicit reload.</summary>
+    internal void ResetExternal(string content)
+    {
+        _timer.Stop();
+        _savedContent = content;
+        _savedEditor = content;
+        _revision = Metadata.ContentRevision(content);
+        Document = BlockDocument.Parse(content);
+        LastError = null;
+        SetState(SaveState.Saved);
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Unsaved text, a save in flight, or a blocked save.</summary>
+    internal bool ExternalDirty => HasUnsavedChanges || State is SaveState.Pending or SaveState.Saving or SaveState.Conflict or SaveState.Failed;
+
     /// <summary>Replaces the text (restoring a recovery draft) as an unsaved edit.</summary>
     internal void ReplaceText(string content)
     {

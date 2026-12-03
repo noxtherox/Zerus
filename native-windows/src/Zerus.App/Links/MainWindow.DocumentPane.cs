@@ -108,20 +108,62 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Saved links or file notes changed outside this window
-    /// (reconcile): refresh the counts and the listed collection.</summary>
-    private void ManagedNotesChanged()
+    /// (reconcile): the open one reloads like any vault note
+    /// (MacWorkspace.reconcileRefreshedNote; unsaved text is retained
+    /// instead), its link bar or file card shows the new fields, and the
+    /// counts and the listed collection refresh.</summary>
+    private async Task ManagedNotesChangedAsync(VaultLibrary library)
     {
+        string? follow = null;
+        if (_session is { IsExternal: false } session && ManagedNotes.Contains(session.RelativePath) && session.State != SaveState.Saving)
+        {
+            var path = session.RelativePath;
+            var dirty = session.HasUnsavedChanges || session.DiskChange is not null || session.State is SaveState.Pending or SaveState.Conflict;
+            if (library.Find(path) is { } current)
+            {
+                if (current.Revision != session.Revision)
+                {
+                    if (dirty)
+                    {
+                        session.Retain(NoteDiskChange.Modified);
+                    }
+                    else
+                    {
+                        await session.ReloadAsync();
+                        if (ReferenceEquals(session, _session)) Editor.Reload();
+                    }
+                    if (ReferenceEquals(session, _session)) UpdateSaveStatus();
+                }
+                follow = path;
+            }
+            else if (dirty)
+            {
+                session.Retain(NoteDiskChange.Missing);
+                if (ReferenceEquals(session, _session)) UpdateSaveStatus();
+                follow = path;
+            }
+        }
+        if (!ReferenceEquals(library, _library)) return;
         _applyingOutsideChanges = true;
         try
         {
             RefreshSidebar(selectKey: null);
             var index = NoteList.SelectedIndex;
-            RefreshNotes(selectPath: (NoteList.SelectedItem as NoteItem)?.Note.Path, fallbackIndex: index);
+            RefreshNotes(selectPath: follow ?? (NoteList.SelectedItem as NoteItem)?.Note.Path, fallbackIndex: index);
         }
         finally
         {
             _applyingOutsideChanges = false;
         }
+        await ShowDocumentPaneAsync();
+    }
+
+    /// <summary>Re-checks the open note's linked document after files may
+    /// have changed outside Zerus (the vault watcher, its poll, and window
+    /// activation, like MacFileHubPane's refresh on app activation).</summary>
+    private async Task CheckDocumentPaneAsync()
+    {
+        if (_documentHost?.Content is FileHubCard card && card.IsLoaded) await card.CheckAsync();
     }
 
     /// <summary>Shows the open note's linked document or saved link above it

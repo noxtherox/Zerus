@@ -47,27 +47,54 @@ internal sealed partial class FileHubCard : UserControl
     /// <summary>Resolves the document on this PC, then renders.</summary>
     public async Task LoadAsync()
     {
-        _resolved = null;
-        _resolveIssue = null;
-        try
-        {
-            var hub = _note.Hub;
-            _resolved = await Task.Run(() => _mappings.Resolve(hub));
-        }
-        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
-        {
-            _resolveIssue = error.Message;
-        }
+        var hub = _note.Hub;
+        (_resolved, _resolveIssue, _stamp) = await Task.Run(() => Resolve(hub));
         Render();
     }
 
-    /// <summary>Shows a newer revision of the same note (after a save or reload).</summary>
+    /// <summary>What the status line shows of the resolved file: its path,
+    /// size and modification time (MacFileHubPreview compares the lease's
+    /// canonical path, size and modified date).</summary>
+    private (string? Path, long Size, DateTime Modified)? _stamp;
+
+    private (string? Resolved, string? Issue, (string? Path, long Size, DateTime Modified)? Stamp) Resolve(FileHub hub)
+    {
+        try
+        {
+            var resolved = _mappings.Resolve(hub);
+            var info = new FileInfo(resolved);
+            return (resolved, null, info.Exists ? (resolved, info.Length, info.LastWriteTimeUtc) : (resolved, -1, default));
+        }
+        catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException)
+        {
+            return (null, error.Message, null);
+        }
+    }
+
+    /// <summary>
+    /// Re-checks the document after files may have changed outside Zerus
+    /// (MacFileHubPane's <c>.check</c> refresh on activation): the status
+    /// line (size, “File unavailable”, path, problem) and the preview
+    /// update only when the file was moved, replaced, changed size or date,
+    /// or became (un)available, so an unchanged preview keeps its page.
+    /// </summary>
+    public async Task CheckAsync()
+    {
+        var note = _note;
+        var result = await Task.Run(() => Resolve(note.Hub));
+        if (!ReferenceEquals(note, _note) || (result.Resolved == _resolved && result.Issue == _resolveIssue && result.Stamp == _stamp)) return;
+        (_resolved, _resolveIssue, _stamp) = result;
+        Render();
+    }
+
+    /// <summary>Shows a newer revision of the same note (after a save or
+    /// reload). Body edits keep the card (and its preview) as it is.</summary>
     public async Task UpdateAsync(FileHubNote note)
     {
-        var same = note.Hub == _note.Hub;
+        var previous = _note;
         _note = note;
-        if (same) Render();
-        else await LoadAsync();
+        if (note.Hub != previous.Hub) await LoadAsync();
+        else if (note.Path != previous.Path || !SafeAttachments(note.Content).SequenceEqual(SafeAttachments(previous.Content))) Render();
     }
 
     private void Render()
@@ -157,12 +184,7 @@ internal sealed partial class FileHubCard : UserControl
         _host.Relayout?.Invoke();
     }
 
-    private static string KindLabel(FileHub hub) => hub.Kind switch
-    {
-        FileHubKind.Vault => hub.Managed ? "Vault copy" : "Vault file connection",
-        FileHubKind.Location => "Folder connection",
-        _ => "Original connection on this PC",
-    };
+    private static string KindLabel(FileHub hub) => FileHubRows.Connection(hub);
 
     internal static string Glyph(string name) => Path.GetExtension(name).ToLowerInvariant() switch
     {

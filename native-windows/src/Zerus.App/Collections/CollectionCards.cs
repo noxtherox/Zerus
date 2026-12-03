@@ -119,15 +119,7 @@ internal static class CollectionCards
     private static string RelationTitle(string text, IReadOnlyList<ScannedNote> vault)
     {
         var inner = text.StartsWith("[[", StringComparison.Ordinal) && text.EndsWith("]]", StringComparison.Ordinal) ? text[2..^2] : text;
-        var bar = inner.IndexOf('|', StringComparison.Ordinal);
-        if (bar >= 0) return inner[(bar + 1)..];
-        var target = inner.Split('#')[0];
-        if (target.StartsWith("zerus:", StringComparison.Ordinal))
-        {
-            return Guid.TryParse(target[6..], out var id) ? vault.FirstOrDefault(note => note.Id == id)?.Title ?? "Unavailable note" : "Unavailable note";
-        }
-        return vault.FirstOrDefault(note => note.Title.Equals(target, StringComparison.OrdinalIgnoreCase)
-            || note.Path.Equals(target.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? target : target + ".md", StringComparison.OrdinalIgnoreCase))?.Title ?? target;
+        return Zerus.Core.Links.NoteLinkResolver.RelationTitle(inner, vault);
     }
 
     public static string ColumnTitle(string? value, PropertyDefinition field, IReadOnlyList<ScannedNote> vault) =>

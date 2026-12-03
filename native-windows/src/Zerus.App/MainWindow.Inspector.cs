@@ -756,20 +756,7 @@ public sealed partial class MainWindow
         actions.Children.Add(attach);
         var images = LinkButton("Images", new Thickness(0));
         images.HorizontalAlignment = HorizontalAlignment.Left;
-        images.Click += async (_, _) =>
-        {
-            await session.SaveAsync();
-            var window = new ImagesWindow(library.Root, session.RelativePath, async () =>
-            {
-                if (!ReferenceEquals(session, _session)) return;
-                await session.ReloadAsync();
-                Editor.Reload();
-                UpdateSaveStatus();
-                NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
-            });
-            if (App.Automation) window.AppWindow.Show(activateWindow: false);
-            else window.Activate();
-        };
+        images.Click += (_, _) => ShowImages(session);
         actions.Children.Add(images);
         InspectorContent.Children.Add(actions);
     }

@@ -52,12 +52,13 @@ internal static class LinkFiles
             return new FileChange(note.Path, before, after);
         }).ToList();
 
-    /// <summary>Runs a transaction (with the saved-link index) that refuses
+    /// <summary>Runs a transaction (with the saved-link index and automatic
+    /// history for rewritten notes, as <c>applyTransaction</c>) that refuses
     /// when notes were added or removed since <paramref name="inventory"/>.</summary>
     public static void Apply(string root, List<FileChange> changes, SortedSet<string> inventory, string changedMessage)
     {
         var prepared = SavedLinks.IncludingIndex(root, changes);
-        VaultTransaction.Apply(root, prepared, () =>
+        VaultTransaction.ApplyRecordingHistory(root, prepared, () =>
         {
             if (!Inventory(root).SetEquals(inventory))
             {

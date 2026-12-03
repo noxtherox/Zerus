@@ -31,11 +31,13 @@ public static class NoteHistory
 
     public const string RestoreSource = "restore";
 
-    /// <summary>Records history for a save of <paramref name="notePath"/> from
-    /// <paramref name="before"/> to <paramref name="after"/>, exactly as the
-    /// Apple apps do inside their save transaction. Call it before writing
-    /// the note (the Apple order: history first, then the note) or right
-    /// after; the note on disk must hold one of the two texts.
+    /// <summary>Records history for a change of <paramref name="notePath"/>
+    /// from <paramref name="before"/> to <paramref name="after"/> that is
+    /// not part of a journaled change (prefer
+    /// <see cref="VaultTransaction.ApplyRecordingHistory"/>, which records it
+    /// in the same journal as the note, as the Apple apps do). The history
+    /// files themselves are still written as one journaled change. The note
+    /// on disk must hold one of the two texts.
     /// <para>History is best-effort for ordinary saves: unreadable or
     /// unsupported history is reported in <see cref="HistorySaveResult.Skipped"/>
     /// and never blocks the save. Throws <see cref="HistoryException"/> only
@@ -44,38 +46,56 @@ public static class NoteHistory
     {
         try
         {
-            return Record(root, notePath, before, after, source, label, originId ?? HistoryOrigin.Id, acceptWritten: true);
+            var prepared = Prepare(root, notePath, before, after, source, label, originId ?? HistoryOrigin.Id, acceptWritten: true, []);
+            if (prepared.Skipped is { } reason)
+            {
+                return HistorySaveResult.Skip(reason);
+            }
+            var (changes, validate, blobs) = HistoryMaintenance.IncludingRetentionCleanup(root, prepared.Changes);
+            VaultTransaction.Apply(root, changes, validate);
+            return new HistorySaveResult(prepared.Added, prepared.Removed, blobs, null);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or HistoryUnsupportedException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or HistoryUnsupportedException or NoteOperationException)
         {
             return HistorySaveResult.Skip(error.Message);
         }
     }
 
-    /// <summary>Saves a note the way the Apple apps do: records history
-    /// for the change, then writes the note atomically. Refuses with
+    /// <summary>Saves a note the way the Apple apps do (<c>VaultFiles.write</c>):
+    /// a note with a <c>zerus-id</c> is written in one journaled change
+    /// together with its history records, image blobs and retention
+    /// (<c>applyTransaction</c> → <c>includingAutomaticHistory</c>); a note
+    /// without one is written atomically. Refuses with
     /// <see cref="EditException"/> when the note changed since
     /// <paramref name="expectedRevision"/> was read. Returns the new
     /// revision and what history did.</summary>
     public static (string Revision, HistorySaveResult History) SaveNote(string root, string notePath, string content, string expectedRevision, string source = DesktopSource, string? originId = null)
     {
         var full = HistoryFiles.Full(root, notePath);
-        var current = VaultFiles.ReadText(full);
-        var actual = Metadata.ContentRevision(current);
+        var bytes = File.ReadAllBytes(full);
+        var actual = Metadata.ContentRevision(NoteEdit.Utf8.GetString(bytes));
         if (actual != expectedRevision)
         {
             throw new EditException(EditErrorKind.Conflict, expected: expectedRevision, actual: actual);
         }
-        HistorySaveResult history;
+        if (new AppleNote(notePath, content).StableId is null)
+        {
+            return (NoteEdit.AtomicWrite(full, content, expectedRevision), HistorySaveResult.Skip("The note has no supported zerus-id."));
+        }
         try
         {
-            history = RecordSave(root, notePath, current, content, source, null, originId);
+            var history = VaultTransaction.ApplyRecordingHistory(root, [new FileChange(notePath, bytes, NoteEdit.Utf8.GetBytes(content))], null, source, originId);
+            return (Metadata.ContentRevision(content), history);
         }
-        catch (HistoryException error)
+        catch (NoteOperationException error)
         {
-            history = HistorySaveResult.Skip(error.Message);
+            var now = File.Exists(full) ? Metadata.ContentRevision(VaultFiles.ReadText(full)) : null;
+            if (now != expectedRevision)
+            {
+                throw new EditException(EditErrorKind.Conflict, expected: expectedRevision, actual: now);
+            }
+            throw new IOException(error.Message, error);
         }
-        return (NoteEdit.AtomicWrite(full, content, expectedRevision), history);
     }
 
     /// <summary>The note's automatic versions (newest first) and deliberate
@@ -247,12 +267,19 @@ public static class NoteHistory
         }
         _ = Single(state, plan.Entry);
         RequireUniqueIdentity(root, state);
+        // One journal owns the frozen blobs (read-only), the restored image
+        // copies, the restore version and the note, so an interruption can
+        // never leave orphaned assets/restored-* files.
+        var changes = new List<FileChange>();
         foreach (var file in plan.Files)
         {
-            HistoryFiles.Replace(root, file.Path, null, file.Bytes);
+            var blob = HistoryText.BlobsFolder + HistoryText.Hash(file.Bytes);
+            if (!changes.Any(change => change.Path == blob)) changes.Add(new FileChange(blob, file.Bytes, file.Bytes));
         }
-        Record(root, plan.NotePath, state.Note.Content, plan.Content, RestoreSource, null, originId ?? HistoryOrigin.Id, acceptWritten: false);
-        return NoteEdit.AtomicWrite(HistoryFiles.Full(root, plan.NotePath), plan.Content, plan.ExpectedRevision);
+        changes.AddRange(plan.Files.Select(file => new FileChange(file.Path, null, file.Bytes)));
+        changes.Add(new FileChange(plan.NotePath, state.NoteBytes, NoteEdit.Utf8.GetBytes(plan.Content)));
+        VaultTransaction.ApplyRecordingHistory(root, changes, null, RestoreSource, originId);
+        return Metadata.ContentRevision(plan.Content);
     }
 
     /// <summary>The frozen bytes a <see cref="Preview"/> image points at
@@ -350,22 +377,111 @@ public static class NoteHistory
         RecordPath = version.Path, RecordBytes = version.Bytes, Images = version.Images,
     };
 
-    /// <summary>Port of <c>includingAutomaticHistory</c> for one note change
-    /// without external observations.</summary>
-    internal static HistorySaveResult Record(string root, string notePath, string before, string after, string source, string? label, string origin, bool acceptWritten)
+    /// <summary><c>includingAutomaticHistory</c> (native-ios/Sources/NativeHistory.swift):
+    /// <paramref name="original"/> plus, for every rewritten Markdown note
+    /// (it exists before and after, outside <c>.zerus/history</c>) whose text
+    /// changed in more than its <c>zerus-*</c> keys, its new history records,
+    /// image blobs, retention deletions and the read-only dependencies
+    /// (settings, existing records, linked images) the journal checks.
+    /// Images a change in <paramref name="original"/> replaces are frozen
+    /// with each side's bytes. History and blobs are published first, then
+    /// notes. Created and removed files get no history, as on the Apple apps.
+    /// <para>History is best-effort except for a restore: a note whose
+    /// history cannot be prepared keeps its change and records nothing
+    /// (<see cref="HistorySaveResult.Skipped"/>).</para></summary>
+    internal static (List<FileChange> Changes, HistorySaveResult Result) IncludingAutomaticHistory(string root, IReadOnlyList<FileChange> original, string source, string origin, IReadOnlyDictionary<string, string>? labels = null)
     {
         var restore = source == RestoreSource;
-        if (!notePath.EndsWith(".md", StringComparison.OrdinalIgnoreCase) || notePath.StartsWith(".zerus/history/", StringComparison.Ordinal))
+        var result = original.ToList();
+        int added = 0, removed = 0;
+        string? skipped = null;
+        foreach (var change in original)
         {
-            return HistorySaveResult.Skip("Only Markdown notes have history.");
+            if (!change.Writes || change.Before is null || change.After is null || !Markdown(change.Path)
+                || change.Path.StartsWith(".zerus/history/", StringComparison.Ordinal)
+                || HistoryFiles.Decode(change.Before) is not { } before || HistoryFiles.Decode(change.After) is not { } after)
+            {
+                continue;
+            }
+            PreparedHistory prepared;
+            try
+            {
+                prepared = Prepare(root, change.Path, before, after, source, labels?.GetValueOrDefault(change.Path), origin, acceptWritten: false, original);
+            }
+            catch (Exception error) when (!restore && error is HistoryException or HistoryUnsupportedException or IOException or UnauthorizedAccessException)
+            {
+                skipped ??= error.Message;
+                continue;
+            }
+            if (prepared.Skipped is { } reason)
+            {
+                skipped ??= reason;
+                continue;
+            }
+            var merged = result.ToList();
+            try
+            {
+                Merge(merged, prepared.Changes);
+            }
+            catch (HistoryException error) when (!restore)
+            {
+                skipped ??= error.Message;
+                continue;
+            }
+            result = merged;
+            added += prepared.Added;
+            removed += prepared.Removed;
+        }
+        // Publish image blobs and history first, then note pointers.
+        var ordered = result.Where(change => !Markdown(change.Path)).Concat(result.Where(change => Markdown(change.Path))).ToList();
+        return (ordered, new HistorySaveResult(added, removed, 0, added == 0 ? skipped : null));
+    }
+
+    private static bool Markdown(string path) => path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Adds history files to a prepared change. A path already in
+    /// it must be the same change, or a read-only check of the same bytes
+    /// that the addition replaces.</summary>
+    internal static void Merge(List<FileChange> result, IEnumerable<FileChange> additions)
+    {
+        var index = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < result.Count; i++) index.TryAdd(result[i].Path, i);
+        foreach (var item in additions)
+        {
+            if (!index.TryGetValue(item.Path, out var at))
+            {
+                index[item.Path] = result.Count;
+                result.Add(item);
+            }
+            else if (!HistoryFiles.Same(result[at].Before, item.Before) || !HistoryFiles.Same(result[at].After, item.After))
+            {
+                if (result[at].Writes || !HistoryFiles.Same(result[at].Before, item.Before))
+                {
+                    throw new HistoryException("History files conflict with another prepared change.");
+                }
+                result[at] = item;
+            }
+        }
+    }
+
+    /// <summary>One note's part of <see cref="IncludingAutomaticHistory"/>
+    /// without external observations: the files to add to the journal,
+    /// nothing written. <paramref name="acceptWritten"/> also accepts the
+    /// note on disk already holding <paramref name="after"/>.</summary>
+    internal static PreparedHistory Prepare(string root, string notePath, string before, string after, string source, string? label, string origin, bool acceptWritten, IReadOnlyList<FileChange> transaction)
+    {
+        var restore = source == RestoreSource;
+        if (!Markdown(notePath) || notePath.StartsWith(".zerus/history/", StringComparison.Ordinal))
+        {
+            return PreparedHistory.Skip("Only Markdown notes have history.");
         }
         if (new AppleNote(notePath, after).StableId is not { } noteId || !HistoryText.Identity(noteId))
         {
-            return HistorySaveResult.Skip("The note has no supported zerus-id.");
+            return PreparedHistory.Skip("The note has no supported zerus-id.");
         }
         if (HistoryText.SwiftEquals(HistoryText.Stripped(before), HistoryText.Stripped(after)))
         {
-            return HistorySaveResult.Skip("Only Zerus metadata changed.");
+            return PreparedHistory.Skip("Only Zerus metadata changed.");
         }
         HistoryState state;
         try
@@ -374,18 +490,20 @@ public static class NoteHistory
         }
         catch (Exception error) when (!restore && (HistoryFiles.Unreadable(error) || error is HistoryException))
         {
-            return HistorySaveResult.Skip(error.Message);
+            return PreparedHistory.Skip(error.Message);
         }
         if (!state.Configuration.Enabled && !restore)
         {
-            return HistorySaveResult.Skip("Automatic history is off for this vault.");
+            return PreparedHistory.Skip("Automatic history is off for this vault.");
         }
         if (!HistoryText.SwiftEquals(state.Note.Content, before) && !(acceptWritten && HistoryText.SwiftEquals(state.Note.Content, after)))
         {
             throw new HistoryException(notePath + " changed outside Zerus. Reload before saving history.");
         }
-        var additions = new List<(string Path, byte[]? Before, byte[]? After)>();
+        var additions = new List<FileChange> { new(HistoryText.SettingsPath, state.Configuration.Bytes, state.Configuration.Bytes) };
         var blobs = new HashSet<string>(StringComparer.Ordinal);
+        var fullRoot = Path.GetFullPath(root);
+        FileChange? Pending(string path) => transaction.FirstOrDefault(change => string.Equals(change.Path, path, StringComparison.OrdinalIgnoreCase));
         List<object?> Images(string text)
         {
             var references = new HashSet<string>(StringComparer.Ordinal);
@@ -397,21 +515,52 @@ public static class NoteHistory
                     continue;
                 }
                 var extension = HistoryText.Extension(link.Value);
-                var location = VaultFiles.ResourceCandidates(link.Value, notePath, root).FirstOrDefault(File.Exists);
-                if (location is null)
+                Dictionary<string, object?> Uncaptured() => new(StringComparer.Ordinal) { ["path"] = link.Value, ["hash"] = null, ["extension"] = extension };
+                // The image a link resolves to now, or one this change creates.
+                string? location = null, relative = null;
+                foreach (var candidate in VaultFiles.ResourceCandidates(link.Value, notePath, root))
                 {
-                    result.Add(new Dictionary<string, object?>(StringComparer.Ordinal) { ["path"] = link.Value, ["hash"] = null, ["extension"] = extension });
+                    var path = Path.GetRelativePath(fullRoot, candidate).Replace('\\', '/');
+                    if (File.Exists(candidate) || Pending(path) is { After: not null })
+                    {
+                        (location, relative) = (candidate, path);
+                        break;
+                    }
+                }
+                if (location is null || relative is null)
+                {
+                    result.Add(Uncaptured());
                     continue;
                 }
-                var data = File.ReadAllBytes(location);
+                // If this change replaces the image, freeze each side's bytes.
+                byte[] data;
+                var pending = Pending(relative);
+                if (pending is not null)
+                {
+                    if ((HistoryText.SwiftEquals(text, after) ? pending.After : pending.Before) is not { } bytes)
+                    {
+                        result.Add(Uncaptured());
+                        continue;
+                    }
+                    data = bytes;
+                }
+                else
+                {
+                    data = File.ReadAllBytes(location);
+                }
                 var hash = HistoryText.Hash(data);
-                var path = HistoryText.BlobsFolder + hash;
-                var existing = HistoryFiles.Read(root, path);
+                var blob = HistoryText.BlobsFolder + hash;
+                var existing = HistoryFiles.Read(root, blob);
                 if (existing is not null && HistoryText.Hash(existing) != hash)
                 {
                     throw new HistoryException("A history image blob is corrupt. Its data is preserved.");
                 }
-                if (blobs.Add(path)) additions.Add((path, existing, existing ?? data));
+                if (blobs.Add(blob)) additions.Add(new FileChange(blob, existing, data));
+                if (pending is null && !additions.Any(item => string.Equals(item.Path, relative, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var current = File.ReadAllBytes(location);
+                    additions.Add(new FileChange(relative, current, current));
+                }
                 result.Add(new Dictionary<string, object?>(StringComparer.Ordinal) { ["path"] = link.Value, ["hash"] = hash, ["extension"] = extension });
             }
             return result;
@@ -441,14 +590,13 @@ public static class NoteHistory
             }
             var bytes = HistoryFiles.Json(value);
             var path = HistoryText.NotesFolder + noteId + "/" + id + ".json";
-            additions.Add((path, null, bytes));
+            additions.Add(new FileChange(path, null, bytes));
             return new HistoryRecord
             {
                 Path = path, Bytes = bytes, Object = value, Id = id, ParentId = parentId, Timestamp = time, Source = source,
                 Label = entryLabel, Checkpoint = checkpoint, Depth = depth, Hash = HistoryText.Hash(text), Content = text,
             };
         }
-        int added = 0, removedCount = 0, removedBlobs = 0;
         var created = parent is null;
         try
         {
@@ -456,6 +604,8 @@ public static class NoteHistory
             var parentDate = HistoryText.ParseDate(parent.Timestamp) ?? now;
             var nextTime = parentDate.AddMilliseconds(1) > now ? parentDate.AddMilliseconds(1) : now;
             var next = Entry(after, Guid.NewGuid().ToString("D"), parent.Id, parent.Depth + 1, HistoryText.Timestamp(nextTime), baseline: false);
+            // The same checkpoint-family retention contract. Unknown or
+            // incomplete records suppress pruning rather than risking loss.
             var removedRecords = new List<HistoryRecord>();
             if (state.Configuration.Limit is { } limit && state.Problems.Count == 0 && !state.Versions.Any(version => version.Incomplete))
             {
@@ -466,30 +616,27 @@ public static class NoteHistory
                     removedRecords = state.Versions.Where(version => pruned.Contains(version.Path)).ToList();
                 }
             }
-            // Publish image blobs and records before anything is removed.
-            foreach (var (path, previous, bytes) in additions)
-            {
-                HistoryFiles.Replace(root, path, previous, bytes);
-                if (path.StartsWith(HistoryText.NotesFolder, StringComparison.Ordinal)) added++;
-            }
-            foreach (var record in removedRecords)
-            {
-                HistoryFiles.Replace(root, record.Path, record.Bytes, null);
-                removedCount++;
-            }
-            if (removedRecords.Count > 0)
-            {
-                removedBlobs = HistoryMaintenance.CollectAfterRetention(root, removedRecords.Select(record => record.Bytes));
-            }
+            additions.AddRange(removedRecords.Select(record => new FileChange(record.Path, record.Bytes, null)));
+            // Exact dependencies retain foreign edits and changed ancestry.
+            var deleted = removedRecords.Select(record => record.Path).ToHashSet(StringComparer.Ordinal);
+            additions.AddRange(state.Records.Where(pair => !deleted.Contains(pair.Key)).OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new FileChange(pair.Key, pair.Value, pair.Value)));
+            var added = additions.Count(item => item.Before is null && item.After is not null && item.Path.StartsWith(HistoryText.NotesFolder, StringComparison.Ordinal));
+            return new PreparedHistory(additions, added, removedRecords.Count, null);
         }
         catch (Exception error) when (!restore && error is HistoryException)
         {
             throw new HistoryUnsupportedException(error.Message);
         }
-        return new HistorySaveResult(added, removedCount, removedBlobs, null);
     }
 
     internal static AppleJsonNumber Number(int value) => new(value.ToString(CultureInfo.InvariantCulture));
+}
+
+/// <summary>One note's history for a journaled change: the files to add
+/// (<see cref="NoteHistory.Prepare"/>), or why nothing is recorded.</summary>
+internal sealed record PreparedHistory(List<FileChange> Changes, int Added, int Removed, string? Skipped)
+{
+    public static PreparedHistory Skip(string reason) => new([], 0, 0, reason);
 }
 
 /// <summary>A save whose history could not be written; the save itself

@@ -250,7 +250,13 @@ internal sealed partial class SettingsWindow
                 {
                     throw new NoteOperationException("Save or resolve open drafts and finish other vault changes before applying these changes.");
                 }
-                await Task.Run(() => SchemaMaintenance.Apply(reviewed));
+                // MacRelationRepair applyMacSchemaMaintenance: a retained draft refuses the change.
+                var drafts = Recovery.NoteDraftQueue.Store;
+                await Task.Run(() =>
+                {
+                    Recovery.NoteDraftQueue.Flush();
+                    SchemaMaintenance.Apply(reviewed, drafts);
+                });
                 await PropertiesUi.ChangedAsync(vault.Root);
                 plan = null;
                 apply.Visibility = Visibility.Collapsed;

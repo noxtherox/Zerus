@@ -92,7 +92,9 @@ public sealed partial class NoteEditor
         target = target.Split('#')[0].Trim().Replace('\\', '/');
         if (target.StartsWith("zerus:", StringComparison.Ordinal))
         {
-            return Guid.TryParse(target[6..], out var id) ? notes.FirstOrDefault(note => note.Id == id && !NoteOperations.IsTrashed(note.Path)) : null;
+            // NoteReference: the raw zerus-id, compared exactly (UUID or not).
+            var id = target[6..];
+            return notes.FirstOrDefault(note => note.StableId == id && !NoteOperations.IsTrashed(note.Path));
         }
         var path = target.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? target : target + ".md";
         var matches = notes.Where(note => !NoteOperations.IsTrashed(note.Path)

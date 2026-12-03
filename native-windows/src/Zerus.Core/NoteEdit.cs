@@ -140,7 +140,7 @@ public static class NoteEdit
         {
             // Malformed reserved metadata is replaced below, as in the Rust core.
         }
-        var id = Guid.CreateVersion7();
+        var id = Guid.NewGuid(); // Version 4, like the Apple apps' UUID().
         return (ReplaceKey(content, Metadata.ZerusIdKey, id.ToString("D")), id);
     }
 

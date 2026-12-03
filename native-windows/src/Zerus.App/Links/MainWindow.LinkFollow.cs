@@ -48,9 +48,11 @@ public sealed partial class MainWindow
                 PreviewWindow.Show(result.Value!, Path.GetRelativePath(library.Root, result.Value!).Replace(Path.DirectorySeparatorChar, '/'));
                 return;
             case NoteLinkAction.Note:
+                if (!await LeaveSearchExternalForNoteAsync(source)) return;
                 OpenLinkedNote(result.Note!, result.Heading, source);
                 return;
             case NoteLinkAction.OfferCreate:
+                if (!await LeaveSearchExternalForNoteAsync(source)) return;
                 await OfferMissingNoteAsync(result.Value!, currentPath);
                 return;
             default:

@@ -42,7 +42,7 @@ public sealed partial class MainWindow
     /// Returns the refusal, or null.</summary>
     internal static string? CheckExternalForCliSetup(string root)
     {
-        var open = App.OpenWindows.OfType<MainWindow>().SelectMany(window => window._specialViews.Values.OfType<Links.ExternalNotesView>());
+        var open = App.OpenWindows.OfType<MainWindow>().SelectMany(window => window.ExternalEditors());
         if (open.Any(view => view.HoldsCliSetup(root)))
         {
             return "Save or resolve connected-file drafts before CLI setup.";

@@ -39,15 +39,23 @@ internal sealed partial class SavedLinkBar : UserControl
     /// <summary>The page fills the pane and the notes are hidden.</summary>
     public bool Expanded { get; private set; }
 
-    /// <summary>Shows a newer revision of the same link (after a save or reload).</summary>
+    /// <summary>Shows a newer revision of the same link (after a save, or a
+    /// reload after the note changed outside Zerus). Like MacSavedLinkPane's
+    /// <c>onChange(of: address)</c>, a new address re-reads the page
+    /// preference, collapses and reloads the page; body edits keep the bar
+    /// and the live page as they are.</summary>
     public void Update(SavedLinkNote link)
     {
-        var address = _link.Link.Address;
+        var previous = _link;
         _link = link;
-        if (address != link.Link.Address)
+        if (previous.Link.Address != link.Link.Address)
         {
             _rendersPage = LinkUi.ReadMap(PreviewFile).GetValueOrDefault(PreferenceKey(link)) == link.Link.Address;
             Expanded = false;
+        }
+        else if (previous.Link == link.Link && previous.Path == link.Path)
+        {
+            return;
         }
         Render();
     }

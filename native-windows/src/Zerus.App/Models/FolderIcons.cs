@@ -43,6 +43,25 @@ internal static class FolderIcons
         return map;
     }
 
+    private static IReadOnlyDictionary<string, string>? _keywords;
+
+    /// <summary>The catalogue's folder-name keywords for automatic icons
+    /// (<c>MacFolderIconCatalog.suggestion</c>); empty when it can't be read,
+    /// so nothing is suggested.</summary>
+    public static IReadOnlyDictionary<string, string> Keywords()
+    {
+        if (_keywords is not null) return _keywords;
+        try
+        {
+            return _keywords = Zerus.Core.FolderIconSuggestions.LoadKeywords(Path.Combine(AppContext.BaseDirectory, "Assets", "FolderIcons", "catalog.json"));
+        }
+        catch (Zerus.Core.NoteOperationException error)
+        {
+            App.Log(error);
+            return _keywords = new Dictionary<string, string>();
+        }
+    }
+
     private static Dictionary<string, string> Catalog()
     {
         if (_catalog is not null) return _catalog;
