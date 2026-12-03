@@ -235,6 +235,12 @@ internal sealed partial class BlockRow : Grid
             _display.Foreground = Brush("TextFillColorTertiaryBrush");
             _display.TextDecorations = TextDecorations.Strikethrough;
         }
+        // Detach the display from its previous host. Parent is null once that
+        // host has left the live tree (editing swapped in the text box), yet
+        // the element is still its child, so the image stack is tracked and
+        // emptied explicitly; re-adding it otherwise crashes the app.
+        _imageStack?.Children.Clear();
+        _imageStack = null;
         if (_display.Parent is Panel previous)
         {
             previous.Children.Remove(_display);
@@ -242,6 +248,10 @@ internal sealed partial class BlockRow : Grid
         else if (_display.Parent is Border holder)
         {
             holder.Child = null;
+        }
+        if (ReferenceEquals(_content.Child, _display))
+        {
+            _content.Child = null;
         }
 
         // Language label, top right of code blocks (MacCodeBlock).
@@ -266,8 +276,12 @@ internal sealed partial class BlockRow : Grid
         {
             stack.Children.Add(ImagePreview(run));
         }
+        _imageStack = stack;
         _content.Child = stack;
     }
+
+    /// <summary>The stack holding the display above its image previews, if any.</summary>
+    private StackPanel? _imageStack;
 
     private Border ImagePreview(InlineRun run)
     {
