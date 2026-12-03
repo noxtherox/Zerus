@@ -191,29 +191,50 @@ public static partial class HistoryMaintenance
         };
     }
 
-    /// <summary>After automatic retention removed records: collects only the
-    /// blobs those records listed and nothing else refers to. Best-effort;
-    /// returns how many were removed.</summary>
-    internal static int CollectAfterRetention(string root, IEnumerable<byte[]> removedRecords)
+    /// <summary>The blob half of <c>applyTransaction</c>: when
+    /// <paramref name="changes"/> removes history records (automatic
+    /// retention), adds the deletion of the blobs only those records listed
+    /// and nothing else will refer to after the change
+    /// (<c>historyBlobCandidates</c> → <c>historyBlobCleanup</c>), with a
+    /// check the journal runs before writing that nothing the cleanup
+    /// inspected changed (<c>validateHistoryMaintenance</c>). Best-effort:
+    /// when the cleanup cannot be prepared the change keeps every blob.</summary>
+    internal static (List<FileChange> Changes, Action? Validate, int RemovedBlobs) IncludingRetentionCleanup(string root, List<FileChange> changes)
     {
+        var removedRecords = changes.Where(change => change.Path.StartsWith(HistoryText.NotesFolder, StringComparison.Ordinal) && change.Before is not null && change.After is null).Select(change => change.Before!).ToList();
+        if (removedRecords.Count == 0)
+        {
+            return (changes, null, 0);
+        }
         try
         {
             var candidates = BlobCandidates(removedRecords);
             if (candidates is { Count: 0 })
             {
-                return 0;
+                return (changes, null, 0);
             }
             var snapshot = TakeSnapshot(root, includeVersions: false);
-            var (blobs, _) = BlobCleanup([], snapshot, true, candidates);
-            foreach (var blob in blobs)
+            var (blobs, _) = BlobCleanup(changes.Select(change => (change.Path, change.Before, change.After)).ToList(), snapshot, true, candidates);
+            if (blobs.Count == 0)
             {
-                HistoryFiles.Replace(root, blob, File.ReadAllBytes(HistoryFiles.Full(root, blob)), null);
+                return (changes, null, 0);
             }
-            return blobs.Count;
+            var result = changes.Concat(blobs.Select(blob => new FileChange(blob, File.ReadAllBytes(HistoryFiles.Full(root, blob)), null))).ToList();
+            return (result, () =>
+            {
+                try
+                {
+                    Validate(snapshot);
+                }
+                catch (HistoryException error)
+                {
+                    throw new NoteOperationException(error.Message);
+                }
+            }, blobs.Count);
         }
         catch (Exception error) when (error is HistoryException or IOException or UnauthorizedAccessException)
         {
-            return 0;
+            return (changes, null, 0);
         }
     }
 
@@ -243,7 +264,8 @@ public static partial class HistoryMaintenance
         var configuration = HistoryFiles.Configuration(root);
         var inventory = TakeInventory(root);
         var notes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var path in Vault.ListMarkdownPaths(root))
+        // notePathInventory: the Apple scan's notes (saved links and file notes included).
+        foreach (var path in FolderOperations.NotePaths(root))
         {
             notes[path] = File.ReadAllBytes(HistoryFiles.Full(root, path));
         }
@@ -336,7 +358,7 @@ public static partial class HistoryMaintenance
         {
             throw new HistoryException("History or metadata files were added, removed or moved. Reload the review before continuing.");
         }
-        var notes = Vault.ListMarkdownPaths(snapshot.Root);
+        var notes = FolderOperations.NotePaths(snapshot.Root);
         if (notes.Count != snapshot.Notes.Count || notes.Any(path => !snapshot.Notes.ContainsKey(path)))
         {
             throw new HistoryException("Notes were added, moved or removed. Reload the history review before continuing.");
@@ -366,8 +388,13 @@ public static partial class HistoryMaintenance
     {
         var futureRecords = new Dictionary<string, byte[]?>(snapshot.Records.ToDictionary(pair => pair.Key, pair => (byte[]?)pair.Value), StringComparer.Ordinal);
         var futureMetadata = new Dictionary<string, byte[]?>(snapshot.Metadata.ToDictionary(pair => pair.Key, pair => (byte[]?)pair.Value), StringComparer.Ordinal);
+        var futureNotes = new Dictionary<string, byte[]?>(snapshot.Notes.ToDictionary(pair => pair.Key, pair => (byte[]?)pair.Value), StringComparer.Ordinal);
         foreach (var change in changes)
         {
+            if (change.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+            {
+                futureNotes[change.Path] = change.After;
+            }
             if (change.Path.StartsWith(HistoryText.NotesFolder, StringComparison.Ordinal) && change.Path.EndsWith(".json", StringComparison.Ordinal))
             {
                 futureRecords[change.Path] = change.After;
@@ -422,8 +449,9 @@ public static partial class HistoryMaintenance
                 warnings.Add("Deeply nested metadata keeps history image files protected.");
             }
         }
-        foreach (var data in snapshot.Notes.Values)
+        foreach (var data in futureNotes.Values)
         {
+            if (data is null) continue;
             var text = HistoryFiles.Decode(data) ?? throw new HistoryException("A note is not UTF-8. No history files were removed.");
             Retention(text, references);
         }

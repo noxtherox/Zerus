@@ -167,7 +167,8 @@ public sealed class QuoteContainerTests
         document = BlockDocument.Parse("> ```\n> a\n> ```\n");
         Assert.True(document.SetCodeLanguage(0, "cs"));
         Assert.Equal("> ```cs\n> a\n> ```\n", document.Serialize());
-        Assert.False(document.SetCodeLanguage(0, "a`b"));
+        Assert.True(document.SetCodeLanguage(0, "a`b"));
+        Assert.Equal("> ~~~a`b\n> a\n> ~~~\n", document.Serialize());
 
         document = BlockDocument.Parse("# T\n\n    indented\n");
         Assert.True(document.SetCodeLanguage(2, "sh"));

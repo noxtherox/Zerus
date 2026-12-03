@@ -85,7 +85,9 @@ public sealed class EditorAuditTests : IDisposable
         // A line that would close the fence lengthens it.
         Assert.True(document.ReplaceCode(1, "before\n```\nafter", "md"));
         Assert.Equal("Intro\n````md\nbefore\n```\nafter\n````\nAfter\n", document.Serialize());
-        Assert.False(document.ReplaceCode(1, "x", "a`b"));
+        // An info string with a backtick needs a tilde fence.
+        Assert.True(document.ReplaceCode(1, "x", "a`b"));
+        Assert.Equal("Intro\n~~~~a`b\nx\n~~~~\nAfter\n", document.Serialize());
         var indented = BlockDocument.Parse("Text\n\n    old code\n\nMore\n");
         Assert.True(indented.ReplaceCode(2, "new code", "py"));
         Assert.Contains("```py\nnew code\n```", indented.Serialize(), StringComparison.Ordinal);

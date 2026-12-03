@@ -677,13 +677,50 @@ internal static class CollectionText
 
     public static string LastComponent(string path) => path.LastIndexOf('/') is var slash and >= 0 ? path[(slash + 1)..] : path;
 
-    /// <summary>Swift <c>Double(String)</c> for the decimal spellings front
-    /// matter numbers use.</summary>
-    public static double? SwiftDouble(string text) =>
-        text.Length > 0 && !char.IsWhiteSpace(text[0]) && !char.IsWhiteSpace(text[^1])
-        && double.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out var value)
+    /// <summary>Swift <c>Double(String)</c> (strtod over the whole text):
+    /// an optional sign, then a decimal number, a hexadecimal one
+    /// (<c>0x1.8p1</c>), <c>inf</c>, <c>infinity</c> or <c>nan</c> in any
+    /// case. Surrounding whitespace, digit grouping and "∞" are refused.</summary>
+    public static double? SwiftDouble(string text)
+    {
+        if (text.Length == 0 || char.IsWhiteSpace(text[0]) || char.IsWhiteSpace(text[^1])) return null;
+        var negative = text[0] == '-';
+        var body = text[0] is '+' or '-' ? text[1..] : text;
+        if (body.Equals("inf", StringComparison.OrdinalIgnoreCase) || body.Equals("infinity", StringComparison.OrdinalIgnoreCase))
+        {
+            return negative ? double.NegativeInfinity : double.PositiveInfinity;
+        }
+        if (body.Equals("nan", StringComparison.OrdinalIgnoreCase)) return double.NaN;
+        if (body.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return HexDouble(body[2..]) is { } hex ? (negative ? -hex : hex) : null;
+        if (body.Length == 0 || !(char.IsAsciiDigit(body[0]) || body[0] == '.')) return null;
+        return double.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out var value)
             ? value
             : null;
+    }
+
+    /// <summary>A C99 hexadecimal float body (after "0x"): hex digits with an
+    /// optional fraction and an optional binary exponent <c>p±n</c>.</summary>
+    private static double? HexDouble(string body)
+    {
+        var index = 0;
+        double mantissa = 0;
+        var digits = 0;
+        var scale = 0;
+        for (; index < body.Length && char.IsAsciiHexDigit(body[index]); index++, digits++) mantissa = mantissa * 16 + Convert.ToInt32(body[index].ToString(), 16);
+        if (index < body.Length && body[index] == '.')
+        {
+            for (index++; index < body.Length && char.IsAsciiHexDigit(body[index]); index++, digits++, scale -= 4) mantissa = mantissa * 16 + Convert.ToInt32(body[index].ToString(), 16);
+        }
+        if (digits == 0) return null;
+        if (index < body.Length && body[index] is 'p' or 'P')
+        {
+            var exponent = body[(index + 1)..];
+            if (!int.TryParse(exponent, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var power) || exponent.Length == 0 || !char.IsAsciiDigit(exponent[^1])) return null;
+            scale += power;
+            index = body.Length;
+        }
+        return index == body.Length ? mantissa * Math.Pow(2, scale) : null;
+    }
 
     /// <summary><c>NSNumber(value: Double).stringValue</c> (<c>%0.16g</c>).</summary>
     public static string NumberString(double value) =>

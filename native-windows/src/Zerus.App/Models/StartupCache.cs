@@ -48,7 +48,7 @@ internal static class StartupCache
         {
             foreach (var note in payload.Notes)
             {
-                if (!Valid(note.Path) || !note.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) && !note.Path.EndsWith(".markdown", StringComparison.OrdinalIgnoreCase) || !seen.Add(note.Path))
+                if (!Valid(note.Path) || !Vault.IsNoteFileName(note.Path[(note.Path.LastIndexOf('/') + 1)..]) || !seen.Add(note.Path))
                 {
                     return null;
                 }

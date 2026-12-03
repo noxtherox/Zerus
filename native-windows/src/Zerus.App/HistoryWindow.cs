@@ -320,6 +320,7 @@ internal sealed partial class HistoryWindow : Window
         HistoryRestorePlan plan;
         try
         {
+            await CheckRetainedDraftAsync();
             var expected = _currentRevision();
             plan = await Task.Run(() => NoteHistory.PrepareRestore(_root, _notePath, entry, expected));
         }
@@ -396,6 +397,7 @@ internal sealed partial class HistoryWindow : Window
             confirm.IsEnabled = back.IsEnabled = cancel.IsEnabled = false;
             try
             {
+                await CheckRetainedDraftAsync();
                 await Task.Run(() => NoteHistory.ApplyRestore(_root, plan));
                 CloseReview();
                 await _restored();

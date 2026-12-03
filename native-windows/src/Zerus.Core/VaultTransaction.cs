@@ -26,9 +26,9 @@ internal sealed record FileChange(string Path, byte[]? Before, byte[]? After)
 /// Differences: there is no <c>NSFileCoordinator</c> on Windows (every file
 /// is compared with its expected bytes immediately before it is written
 /// instead), and the saved-link index is not added (callers refuse changes
-/// that would need it). Automatic note history is recorded by
-/// <see cref="ApplyRecordingHistory"/> right after the change commits rather
-/// than inside the same record (history is best-effort metadata). An
+/// that would need it). <see cref="ApplyRecordingHistory"/> adds automatic
+/// note history, image blobs and retention to the same record, as
+/// <c>applyTransaction</c> does. An
 /// interrupted change that conflicts with an outside edit raises
 /// <see cref="VaultRecoveryRequiredException"/> for the recovery review
 /// (<see cref="VaultRecovery"/>).
@@ -45,41 +45,27 @@ internal static class VaultTransaction
     public static void Apply(string root, IReadOnlyList<FileChange> changes, Action? validate = null) =>
         Apply(root, changes, validate, Guid.NewGuid());
 
-    /// <summary><see cref="Apply(string, IReadOnlyList{FileChange}, Action?)"/>
-    /// followed by <c>includingAutomaticHistory</c>: every rewritten Markdown
-    /// note (it existed before and after, outside <c>.zerus/history</c>) whose
-    /// text changed in more than its <c>zerus-*</c> keys gets an automatic
-    /// history version, exactly as a save of that note would
-    /// (<see cref="History.NoteHistory.RecordSave"/>). Created and removed
-    /// files get none, as on the Apple apps.</summary>
-    public static void ApplyRecordingHistory(string root, IReadOnlyList<FileChange> changes, Action? validate = null, string source = History.NoteHistory.DesktopSource)
+    /// <summary><c>applyTransaction</c> with its automatic history: every
+    /// rewritten Markdown note (it existed before and after, outside
+    /// <c>.zerus/history</c>) whose text changed in more than its
+    /// <c>zerus-*</c> keys gets its history version, image blobs and
+    /// retention in the same journal, written before the notes
+    /// (<see cref="History.NoteHistory.IncludingAutomaticHistory"/>), and
+    /// blobs only pruned records listed are collected
+    /// (<see cref="History.HistoryMaintenance.IncludingRetentionCleanup"/>).
+    /// Created and removed files get no history, as on the Apple apps.
+    /// History is best-effort (except for <c>restore</c>): a note whose
+    /// history cannot be prepared is still changed.</summary>
+    public static History.HistorySaveResult ApplyRecordingHistory(string root, IReadOnlyList<FileChange> changes, Action? validate = null, string source = History.NoteHistory.DesktopSource, string? originId = null)
     {
-        Apply(root, changes, validate);
-        RecordHistory(root, changes, source);
-    }
-
-    /// <summary>The history half of <see cref="ApplyRecordingHistory"/>, for
-    /// changes that were just committed. Never throws for history problems:
-    /// the change itself already succeeded.</summary>
-    internal static void RecordHistory(string root, IEnumerable<FileChange> changes, string source = History.NoteHistory.DesktopSource)
-    {
-        foreach (var change in changes)
+        var (prepared, result) = History.NoteHistory.IncludingAutomaticHistory(root, changes, source, originId ?? History.HistoryOrigin.Id);
+        var (withCleanup, cleanup, blobs) = History.HistoryMaintenance.IncludingRetentionCleanup(root, prepared);
+        Apply(root, withCleanup, () =>
         {
-            if (!change.Writes || change.Before is null || change.After is null
-                || !change.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) || change.Path.StartsWith(".zerus/history/", StringComparison.Ordinal)
-                || History.HistoryFiles.Decode(change.Before) is not { } before || History.HistoryFiles.Decode(change.After) is not { } after)
-            {
-                continue;
-            }
-            try
-            {
-                History.NoteHistory.RecordSave(root, change.Path, before, after, source);
-            }
-            catch (History.HistoryException)
-            {
-                // The note changed again right after this change; its own save records it.
-            }
-        }
+            validate?.Invoke();
+            cleanup?.Invoke();
+        });
+        return result with { RemovedBlobs = blobs };
     }
 
     internal static void Apply(string root, IReadOnlyList<FileChange> changes, Action? validate, Guid journalId)

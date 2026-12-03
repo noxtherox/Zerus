@@ -175,7 +175,7 @@ public static partial class PropertyEditing
         AppleValue? value = input is null ? null : Value(input);
         if (definition is not null && value is not null)
         {
-            Validate(definition, value);
+            ValidateValue(definition, value);
         }
         return new AppleFrontmatter(content).Setting(name, value);
     }
@@ -183,8 +183,9 @@ public static partial class PropertyEditing
     private static AppleValue Value(PropertyInput input) => input.Type switch
     {
         PropertyType.Checkbox => new AppleValue(AppleValueKind.Checkbox, input.Checked ? "true" : "false", []),
-        PropertyType.Number => double.TryParse(input.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out _)
-            ? new AppleValue(AppleValueKind.Number, input.Text.Trim(), [])
+        // MacPropertyEditor: Double(text) != nil, saved exactly as typed (" 5" is refused).
+        PropertyType.Number => Collections.CollectionText.SwiftDouble(input.Text) is not null
+            ? new AppleValue(AppleValueKind.Number, input.Text, [])
             : throw new NoteOperationException("Enter a number."),
         PropertyType.Date => DateOnly.TryParseExact(input.Text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
             ? AppleValue.FromText(input.Text)
@@ -193,7 +194,7 @@ public static partial class PropertyEditing
         _ => AppleValue.FromText(input.Text),
     };
 
-    private static void Validate(PropertyDefinition definition, AppleValue value)
+    internal static void ValidateValue(PropertyDefinition definition, AppleValue value)
     {
         if (definition.Hidden || definition.Type == PropertyType.Unsupported)
         {
@@ -205,7 +206,7 @@ public static partial class PropertyEditing
             case (PropertyType.Text, AppleValueKind.Text):
                 return;
             case (PropertyType.Number, AppleValueKind.Number):
-                if (!double.TryParse(value.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) || !double.IsFinite(number))
+                if (Collections.CollectionText.SwiftDouble(value.Text) is not { } number || !double.IsFinite(number))
                     throw new NoteOperationException("Enter a finite number.");
                 return;
             case (PropertyType.Date, AppleValueKind.Text):
@@ -228,23 +229,13 @@ public static partial class PropertyEditing
         }
     }
 
-    /// <summary>MacNumericDateFormat: shows yyyy-MM-dd in the chosen format
-    /// and parses it back (format such as "DD/MM/YYYY").</summary>
-    public static string FormatDay(string isoDay, string format)
-    {
-        if (!IsoDay().IsMatch(isoDay)) return isoDay;
-        return format.Replace("YYYY", isoDay[..4], StringComparison.Ordinal)
-            .Replace("MM", isoDay[5..7], StringComparison.Ordinal)
-            .Replace("DD", isoDay[8..10], StringComparison.Ordinal);
-    }
+    /// <summary>MacNumericDateFormat.display: an ISO day or timestamp as a
+    /// local day in the chosen format (such as "DD/MM/YYYY"); anything else,
+    /// including impossible days like 2026-02-30, is shown unchanged.</summary>
+    public static string FormatDay(string value, string format) => NumericDateFormat.Display(value, format);
 
-    public static string? ParseDay(string text, string format)
-    {
-        text = text.Trim();
-        if (IsoDay().IsMatch(text) && DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) return text;
-        var pattern = format.Replace("YYYY", "yyyy", StringComparison.Ordinal).Replace("DD", "dd", StringComparison.Ordinal);
-        return DateOnly.TryParseExact(text, pattern, CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
-            ? day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-            : null;
-    }
+    /// <summary>MacNumericDateFormat.parse: typed text in the chosen format as
+    /// an ISO day; null when it isn't a real date (or is empty).</summary>
+    public static string? ParseDay(string text, string format) =>
+        NumericDateFormat.Parse(text, format) is { Length: > 0 } day ? day : null;
 }

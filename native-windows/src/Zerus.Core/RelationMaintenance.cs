@@ -772,10 +772,11 @@ public static partial class NoteMoves
                     ordered.Add(found[0].Path);
                 }
             }
-            ordered.AddRange(selected.Except(ordered).OrderBy(path => Notes[path].Title, StringComparer.Ordinal).ThenBy(path => path, StringComparer.Ordinal).ToList());
+            // Swift (title, path) tuple order: String comparison by NFC scalars.
+            ordered.AddRange(selected.Except(ordered).OrderBy(path => Notes[path].Title, RecordJson.Swift).ThenBy(path => path, RecordJson.Swift).ToList());
             var after = ordered.Select(StableReference).ToList();
             after.AddRange(initial.Unresolved.Where(retained.Contains));
-            foreach (var path in before.Except(selected).Order(StringComparer.Ordinal).Where(path => path != source).ToList())
+            foreach (var path in before.Except(selected).Order(RecordJson.Swift).Where(path => path != source).ToList())
             {
                 if (Reverse(path, definition, create: false) is not { } inverse)
                 {

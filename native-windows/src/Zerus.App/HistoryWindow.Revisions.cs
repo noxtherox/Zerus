@@ -49,6 +49,7 @@ internal sealed partial class HistoryWindow
         RevisionPlan plan;
         try
         {
+            await CheckRetainedDraftAsync();
             var expected = _currentRevision();
             plan = await Task.Run(() =>
             {
@@ -140,6 +141,7 @@ internal sealed partial class HistoryWindow
             confirm.IsEnabled = back.IsEnabled = cancel.IsEnabled = false;
             try
             {
+                await CheckRetainedDraftAsync();
                 await Task.Run(() => RevisionEditing.Apply(_root, plan));
                 CloseReview();
                 await _restored();

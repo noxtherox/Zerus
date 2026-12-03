@@ -379,7 +379,7 @@ internal static class HistoryFiles
     public static int NotesWithIdentity(string root, string noteId)
     {
         var count = 0;
-        foreach (var path in Vault.ListMarkdownPaths(root))
+        foreach (var path in FolderOperations.NotePaths(root))
         {
             byte[] bytes;
             try

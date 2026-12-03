@@ -44,9 +44,9 @@ public sealed class NoteTrashPlan
 /// revision-owned files) nothing else refers to. Every surviving note,
 /// history record and metadata file is a read dependency of the deletion.
 /// <para>
-/// Windows differences: there are no local recovery drafts to inspect (as
-/// on iPhone for Mac drafts), and the Mac-only external history cache is
-/// not cleared.
+/// This PC's note, external note and task recovery drafts count as
+/// references (<see cref="HistoryMaintenance.DraftFolders"/>). Windows
+/// difference: the Mac-only external history cache is not cleared.
 /// </para>
 /// </summary>
 public static class NoteTrash
@@ -138,6 +138,12 @@ public static class NoteTrash
             foreach (var (path, bytes) in history.Records.Concat(history.Metadata))
             {
                 if (known.Contains(path)) continue;
+                if (Retention.Json(bytes) is { } values) references.AddRange(values);
+                else canCollect = false;
+            }
+            // This PC's recovery drafts keep the files their text names.
+            foreach (var bytes in history.LocalDrafts.Values)
+            {
                 if (Retention.Json(bytes) is { } values) references.AddRange(values);
                 else canCollect = false;
             }

@@ -5,13 +5,38 @@ using Zerus.Core;
 namespace Zerus.App.Models;
 
 /// <summary>A note row in the list. Partial so CsWinRT can marshal it under Native AOT.</summary>
-public sealed partial class NoteItem(ScannedNote note) : System.ComponentModel.INotifyPropertyChanged
+public sealed partial class NoteItem(ScannedNote note, bool fileRow = false) : System.ComponentModel.INotifyPropertyChanged
 {
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
     public ScannedNote Note { get; private set; } = note;
     public string Title => Note.Title;
     private string? _excerpt;
+    private Zerus.Core.Links.Files.FileHubRow? _file;
+    private bool _fileRead;
+
+    /// <summary>The Files collection's document row (NativeFilesView): the
+    /// linked file's name and its connection, instead of the excerpt.</summary>
+    private Zerus.Core.Links.Files.FileHubRow? File
+    {
+        get
+        {
+            if (!fileRow) return null;
+            if (!_fileRead)
+            {
+                _file = Zerus.Core.Links.Files.FileHubRows.Describe(Note.Path, Note.Content);
+                _fileRead = true;
+            }
+            return _file;
+        }
+    }
+
+    public Microsoft.UI.Xaml.Visibility FileVisibility => File is null ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
+
+    /// <summary>A document icon for the linked file's type (the file card's glyphs).</summary>
+    public string FileGlyph => File is { Preserved: false } row ? Zerus.App.Links.FileHubCard.Glyph(row.Name) : "";
+
+    public string FileName => File?.Name ?? string.Empty;
 
     /// <summary>Built when its row is first shown: the list virtualizes rows,
     /// so a refresh costs no more than the rows on screen (the Mac's
@@ -23,64 +48,24 @@ public sealed partial class NoteItem(ScannedNote note) : System.ComponentModel.I
     {
         Note = note;
         _excerpt = null;
-        foreach (var name in new[] { nameof(Title), nameof(Excerpt), nameof(ExcerptVisibility), nameof(Meta) })
+        _fileRead = false;
+        foreach (var name in new[] { nameof(Title), nameof(Excerpt), nameof(ExcerptVisibility), nameof(Meta), nameof(FileVisibility), nameof(FileGlyph), nameof(FileName) })
         {
             PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));
         }
     }
     public Microsoft.UI.Xaml.Visibility ExcerptVisibility =>
-        Excerpt.Length == 0 ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
+        File is not null || Excerpt.Length == 0 ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
     public string Folder => Note.Folder.Length == 0 ? "Vault root" : Note.Folder;
     public string Updated => FormatRelative(DateTimeOffset.FromUnixTimeMilliseconds(Note.UpdatedAtMs).ToLocalTime());
-    public string Meta => $"{Folder} · {Updated}";
 
-    private static string BuildExcerpt(ScannedNote note)
-    {
-        var titleSkipped = false;
-        foreach (var raw in Frontmatter.NoteBody(note.Content).Split('\n'))
-        {
-            var line = raw.Trim();
-            if (line.Length == 0 || line.StartsWith("```", StringComparison.Ordinal) || line is "---" or "***")
-            {
-                continue;
-            }
-            if (!titleSkipped && line.TrimStart('#').Trim() == note.Title)
-            {
-                titleSkipped = true;
-                continue;
-            }
-            line = line.TrimStart('#', '>', '-', '*', '+', ' ', '\t');
-            if (line.StartsWith("[ ] ", StringComparison.Ordinal) || line.StartsWith("[x] ", StringComparison.OrdinalIgnoreCase))
-            {
-                line = line[4..];
-            }
-            line = StripInlineMarkup(line);
-            if (line.Length == 0)
-            {
-                continue;
-            }
-            return line.Length > 160 ? string.Concat(line.AsSpan(0, 160), "…") : line;
-        }
-        return string.Empty;
-    }
+    /// <summary>The note's folder and age; a document row shows its connection and location.</summary>
+    public string Meta => File is { } row ? $"{row.Connection} · {row.Location} · {Updated}" : $"{Folder} · {Updated}";
 
-    /// <summary>Plain-text preview of a Markdown line: drops emphasis/code
-    /// markers and keeps link text. Not a Markdown renderer.</summary>
-    internal static string StripInlineMarkup(string line)
-    {
-        line = line.Replace("**", "", StringComparison.Ordinal)
-            .Replace("__", "", StringComparison.Ordinal)
-            .Replace("~~", "", StringComparison.Ordinal)
-            .Replace("`", "", StringComparison.Ordinal);
-        line = WikiLink().Replace(line, match => match.Groups[2].Success ? match.Groups[2].Value : match.Groups[1].Value);
-        return MarkdownLink().Replace(line, "$1").Trim();
-    }
-
-    [System.Text.RegularExpressions.GeneratedRegex(@"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]")]
-    private static partial System.Text.RegularExpressions.Regex WikiLink();
-
-    [System.Text.RegularExpressions.GeneratedRegex(@"!?\[([^\]]*)\]\([^)]*\)")]
-    private static partial System.Text.RegularExpressions.Regex MarkdownLink();
+    /// <summary>The Mac note row's excerpt (<c>MacCollectionExcerpt</c>, from
+    /// <c>NoteDocument.snippet</c>): the body as plain text without level-1
+    /// headings, so a setext title's <c>===</c> never shows.</summary>
+    private static string BuildExcerpt(ScannedNote note) => Zerus.Core.Search.NoteSnippet.Excerpt(note.Path, note.Content);
 
     internal static string FormatRelative(DateTimeOffset time)
     {
@@ -381,7 +366,7 @@ public sealed class VaultLibrary
         }, cancellation);
 
     public IEnumerable<NoteItem> Filter(FolderItem? folder, string query, Zerus.Core.Collections.CollectionFilters? filters = null) =>
-        Collection(folder, query, filters).Select(note => new NoteItem(note));
+        Collection(folder, query, filters).Select(note => new NoteItem(note, folder?.Kind == CollectionKind.Files));
 
     /// <summary>The notes of a sidebar collection through
     /// <see cref="Zerus.Core.Collections.CollectionMembership"/> (Mac

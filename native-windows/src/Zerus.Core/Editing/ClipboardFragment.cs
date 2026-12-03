@@ -87,18 +87,19 @@ public sealed class ClipboardFragment
     public static ClipboardFragment Create(string root, string notePath, string markdown)
     {
         if (Encoding.UTF8.GetByteCount(markdown) > Limit) throw new IOException("Copy a selection smaller than 50 MB.");
-        var size = Encoding.UTF8.GetByteCount(markdown);
+        var (portable, forced) = PortableAttachments(root, notePath, markdown);
+        var size = Encoding.UTF8.GetByteCount(portable);
         var resources = new List<Resource>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var fullRoot = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(root));
-        foreach (var link in MoveMarkdown.Links(markdown))
+        foreach (var link in MoveMarkdown.Links(portable))
         {
             if (link.Kind == MoveLinkKind.Wiki || (link.Kind == MoveLinkKind.Html && !link.Image) || !seen.Add(link.Value)) continue;
             var location = VaultFiles.ResourceCandidates(link.Value, notePath, root).FirstOrDefault(File.Exists);
             if (location is null)
             {
                 // A missing local file (NativeClipboard: a resource without bytes).
-                if (IsLocal(link.Value, link.Image, includeNoteFiles: false))
+                if (IsLocal(link.Value, link.Image, includeNoteFiles: false) || (forced.Contains(link.Value) && IsLocal(link.Value, link.Image, includeNoteFiles: true)))
                 {
                     var name = link.Value.Split('?', '#')[0];
                     name = name[(name.LastIndexOf('/') + 1)..];
@@ -106,14 +107,53 @@ public sealed class ClipboardFragment
                 }
                 continue;
             }
-            if (System.IO.Path.GetExtension(location).ToLowerInvariant() is ".md" or ".markdown") continue;
+            // Note files are connections, not copies, unless a stored attachment
+            // or the note's own vault document names them (MacClipboard forced).
+            if (!forced.Contains(link.Value) && System.IO.Path.GetExtension(location).ToLowerInvariant() is ".md" or ".markdown") continue;
             var bytes = File.ReadAllBytes(location);
             size += bytes.Length;
             if (size > Limit) throw new IOException("Copy a selection with less than 50 MB of attachments.");
             var relative = System.IO.Path.GetRelativePath(fullRoot, location).Replace('\\', '/');
             resources.Add(new Resource(link.Value, relative, System.IO.Path.GetFileName(location), bytes));
         }
-        return new ClipboardFragment(markdown, VaultId(root), resources);
+        return new ClipboardFragment(portable, VaultId(root), resources);
+    }
+
+    /// <summary>The Mac's refusal to copy a <c>zerus-attachment:</c> link whose record the note no longer lists.</summary>
+    public const string MissingAttachmentDetails = "A copied attachment needs the original note's file details. Reopen the source note before copying it.";
+
+    /// <summary>VaultFiles.clipboardFragment: <c>zerus-attachment:id</c> links
+    /// become the encoded vault path of the note's stored attachment, and
+    /// those paths (plus a file note's own vault document) are copied even
+    /// when they are note files. Throws a <see cref="NoteOperationException"/>
+    /// when a link's record is missing from the note on disk.</summary>
+    private static (string Portable, HashSet<string> Forced) PortableAttachments(string root, string notePath, string markdown)
+    {
+        var forced = new HashSet<string>(StringComparer.Ordinal);
+        var links = MoveMarkdown.Links(markdown).Where(link => link.Kind != MoveLinkKind.Wiki && !(link.Kind == MoveLinkKind.Html && !link.Image)).ToList();
+        var attachments = links.Where(link => link.Value.StartsWith("zerus-attachment:", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (attachments.Count == 0 && LocalReferences(markdown, includeNoteFiles: true).SetEquals(LocalReferences(markdown, includeNoteFiles: false))) return (markdown, forced);
+        string content;
+        try
+        {
+            content = File.ReadAllText(System.IO.Path.Combine(root, notePath));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            content = string.Empty;
+        }
+        var records = global::Zerus.Core.Links.Files.FileAttachment.All(content);
+        var portable = markdown;
+        foreach (var link in attachments.OrderByDescending(link => link.Start))
+        {
+            var id = link.Value["zerus-attachment:".Length..];
+            var record = records.FirstOrDefault(record => record.Id == id) ?? throw new NoteOperationException(MissingAttachmentDetails);
+            var path = NoteOperations.EncodedPath(record.Path);
+            forced.Add(path);
+            portable = portable.Remove(link.Start, link.Length).Insert(link.Start, link.Replacement(path));
+        }
+        if (global::Zerus.Core.Links.Files.FileHub.From(content) is { Kind: global::Zerus.Core.Links.Files.FileHubKind.Vault, Path: { } document }) forced.Add(NoteOperations.EncodedPath(document));
+        return (portable, forced);
     }
 
     /// <summary>The Markdown to paste into <paramref name="notePath"/>: files
@@ -140,8 +180,22 @@ public sealed class ClipboardFragment
                 }
                 else
                 {
-                    var name = string.Concat(resource.Name.Select(c => c is '/' or '\\' or ':' or '<' or '>' or '"' or '|' or '?' or '*' || char.IsControl(c) ? '-' : c)).Trim(' ', '.');
-                    path = NoteOperations.ImportAsset(root, name.Length == 0 ? "Attachment" : name, resource.Bytes);
+                    // MacClipboard.importName (earlier <uuid>- prefixes dropped, stem ≤160
+                    // and extension ≤24 UTF-8 bytes), then the characters Windows
+                    // file names can't hold. A copied note file is kept opaque in
+                    // .zerus/attachments/clipboard-<uuid>-name, as on the Mac.
+                    var name = string.Concat(NoteOperations.ImportName(resource.Name).Select(c => c is '<' or '>' or '"' or '|' or '?' or '*' ? '-' : c));
+                    if (System.IO.Path.GetExtension(name).ToLowerInvariant() is ".md" or ".markdown")
+                    {
+                        path = ".zerus/attachments/clipboard-" + Guid.NewGuid().ToString("D").ToLowerInvariant() + "-" + name;
+                        var full = System.IO.Path.Combine(root, path.Replace('/', System.IO.Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full)!);
+                        using (var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None)) stream.Write(resource.Bytes);
+                    }
+                    else
+                    {
+                        path = NoteOperations.ImportAsset(root, name, resource.Bytes);
+                    }
                     created.Add(path);
                 }
                 var suffix = resource.Reference.IndexOfAny(['?', '#']) is var cut and >= 0 ? resource.Reference[cut..] : string.Empty;

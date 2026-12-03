@@ -20,8 +20,13 @@ internal static class NoteDraftQueue
         public string Root = root, Path = path, Baseline = baseline, Body = body;
     }
 
-    /// <summary>This app process's owner id for the drafts it writes.</summary>
-    public static string WindowId { get; } = Guid.NewGuid().ToString().ToUpperInvariant();
+    /// <summary>The owner id for drafts written outside any main window.
+    /// Each main window has its own (<c>MacWorkspace.draftOwner</c>,
+    /// <see cref="MainWindow.DraftOwner"/>), so one window never adopts or
+    /// deletes a draft that another live window owns.</summary>
+    public static string WindowId { get; } = NewOwner();
+
+    public static string NewOwner() => Guid.NewGuid().ToString().ToUpperInvariant();
 
     /// <summary>The store, or null when there is no device folder (UI tests without one).</summary>
     public static NoteDrafts? Store
@@ -56,10 +61,10 @@ internal static class NoteDraftQueue
         };
     }
 
-    public static void Checkpoint(string root, string path, string baseline, string body)
+    public static void Checkpoint(string root, string path, string baseline, string body, string owner)
     {
         if (Store is not { } store) return;
-        var key = root + "\n" + path;
+        var key = root + "\n" + path + "\n" + owner;
         lock (Gate)
         {
             if (Pending.TryGetValue(key, out var queued))
@@ -76,28 +81,31 @@ internal static class NoteDraftQueue
                 {
                     if (!Pending.Remove(key, out request!)) return;
                 }
-                store.Checkpoint(request.Root, request.Path, request.Baseline, request.Body, WindowId);
+                store.Checkpoint(request.Root, request.Path, request.Baseline, request.Body, owner);
             });
         }
     }
 
-    public static void Remove(string root, string path, IReadOnlyList<NoteDraftRecord>? adopted = null)
+    /// <summary>Removes <paramref name="owner"/>'s draft and the adopted
+    /// drafts whose owners are not live windows now (<c>removeDraft</c>).</summary>
+    public static void Remove(string root, string path, string owner, IReadOnlyList<NoteDraftRecord>? adopted = null)
     {
         if (Store is not { } store) return;
+        var live = MainWindow.LiveDraftOwners(root, owner);
         lock (Gate)
         {
-            Pending.Remove(root + "\n" + path);
-            Chain(() => store.Remove(root, path, WindowId, adopted));
+            Pending.Remove(root + "\n" + path + "\n" + owner);
+            Chain(() => store.Remove(root, path, owner, adopted, live));
         }
     }
 
     /// <summary>Keeps the note's current draft for review under a new owner.</summary>
-    public static void Retire(string root, string path)
+    public static void Retire(string root, string path, string owner)
     {
         if (Store is not { } store) return;
         lock (Gate)
         {
-            Chain(() => store.Retire(root, path, WindowId));
+            Chain(() => store.Retire(root, path, owner));
         }
     }
 

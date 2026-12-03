@@ -277,19 +277,17 @@ internal sealed partial class SettingsWindow : Window
             panel.Children.Add(Caption("Open a vault to choose where its new notes go."));
             return;
         }
-        var stored = Zerus.Core.NoteOperations.StoredDefaultNoteFolder(vault.Root);
-        var options = new List<(string, string)> { ("", $"Automatic ({Zerus.Core.NoteOperations.DefaultNoteFolder(vault.Root)})") };
-        options.AddRange(vault.Folders.Select(folder => (folder, folder)));
-        if (stored is not null && !vault.Folders.Contains(stored))
-        {
-            options.Add((stored, stored + " (new folder)"));
-        }
+        // MacNewNoteSettingsView: the effective folder is selected among the
+        // vault's ordinary folders; there is no separate automatic choice.
+        var effective = Zerus.Core.NoteOperations.DefaultNoteFolder(vault.Root);
+        var options = Zerus.Core.NoteOperations.DefaultNoteFolderOptions(vault.Folders, effective);
+        static string Label(string folder) => folder.Replace("/", " / ", StringComparison.Ordinal);
         var box = new ComboBox { MinWidth = 240 };
-        foreach (var (value, label) in options)
+        foreach (var value in options)
         {
-            box.Items.Add(new ComboBoxItem { Content = label, Tag = value });
+            box.Items.Add(new ComboBoxItem { Content = Label(value), Tag = value });
         }
-        box.SelectedIndex = Math.Max(0, options.FindIndex(option => option.Item1 == (stored ?? "")));
+        box.SelectedIndex = options.IndexOf(effective);
         // The vault this page reads and writes; a write never goes to another one.
         panel.Children.Add(Caption("For the vault at " + vault.Root));
         var issue = Caption(_newNotesNotice ?? string.Empty);
@@ -315,7 +313,7 @@ internal sealed partial class SettingsWindow : Window
             }
             try
             {
-                Zerus.Core.NoteOperations.SetDefaultNoteFolder(vault.Root, value.Length == 0 ? null : value);
+                Zerus.Core.NoteOperations.SetDefaultNoteFolder(vault.Root, Zerus.Core.NoteOperations.CleanDefaultFolder(value));
                 saved = box.SelectedItem;
                 issue.Text = "Saved in this vault (.zerus/note-defaults.json), shared with your other devices.";
             }
@@ -325,7 +323,7 @@ internal sealed partial class SettingsWindow : Window
                 ShowSaved();
             }
         };
-        Row(panel, "Default folder", "Where New Note puts notes when no folder is selected. Automatic uses an Inbox folder if there is one, else Notes.", box);
+        Row(panel, "Default folder", "Choose the default folder for new notes. It is used in All Notes and other sections without a selected folder.", box);
 
         // MacNewNoteSettingsView: type a folder that may not exist yet.
         var typed = new TextBox { PlaceholderText = "Folder name, such as Notes or Work/Projects", MinWidth = 260 };
@@ -346,7 +344,7 @@ internal sealed partial class SettingsWindow : Window
                 var existing = box.Items.OfType<ComboBoxItem>().FirstOrDefault(item => item.Tag as string == folder);
                 if (existing is null)
                 {
-                    existing = new ComboBoxItem { Content = folder + " (new folder)", Tag = folder };
+                    existing = new ComboBoxItem { Content = Label(folder), Tag = folder };
                     box.Items.Add(existing);
                 }
                 saved = existing;

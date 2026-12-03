@@ -153,7 +153,6 @@ public static partial class SavedLinks
         }
         var changes = LinkFiles.Reads(notes, other => other.Path == path ? content : null);
         LinkFiles.Apply(root, changes, inventory, "Links or notes changed. Reload before updating this address.");
-        History.NoteHistory.RecordSave(root, path, expectedContent, content);
         return content;
     }
 

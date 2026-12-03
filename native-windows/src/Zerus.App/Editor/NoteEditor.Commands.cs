@@ -231,6 +231,10 @@ public sealed partial class NoteEditor
 
     internal string CodeLanguageAt(int index) => index < Blocks.Count ? CodeHighlight.FenceLanguage(Blocks[index].Prefix) : string.Empty;
 
+    /// <summary>The whole info string, which the code sheet edits and writes back
+    /// (<see cref="CodeLanguageAt"/> is only its first word, for labels and colours).</summary>
+    internal string CodeInfoAt(int index) => index < Blocks.Count ? Blocks[index].CodeLanguage : string.Empty;
+
     /// <summary>Scrolls to a table or code block and starts editing it.</summary>
     internal void EditBlock(int index)
     {
@@ -330,13 +334,23 @@ public sealed partial class NoteEditor
         {
             // Always the Zerus fragment (as the Mac writes its fragment type), so
             // pasting back into Zerus takes this Markdown, not the HTML below.
-            var fragment = ClipboardFragment.Create(session.Root, session.RelativePath, markdown);
+            // An external file's attachments come only from its project folder
+            // (NativeExternalProjectFiles.fragment); without one, none travel.
+            var fragment = session.IsExternal
+                ? Zerus.Core.Links.External.ExternalProjectClipboard.Fragment(session.Project, markdown)
+                : ClipboardFragment.Create(session.Root, session.RelativePath, markdown);
             if (!fragment.IncludesLocalResources)
             {
                 ReportProblem(ClipboardFragment.MissingAttachment);
                 return false;
             }
             package.SetData(ClipboardFragment.Format, fragment.ToJson());
+        }
+        catch (NoteOperationException error)
+        {
+            // A stored attachment's record or a project file is unavailable: the Mac refuses the copy.
+            ReportProblem(error.Message);
+            return false;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -451,7 +465,7 @@ public sealed partial class NoteEditor
             && ClipboardFragment.FromJson(json) is { } fragment)
         {
             if (!source && !fragment.IncludesLocalResources) throw new NoteOperationException(ClipboardFragment.MissingResources);
-            var imported = await Task.Run(() => fragment.Import(session.Root, session.RelativePath), cancel);
+            var imported = await Task.Run(() => ImportFragment(session, fragment), cancel);
             cancel.ThrowIfCancellationRequested();
             return imported;
         }
@@ -462,9 +476,11 @@ public sealed partial class NoteEditor
                 var html = await content.GetHtmlFormatAsync();
                 cancel.ThrowIfCancellationRequested();
                 var paste = await Task.Run(() => HtmlClipboard.Convert(html), cancel);
+                // An image that can't be loaded refuses the paste (NoteOperationException).
                 var fetched = await EditorClipboard.FetchImagesAsync(paste, cancel);
                 cancel.ThrowIfCancellationRequested();
-                var markdown = await Task.Run(() => HtmlClipboard.ImportImages(session.Root, paste, fetched), cancel);
+                var imagesFragment = HtmlClipboard.Fragment(paste, fetched);
+                var markdown = await Task.Run(() => ImportFragment(session, imagesFragment), cancel);
                 cancel.ThrowIfCancellationRequested();
                 return markdown;
             }
@@ -492,4 +508,12 @@ public sealed partial class NoteEditor
         }
         return null;
     }
+
+    /// <summary>A pasted fragment's files go to the vault (<see cref="ClipboardFragment.Import"/>)
+    /// or, for an external file, to its project folder; without a project
+    /// folder a paste that brings files is refused (MacMarkdown paste).</summary>
+    private static string ImportFragment(NoteSession session, ClipboardFragment fragment) =>
+        session.IsExternal
+            ? Zerus.Core.Links.External.ExternalProjectClipboard.Import(session.Project, fragment)
+            : fragment.Import(session.Root, session.RelativePath);
 }

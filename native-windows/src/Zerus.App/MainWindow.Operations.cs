@@ -15,7 +15,7 @@ public sealed partial class MainWindow
 
     private async Task NewNoteAsync()
     {
-        if (_library is not { } library || await NewInLinkCollectionAsync())
+        if (_library is not { } library || await NewInLinkCollectionAsync() || !await SaveBeforeCreatingAsync())
         {
             return;
         }
@@ -27,7 +27,7 @@ public sealed partial class MainWindow
             library.Replace(Vault.ReadNote(library.Root, created));
             // Smart collections other than All notes would not list the new note.
             RefreshSidebar(selected?.Kind is CollectionKind.Folder or CollectionKind.All ? null : "All");
-            SearchBox.Text = string.Empty;
+            ResetFiltersForNewNote();
             await SelectAndOpenAsync(created);
             if (!App.Automation)
             {
@@ -102,21 +102,7 @@ public sealed partial class MainWindow
             attach.Click += async (_, _) => await AttachFileAsync(session);
             menu.Items.Insert(0, attach);
             var images = new MenuFlyoutItem { Text = "Images…", Icon = new FontIcon { Glyph = "" } };
-            images.Click += async (_, _) =>
-            {
-                if (_library is not { } library) return;
-                await session.SaveAsync();
-                var window = new ImagesWindow(library.Root, session.RelativePath, async () =>
-                {
-                    if (!ReferenceEquals(session, _session)) return;
-                    await session.ReloadAsync();
-                    Editor.Reload();
-                    UpdateSaveStatus();
-                    NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
-                }) { Busy = BeginBusy };
-                if (App.Automation) window.AppWindow.Show(activateWindow: false);
-                else window.Activate();
-            };
+            images.Click += (_, _) => ShowImages(session);
             menu.Items.Insert(1, images);
             var history = new MenuFlyoutItem { Text = "Version History…", Icon = new FontIcon { Glyph = "" } };
             history.Click += (_, _) => ShowHistory(session);
@@ -275,21 +261,18 @@ public sealed partial class MainWindow
 
     private async Task DuplicateAsync(ScannedNote note)
     {
-        if (_library is not { } library)
+        if (_library is not { } library || !await SaveBeforeCreatingAsync())
         {
             return;
         }
         using var busy = BeginBusy();
-        if (_session is { } session && session.RelativePath == note.Path)
-        {
-            await session.SaveAsync();
-        }
         try
         {
             var created = await Task.Run(() => NoteOperations.DuplicateNote(library.Root, note.Path));
             library.Replace(await Task.Run(() => Vault.ReadNote(library.Root, created)));
             // A trashed note's copy is outside the Trash: show it in All notes (MacWorkspace.createNote).
             RefreshSidebar(selectKey: NoteOperations.IsTrashed(note.Path) ? "All" : null);
+            ResetFiltersForNewNote();
             await SelectAndOpenAsync(created);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or System.Text.DecoderFallbackException)
@@ -306,7 +289,10 @@ public sealed partial class MainWindow
     private async Task SyncFileNameToTitleAsync(string path, string openedTitle)
     {
         await Task.Delay(600);
-        if (_library is not { } library || _session?.RelativePath == path || library.Find(path) is not { } note
+        // MacWorkspace.syncFileNameToTitle: held back during bulk, folder and other vault work,
+        // and while the note keeps unsaved text.
+        if (WindowBusy || (_tabSessions.TryGetValue(path, out var kept) && kept.Session.HasUnsavedChanges)
+            || _library is not { } library || _session?.RelativePath == path || library.Find(path) is not { } note
             || !note.Content.Contains("zerus-id:", StringComparison.Ordinal))
         {
             return;
@@ -456,8 +442,8 @@ public sealed partial class MainWindow
     private async Task AttachFileAsync(NoteSession session)
     {
         if (_library is not { } library) return;
-        var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
-        var picked = await picker.PickSingleFileAsync();
+        // LinkUi's picker: ZERUS_TEST_PICK_FILE stands in for it under automation.
+        var picked = await Links.LinkUi.PickFileAsync(AppWindow.Id, "*");
         if (picked is null || !ReferenceEquals(session, _session)) return;
         using var busy = BeginBusy();
         await session.SaveAsync();
@@ -468,12 +454,12 @@ public sealed partial class MainWindow
         }
         try
         {
-            var name = NoteOperations.ImportName(Path.GetFileName(picked.Path));
+            var name = NoteOperations.ImportName(Path.GetFileName(picked));
             var path = session.AbsolutePath;
             var revision = session.Revision;
             await Task.Run(() =>
             {
-                var imported = NoteOperations.ImportAsset(library.Root, name, File.ReadAllBytes(picked.Path));
+                var imported = NoteOperations.ImportAsset(library.Root, name, File.ReadAllBytes(picked));
                 var content = VaultFiles.ReadText(path);
                 var updated = NoteOperations.AppendBlock(content, NoteOperations.AttachmentMarkdown(imported, name));
                 Zerus.Core.History.NoteHistory.SaveNote(library.Root, session.RelativePath, updated, revision);

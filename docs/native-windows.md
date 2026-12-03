@@ -418,7 +418,9 @@ The bundled CLI version shown in Settings › CLI & agents comes from
 
 The macOS app is the reference. Feature-by-feature status lives in
 [`docs/native-windows-parity.md`](native-windows-parity.md); keep it current
-as features land. Highlights so far: tabs and back/forward, Search Everything,
+as features land. Work in progress between sessions (the sixth-audit state,
+open decisions and next steps) is in
+[`docs/native-windows-handoff.md`](native-windows-handoff.md). Highlights so far: tabs and back/forward, Search Everything,
 the inspector (typed properties, outline, backlinks), Tasks, version history
 (shared with Mac and iPhone), folder operations, rename/move with link and
 relation maintenance, settings (appearance, palettes, typography, default
@@ -515,11 +517,23 @@ after the review. Automatic checkpoint-limit pruning during saves reads the
 same drafts: images they name are kept, and an unreadable draft keeps every
 history image. `ZERUS_TEST_SAVE_DELAY=<seconds>` lengthens autosave so an
 edit stays unsaved.
+The same read-only note tests the save-first rules: with its autosave failed,
+choosing another note or tab (UI Automation selection), New note, Duplicate,
+New note here and switching vaults are refused and the note stays open with
+its draft. A recovery draft is tested by writing one into the scratch
+`ZERUS_DEVICE_DIR`'s `Drafts` folder (the Mac format, with a `windowID` no
+live window uses) before opening its note with `ZERUS_TEST_TABS=note:<path>`:
+the status reads "Recovered draft — Save to keep" and the file stays
+unchanged until `ZERUS_TEST_FILE_COMMANDS=wait:<seconds>|save`. The same
+draft refuses Version History's restore and revision actions, folder property
+changes, Repair relations and Prepare note metadata, and keeps the files it
+names when Trash is emptied or an image is removed.
 Editor actions: `ZERUS_TEST_EDITOR=<verb>|<args>` runs one action
 `ZERUS_TEST_EDITOR_DELAY` seconds (default 1.5) after the note named by
 `ZERUS_TEST_EDITOR_NOTE` (a vault path, optional) opens, and appends its
 results to `ZERUS_TEST_EDITOR_REPORT` (`Editor/NoteEditor.TestEdit.cs`,
-`Editor/NoteEditor.SourceHooks.cs`; CR and LF are written as ``/`
+`Editor/NoteEditor.SourceHooks.cs`; CR and LF are written as `
+`/`
 `).
 Source mode, typed shortcuts and the pickers have their own verbs, none of
 which touch the clipboard: `source|<command>[,<command>…]|<needle>[|caret]`

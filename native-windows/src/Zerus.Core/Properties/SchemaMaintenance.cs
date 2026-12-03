@@ -462,11 +462,16 @@ public static class SchemaMaintenance
     /// <summary><c>applyRelationChanges</c>: refuses when notes were added,
     /// moved or renamed since the review, then writes every reviewed file in
     /// one <see cref="VaultTransaction"/> (each compared with its reviewed
-    /// bytes first; unchanged entries are only checked).</summary>
-    public static void Apply(SchemaReview review) => Apply(review.Snapshot, review.Changes);
+    /// bytes first; unchanged entries are only checked). With
+    /// <paramref name="drafts"/>, a note it rewrites that has a retained
+    /// recovery draft refuses the change (<c>applyMacSchemaMaintenance</c>).</summary>
+    public static void Apply(SchemaReview review, Recovery.NoteDrafts? drafts = null) => Apply(review.Snapshot, review.Changes, drafts);
 
-    public static void Apply(SchemaSnapshot snapshot, IReadOnlyList<VaultFileChange> changes)
+    public static void Apply(SchemaSnapshot snapshot, IReadOnlyList<VaultFileChange> changes, Recovery.NoteDrafts? drafts = null)
     {
+        var notePaths = changes.Where(change => change.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).Select(change => change.Path).ToList();
+        void Retained() => Recovery.NoteDraftGuards.Refuse(drafts, snapshot.Root, notePaths, Recovery.NoteDraftGuards.FolderDefinitions);
+        Retained();
         var current = NoteMoves.Snapshot(snapshot.Root, Vault.Scan(snapshot.Root, (_, _) => { }));
         static HashSet<(string, string, string?)> Identities(IEnumerable<AppleNote> notes) =>
             notes.Select(note => (note.Path, note.Title, note.StableId)).ToHashSet();
@@ -477,6 +482,6 @@ public static class SchemaMaintenance
         VaultTransaction.ApplyRecordingHistory(snapshot.Root, changes.Select(change => new FileChange(
             change.Path,
             change.Before is null ? null : NoteEdit.Utf8.GetBytes(change.Before),
-            change.After is null ? null : NoteEdit.Utf8.GetBytes(change.After))).ToList());
+            change.After is null ? null : NoteEdit.Utf8.GetBytes(change.After))).ToList(), Retained);
     }
 }

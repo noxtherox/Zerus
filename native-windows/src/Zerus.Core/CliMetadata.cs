@@ -76,7 +76,7 @@ public static class CliMetadata
             inputs.Add(new MigrationNoteInput(path, content, LegacyPinned: false, LegacyArchived: false));
             files.Add(new FileChange(path, bytes, bytes));
         }
-        var plan = Metadata.PlanVaultMetadataMigration(inputs);
+        var plan = Metadata.PlanVaultMetadataMigration(inputs, tidyFlags: true);
         issues.AddRange(plan.Issues.Select(issue => issue.Path + ": " + issue.Message
             + (issue.RelatedPaths.Count > 0 ? " (" + string.Join(", ", issue.RelatedPaths) + ")" : string.Empty)));
         var notes = new List<CliMetadataNoteChange>();

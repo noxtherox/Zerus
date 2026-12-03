@@ -265,7 +265,8 @@ public sealed partial class MarkdownTable
     /// escaped pipe becomes a literal pipe in the cell.</summary>
     public static List<string> SplitRow(string line)
     {
-        line = line.Trim(' ', '\t');
+        // trimmingCharacters(in: .whitespaces): tabs and every space separator (Zs), NBSP included.
+        line = AppleText.TrimWhitespace(line);
         var cells = new List<string>();
         var cell = new StringBuilder();
         var slashes = 0;
@@ -289,7 +290,7 @@ public sealed partial class MarkdownTable
         cells.Add(cell.ToString());
         if (line.StartsWith('|')) cells.RemoveAt(0);
         if (endedWithPipe) cells.RemoveAt(cells.Count - 1);
-        return cells.Select(value => value.Trim(' ', '\t')).ToList();
+        return cells.Select(AppleText.TrimWhitespace).ToList();
     }
 
     public static string EscapePipes(string value)
@@ -305,8 +306,15 @@ public sealed partial class MarkdownTable
         return output.ToString();
     }
 
+    /// <summary>The Mac's refusal for a spreadsheet selection whose quoted cell
+    /// never closes (MacTableClipboard.spreadsheet).</summary>
+    public const string UnfinishedQuotedCell = "The spreadsheet selection has an unfinished quoted cell. Copy it again or use Paste and Match Style.";
+
     /// <summary>Spreadsheet (tab-separated) clipboard text as a table, with
-    /// Markdown escaped (MarkdownTable.spreadsheet); null when not tabular.</summary>
+    /// Markdown escaped and a line break inside a cell written as <c>&lt;br&gt;</c>
+    /// (MacTableClipboard.spreadsheet over MacMarkdown.tableCellMarkdown); null
+    /// when not tabular. An unfinished quoted cell throws a
+    /// <see cref="NoteOperationException"/> with the Mac's message.</summary>
     public static MarkdownTable? Spreadsheet(string source)
     {
         if (!source.Contains('\t', StringComparison.Ordinal)) return null;
@@ -317,7 +325,7 @@ public sealed partial class MarkdownTable
         var quoted = false;
         void FinishCell()
         {
-            row.Add(SpreadsheetEscape().Replace(cell.ToString().Replace('\n', ' '), @"\$1"));
+            row.Add(string.Join("<br>", cell.ToString().Split(['\n', '\u2028', '\u2029']).Select(line => SpreadsheetEscape().Replace(line, @"\$1"))));
             cell.Clear();
         }
         for (var index = 0; index < text.Length; index++)
@@ -349,7 +357,7 @@ public sealed partial class MarkdownTable
                 cell.Append(c);
             }
         }
-        if (quoted) return null;
+        if (quoted) throw new NoteOperationException(UnfinishedQuotedCell);
         if (cell.Length > 0 || row.Count > 0 || !text.EndsWith('\n'))
         {
             FinishCell();

@@ -10,8 +10,8 @@ namespace Zerus.App;
 /// External notes in Search Everything (macOS MacSearchModel external pass,
 /// <c>NativeExternalSearchRecord</c>): after the vault index is ready, every
 /// tracked Markdown file (or its kept recovery draft) is read in the
-/// background and indexed as "External notes"; a result opens it in the
-/// External Notes view.
+/// background and indexed as "External notes"; a result opens it over the
+/// search panel (MainWindow.SearchExternalEditor.cs).
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -79,20 +79,5 @@ public sealed partial class MainWindow
                 App.Log(error);
             }
         }, TaskScheduler.Default);
-    }
-
-    /// <summary>Shows the External Notes view with the result's file open.</summary>
-    private async Task ShowExternalHitAsync(string id)
-    {
-        if (!Guid.TryParse(id, out var entry)) return;
-        if (FolderList.ItemsSource is BindableItems folders && folders.OfType<FolderItem>().FirstOrDefault(item => item.Kind == CollectionKind.External) is { } row)
-        {
-            FolderList.SelectedItem = row;
-        }
-        else
-        {
-            ShowSpecialView(CollectionKind.External);
-        }
-        if (SpecialHost.Content is ExternalNotesView view) await view.ShowAsync(entry);
     }
 }

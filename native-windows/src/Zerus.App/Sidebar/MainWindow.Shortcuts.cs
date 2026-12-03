@@ -29,6 +29,8 @@ public sealed partial class MainWindow
         }
         if (_specialRoot != library.Root)
         {
+            // A dropped view saves its open file (or keeps its draft) and releases it.
+            foreach (var external in _specialViews.Values.OfType<Links.ExternalNotesView>()) Links.LinkUi.Fire(external.CloseAsync());
             _specialViews.Clear();
             _specialRoot = library.Root;
         }

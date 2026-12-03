@@ -137,11 +137,13 @@ public sealed partial class MainWindow
             };
             content.KeyboardAccelerators.Add(accelerator);
         }
-        Activated += (_, _) =>
+        Activated += (_, args) =>
         {
             SettingsWindow.CurrentNotePath = () => _session?.RelativePath;
             // Vault panes follow the active window, not only the one whose gear was clicked.
             SettingsWindow.Vault = () => _library is { } library ? (library.Root, library.FolderPaths()) : null;
+            // MacFileHubPane re-checks its document when the app becomes active.
+            if (args.WindowActivationState != Microsoft.UI.Xaml.WindowActivationState.Deactivated) _ = CheckDocumentPaneAsync();
         };
 
         NoteList.KeyDown += (_, e) =>
@@ -441,7 +443,7 @@ public sealed partial class MainWindow
     {
         for (var wait = 0; wait < 50 && _session is null; wait++) await Task.Delay(200);
         if (_library is not { } library || _session is not { } session) return;
-        new ImagesWindow(library.Root, session.RelativePath, () => Task.CompletedTask).AppWindow.Show(activateWindow: false);
+        ShowImages(session);
     }
 
     private void RunBulkTestHook()

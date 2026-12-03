@@ -91,14 +91,9 @@ public sealed partial class MainWindow
         }
         _closingAfterSave = true;
         await CloseSessionAsync();
-        foreach (var view in _specialViews.Values.ToList())
+        foreach (var external in ExternalEditors().ToList())
         {
-            var close = view switch
-            {
-                Links.ExternalNotesView external => external.CloseAsync(),
-                _ => null,
-            };
-            if (close is not null) await close;
+            await external.CloseAsync();
         }
         PruneTabSessions(all: true);
         // MacNoteRecoveryStore.waitForCheckpoints: queued recovery drafts reach
@@ -116,7 +111,7 @@ public sealed partial class MainWindow
         {
             await session.SaveAsync();
         }
-        foreach (var external in _specialViews.Values.OfType<Links.ExternalNotesView>().ToList())
+        foreach (var external in ExternalEditors().ToList())
         {
             if (await external.PrepareToCloseAsync() is { } kept)
             {

@@ -66,9 +66,10 @@ public sealed class Block
     /// heading's <see cref="Text"/> is the line(s) above it.</summary>
     public string? Underline { get; private set; }
 
-    /// <summary>For a fenced code block nested in a list item (its fence
-    /// indented four or more columns), the indentation removed from each code
-    /// line in <see cref="Text"/> and written back before it; null otherwise.</summary>
+    /// <summary>For a fenced code block or table nested in a list item, the
+    /// item's content column (MacListCards continuation): an edited block is
+    /// written with it before every line, its fences and empty lines included.
+    /// <see cref="Text"/> holds the lines without the item's indentation. Null otherwise.</summary>
     public string? ContentIndent { get; private set; }
 
     /// <summary>The block-quote markers (<c>&gt; </c>, <c>&gt; &gt; </c> …) of a
@@ -104,8 +105,54 @@ public sealed class Block
         ? Prefix[(heading.Index + 1)..]
         : string.Empty;
 
-    /// <summary>Leading indentation width in columns (tabs count as 4).</summary>
-    public int Indent => IndentWidth(LeadingWhitespace(Prefix));
+    /// <summary>Leading indentation width in columns (tabs count as 4). A
+    /// table inside a list item is indented by its <see cref="ContentIndent"/>.</summary>
+    public int Indent => Kind == BlockKind.Table && ContentIndent is not null ? IndentWidth(ContentIndent) : IndentWidth(LeadingWhitespace(Prefix));
+
+    /// <summary>
+    /// The ordinal shown for a numbered item when it differs from the one in
+    /// the file (MacMarkdown.normalizingOrderedLists): numbering is
+    /// presentation only, and the saved Markdown keeps each item's marker as
+    /// written (sourceOrderedLists). Null when the file's marker is shown.
+    /// </summary>
+    public string? DisplayMarker { get; internal set; }
+
+    /// <summary>The list marker as shown: <see cref="DisplayMarker"/> or <see cref="ListMarker"/>.</summary>
+    public string ShownMarker => DisplayMarker ?? ListMarker;
+
+    /// <summary>The shown number of an ordered item, else 0.</summary>
+    internal int ShownNumber => DisplayMarker is { } shown
+        ? int.Parse(shown.TrimEnd('.', ')'), System.Globalization.CultureInfo.InvariantCulture)
+        : Number;
+
+    /// <summary>MacBlockPrefix.listPadding: the marker and all the spacing after
+    /// it (<c>1.  </c> is 4); 2 when no spacing follows. A child nested by Tab
+    /// starts at the item's indentation plus this.</summary>
+    internal int ListPadding
+    {
+        get
+        {
+            var trimmed = ListPrefix.TrimStart(' ', '\t');
+            var marker = ListMarker;
+            var spacing = trimmed[marker.Length..].TakeWhile(c => c is ' ' or '\t').Count();
+            return spacing == 0 ? 2 : marker.Length + spacing;
+        }
+    }
+
+    /// <summary>MacListCards: the column a list item's content (and so a code
+    /// block or table inside it) starts at: its indentation, marker and 1–4
+    /// spaces (1 when more follow or the item is empty).</summary>
+    internal int ContentColumn
+    {
+        get
+        {
+            var trimmed = ListPrefix.TrimStart(' ', '\t');
+            var marker = ListMarker;
+            var spacing = trimmed[marker.Length..].TakeWhile(c => c is ' ' or '\t').Count();
+            var followed = marker.Length + spacing < trimmed.Length || Text.Length > 0 || ItemHeadingMarker.Length > 0;
+            return Indent + marker.Length + (spacing is >= 1 and <= 4 && followed ? spacing : 1);
+        }
+    }
 
     public bool IsChecked => Kind == BlockKind.Task && MarkdownBlocks.TaskBox().Match(Prefix) is { Success: true } box && box.Groups[1].Value is "x" or "X";
 
@@ -126,10 +173,18 @@ public sealed class Block
         ? int.Parse(ListMarker.TrimEnd('.', ')'), System.Globalization.CultureInfo.InvariantCulture)
         : 0;
 
-    /// <summary>Code fence info string (language), else empty.</summary>
-    public string CodeLanguage => Kind == BlockKind.Code
-        ? Prefix.TrimEnd('\r', '\n').TrimStart(' ').TrimStart('`', '~').Trim()
-        : string.Empty;
+    /// <summary>The complete info string of a fenced code block (<c>python title="a.py"</c>,
+    /// <c>{r}</c>), as the code sheet edits it (FencedCode.info); else empty.</summary>
+    public string CodeLanguage
+    {
+        get
+        {
+            if (Kind != BlockKind.Code || CodeIndent is not null) return string.Empty;
+            var line = Prefix.TrimEnd('\r', '\n').TrimStart(' ', '\t');
+            // Only the fence's own run: a tilde fence's info string may start with a backtick.
+            return line.Length == 0 ? string.Empty : line.TrimStart(line[0]).Trim(' ', '\t');
+        }
+    }
 
     public string Source => Original ?? Render();
 
@@ -150,7 +205,7 @@ public sealed class Block
             + (Text.Length > 0 ? CodeLines() + (ClosingFence is null ? string.Empty : InnerNewline) : string.Empty)
             + (ClosingFence ?? string.Empty)
             + Ending,
-        BlockKind.Table => Lines() + Ending,
+        BlockKind.Table => CardLines() + Ending,
         // A setext heading keeps its underline (MacMarkdown setext headings).
         BlockKind.Heading when Underline is not null => Prefix + Lines() + InnerNewline + Underline + Ending,
         // Paragraph text may span source lines (soft and hard line breaks).
@@ -160,9 +215,14 @@ public sealed class Block
     private string Lines() => Text.Replace("\n", InnerNewline, StringComparison.Ordinal);
 
     /// <summary>Code lines, each re-indented into its list item when nested.</summary>
-    private string CodeLines() => ContentIndent is null
+    private string CodeLines() => CardLines();
+
+    /// <summary>The lines of a code block or table, each written with its list
+    /// item's continuation indentation when nested (MacListCardSource.spelling:
+    /// empty lines too).</summary>
+    private string CardLines() => ContentIndent is null
         ? Lines()
-        : string.Join(InnerNewline, Text.Split('\n').Select(line => line.Length == 0 ? line : ContentIndent + line));
+        : string.Join(InnerNewline, Text.Split('\n').Select(line => ContentIndent + line));
 
     /// <summary>MacIndentedCode.markdown: each line re-indented; a body whose
     /// first or last line is blank can't be indented code and becomes fenced.</summary>
@@ -212,6 +272,28 @@ public sealed class Block
         Original = null;
     }
 
+    /// <summary>Moves a table nested in a list item by <paramref name="delta"/> columns.</summary>
+    internal void ShiftTable(int delta)
+    {
+        if (Kind != BlockKind.Table || ContentIndent is null || delta == 0) return;
+        ContentIndent = new string(' ', Math.Max(0, IndentWidth(ContentIndent) + delta));
+        Original = null;
+    }
+
+    /// <summary>A code block or table owned by a list item, moved to the left
+    /// margin (its item became text, MacListCardPlacement with no head).</summary>
+    internal void Unnest()
+    {
+        if (ContentIndent is null) return;
+        if (Kind == BlockKind.Code)
+        {
+            Prefix = Prefix.TrimStart(' ', '\t');
+            if (ClosingFence is not null) ClosingFence = ClosingFence.TrimStart(' ', '\t');
+        }
+        ContentIndent = null;
+        Original = null;
+    }
+
     /// <summary>A line with its leading whitespace widened or narrowed by
     /// <paramref name="delta"/> columns (written as spaces).</summary>
     internal static string Shifted(string line, int delta)
@@ -237,8 +319,8 @@ public sealed class Block
     internal static Block IndentedCode(string indent, string text, string ending, string innerNewline, string original) =>
         new(BlockKind.Code, string.Empty, text, ending, original) { CodeIndent = indent, InnerNewline = innerNewline };
 
-    internal static Block Table(string text, string ending, string innerNewline, string? original) =>
-        new(BlockKind.Table, string.Empty, text, ending, original) { InnerNewline = innerNewline };
+    internal static Block Table(string text, string ending, string innerNewline, string? original, string? contentIndent = null) =>
+        new(BlockKind.Table, string.Empty, text, ending, original) { InnerNewline = innerNewline, ContentIndent = contentIndent };
 
     internal static string LeadingWhitespace(string value) => value[..(value.Length - value.TrimStart(' ', '\t').Length)];
 
@@ -333,8 +415,10 @@ public static partial class MarkdownBlocks
             }
             if (TableStart(lines, index))
             {
-                index = ParseTable(lines, index, index, blocks);
-                listContext = false;
+                // A table indented into a list item belongs to it (MacListCards).
+                var owner = listContext ? CardColumn(blocks, Block.IndentWidth(Block.LeadingWhitespace(line))) : null;
+                index = ParseTable(lines, index, index, blocks, owner);
+                listContext = owner is not null;
                 continue;
             }
             if (MarkdownTable.WidthComment(line) is not null)
@@ -352,7 +436,8 @@ public static partial class MarkdownBlocks
             if (listContext && CodeIndentOf(line) is not null && NestedFenceOpen().Match(line) is { Success: true } nested
                 && !(nested.Groups[2].Value[0] == '`' && nested.Groups[3].Value.Contains('`', StringComparison.Ordinal)))
             {
-                index = ParseFence(lines, index, nested, blocks, nested.Groups[1].Value);
+                index = ParseFence(lines, index, nested, blocks, nested.Groups[1].Value,
+                    CardColumn(blocks, Block.IndentWidth(nested.Groups[1].Value)));
                 continue;
             }
             if (!listContext && CodeIndentOf(line) is { } indent && (blocks.Count == 0 || blocks[^1].Kind is BlockKind.Blank or BlockKind.Heading or BlockKind.Rule))
@@ -585,11 +670,15 @@ public static partial class MarkdownBlocks
     /// (a fence in a list item) the code lines lose that indentation, the
     /// closing fence may be indented up to three more columns, and a less
     /// indented line ends the item and so the code.</summary>
-    private static int ParseFence(List<(string Line, string Ending)> lines, int start, Match fence, List<Block> blocks, string? contentIndent = null)
+    private static int ParseFence(List<(string Line, string Ending)> lines, int start, Match fence, List<Block> blocks, string? contentIndent = null, string? cardIndent = null)
     {
         var marker = fence.Groups[2].Value;
         var (opening, openingEnding) = lines[start];
         var original = new StringBuilder(opening).Append(openingEnding);
+        // Nested in a list item, an edited block is written at the item's
+        // content column on every line, fences included (MacListCardSource.spelling).
+        var card = contentIndent is null ? null : cardIndent ?? contentIndent;
+        if (card is not null) opening = card + opening.TrimStart(' ', '\t');
         var inner = new List<string>();
         var innerNewline = openingEnding.Length > 0 ? openingEnding : "\n";
         var width = contentIndent is null ? 0 : Block.IndentWidth(contentIndent);
@@ -603,15 +692,15 @@ public static partial class MarkdownBlocks
                 && trimmed.TrimEnd(' ', '\t').All(c => c == marker[0]))
             {
                 original.Append(line).Append(ending);
-                blocks.Add(Block.Code(opening, openingEnding, string.Join('\n', inner), line, ending, innerNewline, original.ToString(), contentIndent));
+                blocks.Add(Block.Code(opening, openingEnding, string.Join('\n', inner), card is null ? line : card + line.TrimStart(' ', '\t'), ending, innerNewline, original.ToString(), card));
                 return index + 1;
             }
             if (contentIndent is not null && trimmed.Length > 0 && Block.IndentWidth(lead) < width)
             {
                 // The list item ended: the code ends unterminated before this line.
                 blocks.Add(inner.Count == 0
-                    ? Block.Code(opening, string.Empty, string.Empty, null, openingEnding, innerNewline, original.ToString(), contentIndent)
-                    : Block.Code(opening, openingEnding, string.Join('\n', inner), null, lines[index - 1].Ending, innerNewline, original.ToString(), contentIndent));
+                    ? Block.Code(opening, string.Empty, string.Empty, null, openingEnding, innerNewline, original.ToString(), card)
+                    : Block.Code(opening, openingEnding, string.Join('\n', inner), null, lines[index - 1].Ending, innerNewline, original.ToString(), card));
                 return index;
             }
             original.Append(line).Append(ending);
@@ -623,11 +712,11 @@ public static partial class MarkdownBlocks
         var text = string.Join('\n', inner);
         if (start + 1 >= lines.Count)
         {
-            blocks.Add(Block.Code(opening, string.Empty, string.Empty, null, openingEnding, innerNewline, original.ToString(), contentIndent));
+            blocks.Add(Block.Code(opening, string.Empty, string.Empty, null, openingEnding, innerNewline, original.ToString(), card));
         }
         else
         {
-            blocks.Add(Block.Code(opening, openingEnding, text, null, lastEnding, innerNewline, original.ToString(), contentIndent));
+            blocks.Add(Block.Code(opening, openingEnding, text, null, lastEnding, innerNewline, original.ToString(), card));
         }
         return lines.Count;
     }
@@ -647,11 +736,32 @@ public static partial class MarkdownBlocks
         return line[index..];
     }
 
-    private static int ParseTable(List<(string Line, string Ending)> lines, int start, int header, List<Block> blocks)
+    /// <summary>The content column (as spaces) of the list item that owns a
+    /// code block or table indented <paramref name="width"/> columns: the
+    /// nearest item above whose content starts at or before it (MacListCards).
+    /// Null when no item does.</summary>
+    private static string? CardColumn(List<Block> blocks, int width)
+    {
+        for (var index = blocks.Count - 1; index >= 0; index--)
+        {
+            var block = blocks[index];
+            if (block.Quote.Length > 0) return null;
+            if (block.IsListItem)
+            {
+                if (block.ContentColumn <= width) return new string(' ', block.ContentColumn);
+                continue;
+            }
+            if (block.Kind != BlockKind.Blank && block.Indent == 0) return null;
+        }
+        return null;
+    }
+
+    private static int ParseTable(List<(string Line, string Ending)> lines, int start, int header, List<Block> blocks, string? contentIndent = null)
     {
         var original = new StringBuilder();
         var rows = new List<string>();
         var innerNewline = "\n";
+        var width = contentIndent?.Length ?? 0;
         // A web-editor width comment and the blank lines after it belong to the table.
         for (var marker = start; marker < header; marker++)
         {
@@ -660,36 +770,38 @@ public static partial class MarkdownBlocks
             if (lines[marker].Ending.Length > 0) innerNewline = lines[marker].Ending;
         }
         var index = header;
-        while (index < lines.Count && lines[index].Line.Contains('|', StringComparison.Ordinal) && lines[index].Line.Trim().Length > 0)
+        while (index < lines.Count && lines[index].Line.Contains('|', StringComparison.Ordinal) && lines[index].Line.Trim().Length > 0
+            // A row less indented than the item's content ends the item and the table.
+            && (width == 0 || Block.IndentWidth(Block.LeadingWhitespace(lines[index].Line)) >= width))
         {
             var (line, ending) = lines[index];
             original.Append(line).Append(ending);
-            rows.Add(line);
+            rows.Add(StripColumns(line, width));
             if (index + 1 < lines.Count && ending.Length > 0) innerNewline = ending;
             index++;
         }
-        blocks.Add(Block.Table(string.Join('\n', rows), lines[index - 1].Ending, innerNewline, original.ToString()));
+        blocks.Add(Block.Table(string.Join('\n', rows), lines[index - 1].Ending, innerNewline, original.ToString(), contentIndent));
         return index;
     }
 
-    /// <summary>Lines with their exact endings. A final line without a newline
-    /// has an empty ending; an empty body has no lines.</summary>
+    /// <summary>Lines with their exact endings: LF, CRLF or a bare CR
+    /// (MacMarkdownLines, as CommonMark reads them). A final line without a
+    /// newline has an empty ending; an empty body has no lines.</summary>
     internal static List<(string Line, string Ending)> SplitLines(string body)
     {
         var lines = new List<(string, string)>();
         var start = 0;
         while (start < body.Length)
         {
-            var newline = body.IndexOf('\n', start);
+            var newline = body.IndexOfAny(['\n', '\r'], start);
             if (newline < 0)
             {
                 lines.Add((body[start..], string.Empty));
                 break;
             }
-            var hasReturn = newline > start && body[newline - 1] == '\r';
-            var lineEnd = hasReturn ? newline - 1 : newline;
-            lines.Add((body[start..lineEnd], hasReturn ? "\r\n" : "\n"));
-            start = newline + 1;
+            var ending = body[newline] == '\n' ? "\n" : newline + 1 < body.Length && body[newline + 1] == '\n' ? "\r\n" : "\r";
+            lines.Add((body[start..newline], ending));
+            start = newline + ending.Length;
         }
         return lines;
     }

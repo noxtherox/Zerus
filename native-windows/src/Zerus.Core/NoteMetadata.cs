@@ -298,12 +298,15 @@ public static class Metadata
     /// <summary>Plans the hidden metadata changes for one note without writing
     /// anything. Existing valid IDs and explicit metadata win. Legacy
     /// pinned/archive state is only added when the corresponding reserved key
-    /// is absent. Archived notes are never migrated as pinned.</summary>
+    /// is absent. Archived notes are never migrated as pinned. With
+    /// <paramref name="tidyFlags"/> (CLI setup), <c>zerus-pinned</c> and
+    /// <c>zerus-archived</c> are rewritten as plain <c>true</c>/<c>false</c>.</summary>
     public static MetadataMigrationPlan PlanNoteMetadataMigration(
         string content,
         Guid generatedId,
         bool legacyPinned,
-        bool legacyArchived)
+        bool legacyArchived,
+        bool tidyFlags = false)
     {
         var (renamedContent, legacyKeysRenamed) = RenameLegacyMetadataKeys(content);
         var current = ReadNoteMetadata(renamedContent);
@@ -328,6 +331,10 @@ public static class Metadata
         }
 
         var nextContent = AppendMetadataLines(renamedContent, lines);
+        if (tidyFlags)
+        {
+            nextContent = TidyFlags(nextContent);
+        }
         return new MetadataMigrationPlan(
             BeforeRevision: ContentRevision(content),
             AfterRevision: ContentRevision(nextContent),
@@ -338,10 +345,32 @@ public static class Metadata
             LegacyKeysRenamed: legacyKeysRenamed);
     }
 
+    /// <summary>MacCLISetup <c>cliMetadataReview</c>: each present
+    /// <c>zerus-pinned</c>/<c>zerus-archived</c> value (true, false or empty,
+    /// any case or quoting) is written as a plain checkbox value.</summary>
+    private static string TidyFlags(string content)
+    {
+        foreach (var key in new[] { ZerusPinnedKey, ZerusArchivedKey })
+        {
+            var current = new AppleFrontmatter(content);
+            if (current.Entry(key) is not { Value: { } value })
+            {
+                continue;
+            }
+            var text = value.Display.ToLowerInvariant();
+            if (text is not ("true" or "false" or ""))
+            {
+                throw new MetadataException(MetadataErrorKind.InvalidBoolean, key);
+            }
+            content = current.Setting(key, new AppleValue(AppleValueKind.Checkbox, text == "true" ? "true" : "false", []));
+        }
+        return content;
+    }
+
     /// <summary>Builds a vault-wide preview. It does not write files and marks
     /// the plan as blocked when malformed or duplicate reserved metadata needs
     /// review.</summary>
-    public static VaultMetadataMigrationPlan PlanVaultMetadataMigration(IReadOnlyList<MigrationNoteInput> notes)
+    public static VaultMetadataMigrationPlan PlanVaultMetadataMigration(IReadOnlyList<MigrationNoteInput> notes, bool tidyFlags = false)
     {
         var result = new VaultMetadataMigrationPlan();
         result.Summary.NotesScanned = notes.Count;
@@ -352,7 +381,8 @@ public static class Metadata
             MetadataMigrationPlan plan;
             try
             {
-                plan = PlanNoteMetadataMigration(note.Content, Guid.CreateVersion7(), note.LegacyPinned, note.LegacyArchived);
+                // Random (version 4) IDs, like the Apple apps' UUID().
+                plan = PlanNoteMetadataMigration(note.Content, Guid.NewGuid(), note.LegacyPinned, note.LegacyArchived, tidyFlags);
             }
             catch (MetadataException error)
             {

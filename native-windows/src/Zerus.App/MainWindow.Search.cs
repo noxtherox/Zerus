@@ -239,15 +239,18 @@ public sealed partial class MainWindow
         _recents.Visited(hit.Item.Id);
         _tabs.SearchRecents = [.. _recents.Items];
         SaveTabs();
+        if (hit.Item.Target == SearchTarget.External)
+        {
+            // Opens over the search panel (MacSearchView's external editor sheet).
+            LinkUi.Fire(ShowExternalHitAsync(hit.Item.TargetId));
+            return;
+        }
         CloseSearch();
         if (TryOpenLinkHit(hit)) return;
         switch (hit.Item.Target)
         {
             case SearchTarget.Note:
                 LinkUi.Fire(OpenSearchNoteAsync(hit.Item));
-                break;
-            case SearchTarget.External:
-                LinkUi.Fire(ShowExternalHitAsync(hit.Item.TargetId));
                 break;
             case SearchTarget.Task:
                 LinkUi.Fire(OpenSearchTaskAsync(hit.Item.TargetId));

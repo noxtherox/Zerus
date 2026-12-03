@@ -15,7 +15,8 @@ namespace Zerus.App;
 public sealed partial class MainWindow
 {
     /// <summary>The External Notes view on screen, if any.</summary>
-    private FrameworkElement? ShownSpecialView => SpecialHost.Visibility == Visibility.Visible ? SpecialHost.Content as FrameworkElement : null;
+    private FrameworkElement? ShownSpecialView =>
+        ShownSearchExternal ?? (SpecialHost.Visibility == Visibility.Visible ? SpecialHost.Content as FrameworkElement : null);
 
     /// <summary>The note list and editor are hidden behind another view.</summary>
     private bool EditorHidden =>

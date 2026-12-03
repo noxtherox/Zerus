@@ -75,13 +75,15 @@ public sealed partial class NoteSession : IDisposable
     /// <summary>Raised on the UI thread after a successful write, with the saved note.</summary>
     public event EventHandler<ScannedNote>? Saved;
 
-    /// <summary>Reads the note fresh from disk (the scan may be stale).</summary>
-    public static async Task<NoteSession> OpenAsync(string root, string relativePath, DispatcherQueue dispatcher)
+    /// <summary>Reads the note fresh from disk (the scan may be stale).
+    /// <paramref name="draftOwner"/> is the opening window's recovery-draft owner.</summary>
+    public static async Task<NoteSession> OpenAsync(string root, string relativePath, DispatcherQueue dispatcher, string? draftOwner = null)
     {
         var absolute = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
         var content = await VaultFiles.ReadTextAsync(absolute).ConfigureAwait(true);
         var session = new NoteSession(root, relativePath, absolute, content, dispatcher);
         session.AdoptSavedLinkView();
+        session.UseDraftOwner(draftOwner);
         await session.ResumeDraftAsync().ConfigureAwait(true);
         return session;
     }
@@ -91,6 +93,9 @@ public sealed partial class NoteSession : IDisposable
     {
         // A note in the Trash is read-only (MacWorkspaceView editable: !note.trashed).
         if (ReadOnly) return;
+        // An edit to a recovered draft saves like any other edit.
+        RecoveredUnsaved = false;
+        if (IsExternal) RaiseExternalEdited();
         if (State == SaveState.Conflict)
         {
             // Retained text keeps its recovery draft current; a new edit also
@@ -161,6 +166,7 @@ public sealed partial class NoteSession : IDisposable
                 _savedContent = content;
                 _savedEditor = edited;
                 LastError = null;
+                RecoveredUnsaved = false;
                 SetState(HasUnsavedChanges ? SaveState.Pending : SaveState.Saved);
                 TrackDraft();
                 if (State == SaveState.Pending)
@@ -205,7 +211,8 @@ public sealed partial class NoteSession : IDisposable
         LastError = null;
         ClearRetained();
         SetState(SaveState.Saved);
-        if (keepDraft && KeepsDrafts) NoteDraftQueue.Retire(Root, RelativePath);
+        RecoveredUnsaved = false;
+        if (keepDraft && KeepsDrafts) NoteDraftQueue.Retire(Root, RelativePath, DraftOwner);
         else TrackDraft();
     }
 

@@ -225,6 +225,11 @@ internal sealed class CleanupHistory
     public required byte[]? Settings { get; init; }
     public required IReadOnlyList<string> Problems { get; init; }
 
+    /// <summary>This PC's recovery draft files when the snapshot was taken
+    /// (<c>localDrafts</c>): they count as references, and a change to them
+    /// refuses the reviewed cleanup.</summary>
+    public IReadOnlyDictionary<string, byte[]> LocalDrafts { get; init; } = new Dictionary<string, byte[]>();
+
     /// <summary><c>historyMaintenanceSnapshot(includeVersions:)</c>.
     /// <paramref name="recordFilter"/> limits which records are read (the
     /// note-trash snapshot reads only the deleted notes' records).</summary>
@@ -259,7 +264,7 @@ internal sealed class CleanupHistory
                     }
                 }
             }
-            return new CleanupHistory { Root = root, Inventory = inventory, Notes = notes.Bytes, Records = records, Metadata = meta, Settings = settings, Problems = problems };
+            return new CleanupHistory { Root = root, Inventory = inventory, Notes = notes.Bytes, Records = records, Metadata = meta, Settings = settings, Problems = problems, LocalDrafts = HistoryMaintenance.LocalRecoveryDrafts() };
         }
         catch (HistoryException error)
         {
@@ -267,13 +272,16 @@ internal sealed class CleanupHistory
         }
     }
 
-    /// <summary><c>validateHistoryMaintenance</c> (Windows has no local
-    /// recovery drafts to compare).</summary>
+    /// <summary><c>validateHistoryMaintenance</c>.</summary>
     public void Validate()
     {
         HistoryMaintenance.Inventory current;
         try
         {
+            if (!HistoryMaintenance.SameDrafts(HistoryMaintenance.LocalRecoveryDrafts(), LocalDrafts))
+            {
+                throw new NoteOperationException("Recovery drafts changed. Reload the history review before removing files.");
+            }
             current = HistoryMaintenance.TakeInventory(Root);
         }
         catch (HistoryException error)
@@ -340,7 +348,7 @@ internal sealed class CleanupHistory
                     warnings.Add("Deeply nested history metadata keeps image files protected.");
                 }
             }
-            foreach (var data in futureMetadata.Values)
+            foreach (var data in futureMetadata.Values.Concat(LocalDrafts.Values))
             {
                 if (data is null) continue;
                 object? value;

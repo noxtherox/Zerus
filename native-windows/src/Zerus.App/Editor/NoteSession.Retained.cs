@@ -89,7 +89,7 @@ public sealed partial class NoteSession
         // The export holds the text now (MacWorkspace.useSavedNoteAfterExport removes the draft).
         if (KeepsDrafts)
         {
-            NoteDraftQueue.Remove(Root, RelativePath, _adoptedDrafts);
+            NoteDraftQueue.Remove(Root, RelativePath, DraftOwner, _adoptedDrafts);
             _adoptedDrafts = Array.Empty<NoteDraftRecord>();
         }
         ClearRetained();

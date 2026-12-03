@@ -373,7 +373,15 @@ internal sealed partial class SettingsWindow
                         return;
                     }
                     var store = Links.ExternalNotesView.DeviceStore();
-                    await Task.Run(() => Zerus.Core.CliMetadata.Apply(prepared, () => Zerus.Core.Links.External.ExternalSetupGuard.CheckDrafts(store, root)));
+                    // applyCLIMetadata: a retained note draft, then a connected-file draft, refuses the change.
+                    var drafts = Recovery.NoteDraftQueue.Store;
+                    var paths = prepared.NoteChanges.Select(change => change.Path).ToList();
+                    await Task.Run(() => Zerus.Core.CliMetadata.Apply(prepared, () =>
+                    {
+                        Recovery.NoteDraftQueue.Flush();
+                        Zerus.Core.Recovery.NoteDraftGuards.Refuse(drafts, root, paths, Zerus.Core.Recovery.NoteDraftGuards.CliMetadata);
+                        Zerus.Core.Links.External.ExternalSetupGuard.CheckDrafts(store, root);
+                    }));
                     result.Text = "CLI note metadata prepared.";
                     MetadataApplied?.Invoke(root);
                 }

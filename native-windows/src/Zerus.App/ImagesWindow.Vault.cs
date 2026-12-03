@@ -45,7 +45,7 @@ internal sealed partial class ImagesWindow
         if (unused.Count > 1)
         {
             var all = new Button { Content = $"Move {unused.Count} unused to Recently deleted…" };
-            all.Click += async (_, _) => await ReviewAsync(() => ImageLifecycle.PrepareTrashUnused(_root, snapshot, unused), remember: true);
+            all.Click += async (_, _) => await ReviewAsync(fresh => ImageLifecycle.PrepareTrashUnused(_root, fresh, unused), remember: true);
             summary.Children.Add(all);
         }
         _panel.Children.Add(summary);
@@ -63,7 +63,7 @@ internal sealed partial class ImagesWindow
                 var move = new Button { Content = "Move to Recently deleted…" };
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(move, "Move " + image.Path + " to Recently deleted");
                 var path = image.Path;
-                move.Click += async (_, _) => await ReviewAsync(() => ImageLifecycle.PrepareTrashUnused(_root, snapshot, (string[])[path]), remember: true);
+                move.Click += async (_, _) => await ReviewAsync(fresh => ImageLifecycle.PrepareTrashUnused(_root, fresh, (string[])[path]), remember: true);
                 actions.Children.Add(move);
             }
             var use = image.Notes.Count switch

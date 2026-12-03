@@ -86,7 +86,8 @@ public sealed class WindowsCoreTests : IDisposable
 
         var notes = Vault.Scan(_root);
         // Component-wise order: "a" < "a-b.MD" even though "a/" > "a-" bytewise.
-        Assert.Equal([".trash/Old.md", "a/z.md", "a-b.MD", "notes.markdown"], notes.Select(note => note.Path));
+        // As on the Mac, .markdown files and dotfiles are not notes.
+        Assert.Equal([".trash/Old.md", "a/z.md", "a-b.MD"], notes.Select(note => note.Path));
         Assert.Equal("z", notes[1].Title);
         Assert.Equal("a-b", notes[2].Title);
     }

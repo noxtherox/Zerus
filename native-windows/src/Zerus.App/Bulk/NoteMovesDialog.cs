@@ -102,7 +102,16 @@ internal static class NoteMovesDialog
                         bar.Value = done;
                         counter.Text = $"{done} of {total}";
                     });
-                    result = await Task.Run(() => NoteMoveBatch.Apply(reviewed, Recovery.NoteDraftQueue.Guard(reviewed.Root), Progress));
+                    result = await Task.Run(() =>
+                    {
+                        // commitNoteMoves: new destination levels get a suggested icon afterwards.
+                        var previous = FolderIconSuggestions.Folders(reviewed.Root);
+                        var applied = NoteMoveBatch.Apply(reviewed, Recovery.NoteDraftQueue.Guard(reviewed.Root), Progress);
+                        var destinations = applied.Moved.Select(move => move.Destination.LastIndexOf('/') is var slash and >= 0 ? move.Destination[..slash] : string.Empty);
+                        return FolderIconSuggestions.Suggest(reviewed.Root, destinations, previous, Models.FolderIcons.Keywords()) is { } warning
+                            ? applied with { Warnings = (NoteMoveIssue[])[.. applied.Warnings, new NoteMoveIssue("Destination folders", warning)] }
+                            : applied;
+                    });
                     var mapping = result.Moved.ToDictionary(move => move.Source, move => move.Destination, StringComparer.Ordinal);
                     // Other notes whose links were rewritten are re-read too.
                     var changed = result.UndoRecord?.ChangedPaths ?? Array.Empty<string>();

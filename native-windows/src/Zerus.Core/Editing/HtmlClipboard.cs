@@ -53,46 +53,99 @@ public static partial class HtmlClipboard
         return new HtmlPaste(markdown + "\n", converter.Images);
     }
 
-    /// <summary>Saves the images into <c>assets/</c> (NoteOperations.ImportAsset)
-    /// and points the Markdown at them. Images whose bytes are missing or not
-    /// a picture are left out, keeping their description as text.</summary>
-    public static string ImportImages(string root, HtmlPaste paste, IReadOnlyDictionary<string, byte[]> fetched)
+    // NativeHTMLClipboard's refusals. The Mac's "Paste plain text" is Windows'
+    // Paste and Match Style, as in this file's other messages.
+    public const string ImageNeedsSource = "A copied image needs access to its original app or file. Copy the image separately, or use Paste and Match Style.";
+    public const string ImageUnreadable = "A copied image could not be read. Your writing is unchanged; copy the image separately or use Paste and Match Style.";
+    public const string ImageDownloadFailed = "A copied image could not be downloaded. Your writing is unchanged; copy the image separately or use Paste and Match Style.";
+    public const string ImageRedirected = "A copied image redirected to an unsupported address. Your note is unchanged.";
+    public const string ImagesTooSlow = "The clipboard images took too long to load. Your writing is unchanged; retry or use Paste and Match Style.";
+    public const string ImagesTooLarge = "The copied images exceed 50 MB. Copy a smaller selection.";
+
+    /// <summary>The bytes left for downloading the web images
+    /// (NativeHTMLImageBudget: 50 MB less the Markdown and the embedded
+    /// <c>data:</c> images). Throws a <see cref="NoteOperationException"/>
+    /// when an image has no readable source (a <c>file:</c> or <c>cid:</c>
+    /// address, an undecodable <c>data:</c> image) or the embedded images
+    /// alone exceed the limit.</summary>
+    public static long DownloadBudget(HtmlPaste paste)
     {
-        var markdown = paste.Markdown;
+        long budget = ClipboardFragment.Limit - Encoding.UTF8.GetByteCount(paste.Markdown);
         foreach (var image in paste.Images)
         {
-            var bytes = image.Bytes ?? (fetched.TryGetValue(image.Reference, out var value) ? value : null);
-            var extension = bytes is null ? null : ImageExtension(bytes);
-            if (bytes is null || extension is null)
-            {
-                markdown = Regex.Replace(markdown, @"!\[((?:\\.|[^\]\\])*)\]\(" + Regex.Escape(image.Reference) + @"\)", match => match.Groups[1].Value);
-                continue;
-            }
-            var path = NoteOperations.ImportAsset(root, ImageName(image) + "." + extension, bytes);
-            markdown = markdown.Replace("](" + image.Reference + ")", "](" + NoteOperations.EncodedPath(path) + ")", StringComparison.Ordinal);
+            if (image.Bytes is null && image.Url is null) throw new NoteOperationException(ImageNeedsSource);
+            if (image.Bytes is { } bytes && (budget -= bytes.Length) < 0) throw new NoteOperationException(ImagesTooLarge);
         }
-        return markdown;
+        return budget;
     }
 
-    /// <summary>The image format from its first bytes, or null when not a picture.</summary>
+    /// <summary>NativeHTMLClipboard.fragment: the Markdown with every image as
+    /// a resource named after its description (or address) and format, ready
+    /// for <see cref="ClipboardFragment.Import"/> (a vault's <c>assets/</c>)
+    /// or a project folder. An image that is missing or isn't a picture
+    /// refuses the whole paste (<see cref="NoteOperationException"/>).</summary>
+    public static ClipboardFragment Fragment(HtmlPaste paste, IReadOnlyDictionary<string, byte[]> fetched)
+    {
+        DownloadBudget(paste);
+        var resources = new List<ClipboardFragment.Resource>();
+        foreach (var image in paste.Images)
+        {
+            var bytes = image.Bytes ?? (fetched.TryGetValue(image.Reference, out var value) ? value : null) ?? throw new NoteOperationException(ImageDownloadFailed);
+            var extension = ImageExtension(bytes) ?? throw new NoteOperationException(ImageUnreadable);
+            resources.Add(new ClipboardFragment.Resource(image.Reference, null, ImageName(image) + "." + extension, bytes));
+        }
+        return new ClipboardFragment(paste.Markdown, null, resources);
+    }
+
+    /// <summary>The image format from its first bytes, named by its
+    /// preferred extension (UTType.preferredFilenameExtension: <c>jpeg</c>,
+    /// <c>tiff</c>, <c>heic</c>…); null when not a picture. The bytes are kept
+    /// as they are, as on the Mac, which doesn't convert pasted images.</summary>
     public static string? ImageExtension(byte[] bytes)
     {
         static bool Starts(byte[] data, params byte[] magic) => data.Length >= magic.Length && data.AsSpan(0, magic.Length).SequenceEqual(magic);
         if (Starts(bytes, 0x89, 0x50, 0x4E, 0x47)) return "png";
-        if (Starts(bytes, 0xFF, 0xD8, 0xFF)) return "jpg";
+        if (Starts(bytes, 0xFF, 0xD8, 0xFF)) return "jpeg";
         if (Starts(bytes, 0x47, 0x49, 0x46, 0x38)) return "gif";
         if (bytes.Length >= 12 && Starts(bytes, 0x52, 0x49, 0x46, 0x46) && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50) return "webp";
         if (Starts(bytes, 0x42, 0x4D)) return "bmp";
+        if (Starts(bytes, 0x49, 0x49, 0x2A, 0x00) || Starts(bytes, 0x4D, 0x4D, 0x00, 0x2A)) return "tiff";
+        if (Starts(bytes, 0x00, 0x00, 0x01, 0x00)) return "ico";
+        return IsoImageExtension(bytes);
+    }
+
+    /// <summary>HEIF-family files (an ISO <c>ftyp</c> box): HEIC, AVIF or
+    /// plain HEIF, by the major and compatible brands.</summary>
+    private static string? IsoImageExtension(byte[] bytes)
+    {
+        if (bytes.Length < 16 || bytes[4] != 'f' || bytes[5] != 't' || bytes[6] != 'y' || bytes[7] != 'p') return null;
+        var size = (long)bytes[0] << 24 | (long)bytes[1] << 16 | (long)bytes[2] << 8 | bytes[3];
+        var end = (int)Math.Min(bytes.Length, Math.Max(16, size));
+        var brands = new List<string> { Encoding.ASCII.GetString(bytes, 8, 4) };
+        for (var offset = 16; offset + 4 <= end; offset += 4) brands.Add(Encoding.ASCII.GetString(bytes, offset, 4));
+        if (brands.Any(brand => brand is "heic" or "heix" or "heim" or "heis")) return "heic";
+        if (brands.Any(brand => brand is "avif" or "avis")) return "avif";
+        if (brands.Any(brand => brand is "mif1" or "msf1")) return "heif";
         return null;
     }
 
+    /// <summary>The description (or the address's file name) with unsafe
+    /// characters replaced, cut at 150 UTF-8 bytes of its decomposed form,
+    /// whole characters only (NativeHTMLClipboard: APFS name limits).</summary>
     private static string ImageName(HtmlImage image)
     {
-        var original = image.Alt.Length > 0 ? image.Alt : image.Url is { } url ? Path.GetFileNameWithoutExtension(url.AbsolutePath) : "Image";
+        var original = image.Alt.Length > 0 ? image.Alt : image.Url is { } url ? Uri.UnescapeDataString(Path.GetFileNameWithoutExtension(url.AbsolutePath)) : "Image";
         var clean = UnsafeNameCharacters().Replace(original, "-");
-        if (clean.Length > 100) clean = clean[..100];
-        clean = clean.Trim(' ', '.');
-        return clean.Length == 0 ? "Image" : clean;
+        var name = new StringBuilder();
+        var elements = StringInfo.GetTextElementEnumerator(clean);
+        while (elements.MoveNext())
+        {
+            var next = name + elements.GetTextElement();
+            if (Encoding.UTF8.GetByteCount(next.Normalize(NormalizationForm.FormD)) > 150) break;
+            name.Append(elements.GetTextElement());
+        }
+        var trimmed = name.ToString().Trim(' ', '.');
+        return trimmed.Length == 0 ? "Image" : trimmed;
     }
 
     [GeneratedRegex(@"[/\\:\x00-\x1F<>""|?*]")]

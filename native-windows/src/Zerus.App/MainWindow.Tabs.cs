@@ -629,18 +629,36 @@ public sealed partial class MainWindow
         if (index >= 0 && index < _tabs.Tabs.Count) ActivateTab(_tabs.Tabs[index]);
     }
 
-    private void GoHistory(int step)
+    private void GoHistory(int step) => _ = GoHistoryAsync(step);
+
+    /// <summary>MacWorkspace.historyStep: a note that fails to save stays,
+    /// and the history position with it.</summary>
+    private async Task GoHistoryAsync(int step)
     {
         if (_tabs.Go(step) is { } tab)
         {
+            if (!IsListTab(tab) && !await SaveBeforeOpeningAsync(tab.Value))
+            {
+                _tabs.Go(-step);
+                return;
+            }
             _tabs.Open(tab, record: false);
             _recordNext = false;
             ShowTabTarget(tab);
         }
     }
 
-    private void ActivateTab(NavTab tab)
+    private void ActivateTab(NavTab tab) => _ = ActivateTabAsync(tab);
+
+    /// <summary>MacWorkspace.activateTab → openNote: when the open note
+    /// fails to save, its tab stays active.</summary>
+    private async Task ActivateTabAsync(NavTab tab)
     {
+        if (!IsListTab(tab) && !await SaveBeforeOpeningAsync(tab.Value))
+        {
+            RenderTabs();
+            return;
+        }
         _tabs.Open(tab);
         RenderTabs();
         SaveTabs();

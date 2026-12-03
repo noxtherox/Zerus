@@ -128,8 +128,8 @@ public sealed class ImagePlan
 /// <para>
 /// Windows differences: the note's automatic history is recorded just before
 /// the journaled change (the Apple apps record it inside the same
-/// transaction), so the history images keep the removed picture; there are
-/// no local recovery drafts to inspect; and occurrences whose Apple parse is
+/// transaction), so the history images keep the removed picture; and
+/// occurrences whose Apple parse is
 /// uncertain (<see cref="InlineImage.Exact"/>) are refused.
 /// </para>
 /// </summary>
@@ -558,6 +558,11 @@ public static partial class ImageLifecycle
             }
             foreach (var key in new[] { "schema", "id", "noteId", "timestamp", "source", "originId", "parentId", "depth", "kind", "baseHash", "resultHash", "images", "kept", "label", "content", "delta" }) value.Remove(key);
             values.AddRange(Retention.Strings(value));
+        }
+        foreach (var bytes in snapshot.History.LocalDrafts.Values)
+        {
+            if (Retention.Json(bytes) is not { } strings) return true;
+            values.AddRange(strings);
         }
         foreach (var row in snapshot.Index.Objects)
         {

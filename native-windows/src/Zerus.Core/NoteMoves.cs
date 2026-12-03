@@ -8,7 +8,13 @@ public sealed record VaultFileChange(string Path, string? Before, string? After)
 
 /// <summary>A reviewed note move or rename: every file it writes, with the
 /// exact text each must still have when the plan is applied.</summary>
-public sealed record MovePlan(string Source, string Destination, IReadOnlyList<VaultFileChange> Changes, IReadOnlyList<string> Summaries);
+public sealed record MovePlan(string Source, string Destination, IReadOnlyList<VaultFileChange> Changes, IReadOnlyList<string> Summaries)
+{
+    /// <summary>A rename (<see cref="NoteMoves.PrepareRename(string, IReadOnlyList{ScannedNote}, string, string, bool)"/>):
+    /// when it also renames the file, its title edit is recorded in the
+    /// note's history (<c>prepareRename</c>).</summary>
+    internal bool Renaming { get; init; }
+}
 
 /// <summary>
 /// Moving and renaming notes the way the Apple apps do
@@ -91,7 +97,7 @@ public static partial class NoteMoves
         {
             summaries.Add($"Keep {taskCount} task supporting-note links connected by stable note identity.");
         }
-        return planner.Plan(summaries, tasks is null ? [] : [tasks]);
+        return planner.Plan(summaries, tasks is null ? [] : [tasks]) with { Renaming = true };
     }
 
     /// <summary>
@@ -131,6 +137,23 @@ public static partial class NoteMoves
             }
         }
         var changes = plan.Changes.Select(change => new FileChange(change.Path, Bytes(change.Before), Bytes(change.After))).ToList();
+        if (plan.Renaming && plan.Source != plan.Destination
+            && changes.Find(change => change.Path == plan.Source) is { Before: { } titled }
+            && changes.Find(change => change.Path == plan.Destination) is { After: { } renamed })
+        {
+            // NativeNoteRename: capture the title edit under the existing note
+            // identity while the journal moves its file. No intermediate
+            // title write escapes.
+            var (capture, _) = History.NoteHistory.IncludingAutomaticHistory(root, [new FileChange(plan.Source, titled, renamed)], History.NoteHistory.DesktopSource, History.HistoryOrigin.Id);
+            try
+            {
+                History.NoteHistory.Merge(changes, capture.Where(change => change.Path != plan.Source));
+            }
+            catch (History.HistoryException)
+            {
+                throw new NoteOperationException("History dependencies changed. Reload Rename.");
+            }
+        }
         VaultTransaction.ApplyRecordingHistory(root, changes);
         var warnings = new List<string>();
         foreach (var change in changes.Where(change => change.Before is null && change.After is not null && Markdown(change.Path)))
