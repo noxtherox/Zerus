@@ -91,7 +91,7 @@ enum NativeExternalTransferFiles {
 
 extension VaultFiles {
     func prepareExternalTransfer(_ source: NativeExternalSnapshot, project: NativeExternalProjectFiles?, folder: String,
-                                 mode: NativeExternalTransferMode, workspaceID: UUID, inboxIsRoot: Bool = true) throws -> NativeExternalTransferReview {
+                                 mode: NativeExternalTransferMode, workspaceID: UUID) throws -> NativeExternalTransferReview {
         try Task.checkCancellation()
         let destination = try NativeExternalDestination(root: root)
         guard (try? Self.confinedPath(for: source.access.canonical, root: root)) == nil else {
@@ -103,7 +103,7 @@ extension VaultFiles {
             throw VaultFailure(message: "This file contains a connected-file card or stored attachment records. Make those files portable through Library → Files before importing this Markdown.")
         }
         let parent: String
-        if folder.isEmpty || inboxIsRoot && folder == "Inbox" { parent = "" }
+        if NativeVaultRoot.isRoot(folder) { parent = "" }
         else {
             guard NativeFileHub.relative(folder) != nil, !folder.split(separator: "/").contains(where: { $0.hasPrefix(".") }), folder.split(separator: "/").first != "assets" else {
                 throw VaultFailure(message: "Choose a regular note folder in the destination vault.")

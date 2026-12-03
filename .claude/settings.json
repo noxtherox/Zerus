@@ -9,5 +9,18 @@
       "Bash(cargo check *)",
       "mcp__Claude_Preview__preview_screenshot"
     ]
+  },
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/scripts/ios-preview.mjs\" release --hook",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
   }
 }

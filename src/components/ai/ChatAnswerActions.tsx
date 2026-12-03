@@ -2,6 +2,7 @@ import { noteUnifiedDiff } from "@/lib/ai-diff";
 import { useState } from "react";
 import {
   createNote,
+  getDefaultNoteType,
   getNotes,
   writeAgentNoteContent,
   getVaultBackend,
@@ -66,7 +67,7 @@ export function ChatAnswerActions({
           onClick={() =>
             void action(async () => {
               const created = await createNote(
-                note ? noteTypePath(note) : ["inbox"],
+                note ? noteTypePath(note) : getDefaultNoteType(),
                 text.startsWith("# ") ? text : `# Chat answer\n\n${text}`,
               );
               if (!created) throw new Error("The answer could not be saved.");

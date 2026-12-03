@@ -573,7 +573,7 @@ extension VaultFiles {
             else if let folder = scope.folder { folders = [folder] }
             else if let folder = scope.createFolder { try NativePropertyDefinition.validateOwner(folder); folders = [folder] }
         }
-        let label = scope.entireVault ? "Entire vault" : scope.folder.map { $0.isEmpty ? "Inbox" : $0 } ?? "\(selected.count) selected notes"
+        let label = scope.entireVault ? "Entire vault" : scope.folder.map { NativeVaultRoot.label($0) } ?? "\(selected.count) selected notes"
         var run = NativeAgentRun(id: UUID(), chatID: chatID, owner: owner, objective: objective, mode: mode, scopeLabel: label, scopeKind: scope.entireVault ? .vault : scope.folder != nil ? .folder : .selected, readFolder: scope.entireVault ? nil : scope.folder,
             readIDs: selected.map(NativeAgentNote.identity), writeIDs: mode == .ask ? [] : selected.filter { NativeAgentNote.ordinary($0.path) && (!$0.archived || scope.allowArchivedOrganization) && $0.fileHub == nil && (scope.currentWritePath == nil || $0.path == scope.currentWritePath) }.map(NativeAgentNote.identity), createFolders: folders)
         if mode != .ask, scope.currentWritePath == nil, scope.allowOrganizationMoves {

@@ -15,6 +15,8 @@ final class VaultStore {
     private(set) var folderPaths: [String] = []
     private(set) var folderIcons: [String: String] = [:]
     private(set) var folderIssue: String?
+    /// `.zerus/note-defaults.json` from the latest scan (see `defaultNoteFolder`).
+    private(set) var noteDefaultsBytes: Data?
     private(set) var folderOrder: [String] = []
     private(set) var resourceRevision = 0
     private(set) var root: URL?
@@ -42,6 +44,7 @@ final class VaultStore {
     @ObservationIgnored private var driveConnections: [URL: NativeDriveVault] = [:]
     @ObservationIgnored private var activeDrive: NativeDriveVault?
     @ObservationIgnored private var driveSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var startupFollowUp: Task<Void, Never>?
     @ObservationIgnored private var driveRetryAfterSave = false
     var error: String?
     private(set) var historyWarning: String?
@@ -76,7 +79,12 @@ final class VaultStore {
     @ObservationIgnored private let bookmarkKey = "zerus.native.vault.bookmark"
     @ObservationIgnored private var openGeneration = UUID()
     @ObservationIgnored private var foregroundRefresh: Task<Void, Never>?
-    var folders: [String] { NativeFolderOrder.sorted(Set(folderPaths).union(notes.filter { $0.regularCollectionNote }.map(\.folder)), order: folderOrder) }
+    var folders: [String] { NativeFolderOrder.sorted(Set(folderPaths).union(notes.filter { $0.regularCollectionNote && !NativeVaultRoot.isRoot($0.folder) }.map(\.folder)), order: folderOrder) }
+    /// The folder for notes created without a chosen destination. It is a
+    /// vault setting shared by every device (see `NativeDefaultNoteFolder`).
+    var defaultNoteFolder: String {
+        NativeDefaultNoteFolder.resolve(stored: NativeDefaultNoteFolder.stored(noteDefaultsBytes), legacy: NativeNoteDefaults.legacy(activeVaultID, folders: folderPaths), folders: folderPaths)
+    }
     var searchableNotes: [NoteDocument] {
         notes.map { note in sessions.values.first(where: { $0.dirty && $0.document.workspaceID == workspaceID && $0.document.path == note.path })?.document ?? note }
     }
@@ -112,7 +120,10 @@ final class VaultStore {
     func removeSavedVault(_ id: UUID) {
         guard !switchingVault else { return }
         do {
-            var registry = try NativeVaultRegistry(); try registry.remove(id)
+            var registry = try NativeVaultRegistry()
+            let removed = registry.entries.first { $0.id == id }.flatMap { URL(string: $0.location) }
+            try registry.remove(id)
+            if let removed, removed.standardizedFileURL != root?.resolvingSymlinksInPath().standardizedFileURL { NativeInventoryCache.shared.forget(removed) }
             if activeVaultID == id {
                 // The current session stays open. A removed vault is not reopened
                 // automatically on the next launch, and its files are untouched.
@@ -265,12 +276,24 @@ final class VaultStore {
             reloadSavedVaults()
         } catch { activeVaultID = nil; savedVaultIssue = error.localizedDescription }
         folderOrder = activeVaultID.map { NativeFolderOrder.load(vault: $0) } ?? []
-        await prepareChatStorage()
+        await migrateLegacyDefaultNoteFolder()
         guard generation == openGeneration else { return false }
         do { taskDraftStore = try NativeTaskDraftStore(vaultRoot: url, vaultID: activeVaultID); taskDraftIssue = nil }
         catch { taskDraftStore = nil; taskDraftIssue = error.localizedDescription }
         do { try await loadTasks() } catch { if generation == openGeneration { self.error = error.localizedDescription } }
-        await refreshFileLocations()
+        guard generation == openGeneration else { return false }
+        // Conversations and file locations are not needed to show the vault.
+        // Both publish only into the workspace that requested them, and the
+        // chat tab shows its own progress until storage is ready.
+        let workspace = workspaceID
+        chatStorageReady = false; chatStorageIssue = nil
+        startupFollowUp?.cancel()
+        startupFollowUp = Task { [weak self] in
+            guard let self, self.workspaceID == workspace else { return }
+            await self.refreshFileLocations()
+            guard !Task.isCancelled, self.workspaceID == workspace else { return }
+            await self.prepareChatStorage()
+        }
         return true
     }
 
@@ -450,6 +473,7 @@ final class VaultStore {
         notes = snapshot.notes.map { var note = $0; note.workspaceID = workspaceID; return note }
         files = snapshot.files; fileDates = snapshot.fileDates
         folderPaths = snapshot.folders; folderIcons = snapshot.folderIcons; folderIssue = snapshot.folderIssue
+        if noteDefaultsBytes != snapshot.noteDefaultsBytes { noteDefaultsBytes = snapshot.noteDefaultsBytes }
         searchRevision += 1
     }
     private func current(_ note: NoteDocument) -> Bool { root != nil && note.workspaceID == workspaceID }
@@ -548,7 +572,8 @@ final class VaultStore {
         reference.targets(in: notes, includeTrash: includeTrash, includeHeadingFragments: true)
     }
 
-    func createNote(title: String = "Untitled", folder: String = "Inbox", body: String = "", stableID: String? = nil, workspace expected: UUID? = nil) async -> NoteDocument? {
+    /// `folder` nil uses the vault's default note folder; "" is the vault root.
+    func createNote(title: String = "Untitled", folder: String? = nil, body: String = "", stableID: String? = nil, workspace expected: UUID? = nil) async -> NoteDocument? {
         guard let io, !switchingVault, recovery == nil, expected == nil || expected == workspaceID else { return nil }
         let origin = workspaceID
         if let stableID {
@@ -557,7 +582,8 @@ final class VaultStore {
         }
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let filename = (clean.isEmpty ? "Untitled" : clean).replacingOccurrences(of: #"[/\\:\x00-\x1F]"#, with: "-", options: .regularExpression)
-        let parent = folder == "Inbox" ? "" : folder + "/"
+        let destination = folder ?? defaultNoteFolder
+        let parent = NativeVaultRoot.isRoot(destination) ? "" : destination + "/"
         var path = parent + filename + ".md"
         var index = 2
         while notes.contains(where: { $0.path == path }) { path = parent + filename + " \(index).md"; index += 1 }
@@ -649,7 +675,7 @@ final class VaultStore {
         let path: String
         if restore { path = String(note.path.dropFirst(".trash/".count)) }
         else if trash { path = ".trash/" + note.path }
-        else { path = (folder == "Inbox" ? "" : (folder ?? "") + "/") + (note.path as NSString).lastPathComponent }
+        else { let parent = folder ?? ""; path = (NativeVaultRoot.isRoot(parent) ? "" : parent + "/") + (note.path as NSString).lastPathComponent }
         guard path != note.path else { return false }
         do {
             if !trash && !restore {
@@ -1504,7 +1530,7 @@ extension VaultStore {
         try await mappingWorker().locate(original, source: source)
         guard expected == workspaceID else { throw CancellationError() }; searchRevision += 1
     }
-    func saveFileHub(session: NoteSession? = nil, original: NativeFileHub? = nil, source: NativeFileLease?, storage: NativeFileStorage = .copy, title: String = "", folder: String = "Inbox", detach: Bool = false, workspace expected: UUID) async throws -> NoteDocument {
+    func saveFileHub(session: NoteSession? = nil, original: NativeFileHub? = nil, source: NativeFileLease?, storage: NativeFileStorage = .copy, title: String = "", folder: String = "", detach: Bool = false, workspace expected: UUID) async throws -> NoteDocument {
         guard source?.temporaryDirectory == nil || storage == .copy || detach else { throw VaultFailure(message: "A downloaded preview can be copied into the vault. Map its Drive folder to keep an original connection.") }
         guard let io, expected == workspaceID, !switchingVault, !schemaSaving, recovery == nil, session == nil || session?.document.workspaceID == expected else { throw VaultFailure(message: "The vault changed or another change is saving. Reopen the file action.") }
         schemaSaving = true; defer { schemaSaving = false }
@@ -1710,6 +1736,7 @@ extension VaultStore {
         editors.forEach { $0.holdForMutation(true) }; defer { editors.forEach { $0.holdForMutation(false) } }
         await flush()
         guard !editors.contains(where: { $0.dirty }) else { throw VaultFailure(message: "Save or keep your drafts before renaming this folder.") }
+        let previousDefault = defaultNoteFolder
         let snapshot = try await io.applyFolderRename(plan)
         publish(snapshot)
         for editor in editors {
@@ -1719,9 +1746,8 @@ extension VaultStore {
         if let id = activeVaultID {
             folderOrder = folderOrder.map { NativeFolderPath.remap($0, from: plan.source, to: plan.destination) }
             UserDefaults.standard.set(folderOrder, forKey: NativeFolderOrder.key(id))
-            let original = NativeNoteDefaults.load(id), next = NativeFolderPath.remap(original, from: plan.source, to: plan.destination)
-            if next != original { UserDefaults.standard.set(next, forKey: NativeNoteDefaults.key(id)) }
         }
+        await updateDefaultNoteFolder(from: plan.source, to: plan.destination, effective: previousDefault)
         try await loadTasks(); schemaRevision += 1
     }
 }
@@ -1750,6 +1776,7 @@ extension VaultStore {
         editors.forEach { $0.holdForMutation(true) }; defer { editors.forEach { $0.holdForMutation(false) } }
         await flush()
         guard !editors.contains(where: { $0.dirty }) else { throw VaultFailure(message: "Save or keep your drafts before changing this folder.") }
+        let previousDefault = defaultNoteFolder
         let snapshot = try await io.applyFolderTrash(plan)
         if plan.action == .trash {
             for editor in editors where editor.document.path.hasPrefix(plan.entry.record.folder + "/") { discardSession(editor) }
@@ -1757,10 +1784,49 @@ extension VaultStore {
                 let folder = plan.entry.record.folder
                 folderOrder = folderOrder.filter { $0 != folder && !$0.hasPrefix(folder + "/") }
                 UserDefaults.standard.set(folderOrder, forKey: NativeFolderOrder.key(id))
-                let original = NativeNoteDefaults.load(id)
-                if original == folder || original.hasPrefix(folder + "/") { UserDefaults.standard.removeObject(forKey: NativeNoteDefaults.key(id)) }
             }
         }
-        publish(snapshot); schemaRevision += 1
+        publish(snapshot)
+        if plan.action == .trash { await updateDefaultNoteFolder(from: plan.entry.record.folder, to: nil, effective: previousDefault) }
+        schemaRevision += 1
+    }
+}
+
+extension VaultStore {
+    func setDefaultNoteFolder(_ folder: String, workspace expected: UUID) async throws {
+        guard let io, expected == workspaceID, !switchingVault, recovery == nil else { throw VaultFailure(message: "The vault changed. Reopen General settings.") }
+        let value = try NativeDefaultNoteFolder.clean(folder)
+        let bytes = try await io.setDefaultNoteFolder(value)
+        guard expected == workspaceID else { return }
+        noteDefaultsBytes = bytes
+        if let id = activeVaultID { UserDefaults.standard.removeObject(forKey: NativeNoteDefaults.key(id)) }
+    }
+    /// Writes this device's earlier per-vault choice into the vault file once.
+    func migrateLegacyDefaultNoteFolder() async {
+        guard let io, let id = activeVaultID, recovery == nil else { return }
+        let key = NativeNoteDefaults.key(id), origin = workspaceID
+        guard UserDefaults.standard.object(forKey: key) != nil else { return }
+        do {
+            if NativeDefaultNoteFolder.stored(noteDefaultsBytes) == nil, let legacy = NativeNoteDefaults.legacy(id, folders: folderPaths) {
+                let bytes = try await io.migrateDefaultNoteFolder(legacy)
+                guard origin == workspaceID else { return }
+                noteDefaultsBytes = bytes
+            }
+            UserDefaults.standard.removeObject(forKey: key)
+        } catch { if origin == workspaceID { self.error = error.localizedDescription } }
+    }
+    /// Keeps the default with a renamed or moved folder, or forgets a trashed one.
+    private func updateDefaultNoteFolder(from source: String, to destination: String?, effective: String) async {
+        guard let io else { return }
+        let origin = workspaceID
+        if destination == nil, let id = activeVaultID, let legacy = UserDefaults.standard.string(forKey: NativeNoteDefaults.key(id)), NativeDefaultNoteFolder.within(legacy, folder: source) {
+            UserDefaults.standard.removeObject(forKey: NativeNoteDefaults.key(id))
+        }
+        do {
+            try await io.updateDefaultNoteFolder(effective: effective, from: source, to: destination)
+            let bytes = await io.noteDefaultsBytes()
+            guard origin == workspaceID else { return }
+            noteDefaultsBytes = bytes
+        } catch { if origin == workspaceID { self.error = "The default folder for new notes could not be updated. " + error.localizedDescription } }
     }
 }

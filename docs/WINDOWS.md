@@ -1,8 +1,9 @@
 # Windows desktop development
 
-Zerus uses the same React interface and Tauri/Rust backend on macOS and
-Windows. Windows builds produce a per-user NSIS installer and do not require
-Administrator access.
+Zerus ships the React interface and Tauri/Rust backend on Windows. Windows
+builds produce a per-user NSIS installer and do not require Administrator
+access. A native WinUI 3 replacement is in progress; see
+[native-windows.md](native-windows.md).
 
 ## Prerequisites
 
@@ -42,6 +43,13 @@ node scripts/generate-windows-icons.mjs
 
 The generator updates only Windows resources, preserving the macOS and mobile
 icons. Rebuild the Windows app to embed the updated icon.
+
+The macOS, iOS and Android icons come from the full-bleed
+`src-tauri/icons/app-icon.svg` (`tauri icon src-tauri/icons/app-icon.svg
+--ios-color "#1E2023"`). Copy the generated `icon.icns`, PNGs and
+`ios/AppIcon-*.png` over `src-tauri/icons/` and both iOS `AppIcon.appiconset`
+folders. Keep `windows-icon.svg`, `app-icon.svg` and `public/zerus-logo*.svg` in
+sync so every platform uses the same mark.
 
 ## Microsoft Store MSIX
 

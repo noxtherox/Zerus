@@ -7,6 +7,48 @@ import Vision
 @testable import Zerus_Native
 
 final class MacCollectionTests: XCTestCase {
+    func testSavedViewsFollowFavouriteSortAndMigrateTheOldDefault() throws {
+        let defaults = UserDefaults.standard, saved = defaults.string(forKey: NativeNoteSort.preferenceKey)
+        defer { if let saved { defaults.set(saved, forKey: NativeNoteSort.preferenceKey) } else { defaults.removeObject(forKey: NativeNoteSort.preferenceKey) } }
+        defaults.removeObject(forKey: NativeNoteSort.preferenceKey)
+        XCTAssertNil(MacCollectionState(filters: .init()).sort, "A view on the favourite sort stores no explicit sort")
+        XCTAssertEqual(MacCollectionState(filters: .init(sort: .titleAscending)).sort, NativeNoteSort.titleAscending.rawValue)
+        var legacy = MacNavigationState()
+        legacy.collections = ["view:All Notes": .init(filters: .init(sort: .updatedDescending)), "view:Pinned": .init(filters: .init(sort: .titleDescending))]
+        let decoded = try JSONDecoder().decode(MacNavigationState.self, from: JSONEncoder().encode(legacy)).migratingPreferredSort()
+        XCTAssertEqual(decoded.collections["view:All Notes"]?.filters.sort, .createdDescending, "The old Recently updated default becomes Newest")
+        XCTAssertEqual(decoded.collections["view:Pinned"]?.filters.sort, .titleDescending, "An explicit sort is kept")
+        XCTAssertEqual(decoded.followsPreferredSort, true)
+        var chosen = decoded; chosen.collections["view:All Notes"]?.sort = NativeNoteSort.updatedDescending.rawValue
+        XCTAssertEqual(chosen.migratingPreferredSort().collections["view:All Notes"]?.filters.sort, .updatedDescending, "Migration runs once")
+        defaults.set(NativeNoteSort.titleAscending.rawValue, forKey: NativeNoteSort.preferenceKey)
+        XCTAssertEqual(decoded.collections["view:All Notes"]?.filters.sort, .titleAscending, "Views without a sort follow Settings")
+    }
+
+    func testSavedViewConditionsRoundTripAndLeaveOlderClientsAPresenceFilter() throws {
+        var filters = NativeCollectionFilters()
+        filters.properties = [
+            .init(name: "ADO ID", condition: .empty), .init(name: "Done", condition: .unchecked),
+            .init(name: "Points", condition: .number, numberComparison: .between, number: "2", endNumber: "8"),
+            .init(name: "Due", condition: .relativeDate, relativeDate: .overdue)
+        ]
+        XCTAssertTrue(MacSharedFilters.canPersist(filters))
+        let raw = MacSharedFilters.patch(filters, into: ["properties": [["name": "Due", "date": ["operator": "on", "date": "2026-11-01"], "futureKey": 1]]])
+        let json = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: raw))
+        let properties = try XCTUnwrap((json as? [String: Any])?["properties"] as? [[String: Any]])
+        XCTAssertTrue(properties.allSatisfy { $0["valueKeys"] is NSNull && $0["date"] == nil }, "Older clients must read conditions as a presence filter")
+        XCTAssertEqual(properties.last?["futureKey"] as? Int, 1)
+        XCTAssertEqual((properties[2]["condition"] as? [String: Any])?["endValue"] as? Double, 8)
+        let decoded = MacSharedFilters.decode(json).properties
+        XCTAssertEqual(decoded.map(\.condition), [.empty, .unchecked, .number, .relativeDate])
+        XCTAssertEqual(decoded[2].numberComparison, .between); XCTAssertEqual(decoded[2].number, "2"); XCTAssertEqual(decoded[2].endNumber, "8")
+        XCTAssertEqual(decoded[3].relativeDate, .overdue)
+        filters.properties = [.init(name: "Points", condition: .number, number: "")]
+        XCTAssertFalse(MacSharedFilters.canPersist(filters))
+        let state = MacCollectionState(filters: .init(properties: [.init(name: "Due", condition: .relativeDate, relativeDate: .next7)]))
+        let restored = try JSONDecoder().decode(MacCollectionState.self, from: JSONEncoder().encode(state)).filters.properties.first
+        XCTAssertEqual(restored?.condition, .relativeDate); XCTAssertEqual(restored?.relativeDate, .next7)
+    }
     func testCollectionSnippetsKeepWordsSeparateAcrossHTMLBreaksWithoutChangingFiles() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Zerus-snippet-breaks-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

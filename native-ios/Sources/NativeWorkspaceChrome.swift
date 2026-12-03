@@ -138,6 +138,21 @@ struct NativeWorkspaceDrawer<Sidebar: View, Content: View>: View {
                 }
             }
             .clipped()
+            // The status bar and home indicator strips sit outside the clip.
+            // Paint them with the theme: page colour under the content (it
+            // slides with it) and sidebar colour under the open drawer.
+            .background {
+                ZStack(alignment: .leading) {
+                    Accent.sidebar
+                    Accent.paper
+                        .clipShape(.rect(cornerRadius: 24 * progress))
+                        .shadow(color: .black.opacity(isOpen ? 0.18 : 0), radius: 16, x: -4)
+                        .offset(x: offset)
+                }
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+            }
             .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: isOpen)
             .accessibilityAction(.escape) { isOpen = false }
         }

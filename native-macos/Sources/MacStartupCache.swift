@@ -59,6 +59,7 @@ actor MacStartupCache {
         let folders: [String]
         var folderIconBytes: Data?
         var folderIssue: String?
+        var noteDefaultsBytes: Data?
         let schema: Data?
         let views: Data?
         let tasks: Data?
@@ -107,7 +108,7 @@ actor MacStartupCache {
             if let tasks = payload.tasks { _ = try NativeTaskData(tasks) }
             guard try MacStartupIdentity.read(root) == identity else { return nil }
             previous = payload
-            return .init(snapshot: .init(notes: notes.sorted { $0.modified > $1.modified }, files: payload.files.map(\.path), fileDates: Dictionary(uniqueKeysWithValues: payload.files.map { ($0.path, .init(modified: $0.modified, created: $0.created)) }), folders: payload.folders, folderIssue: payload.folderIssue, macFolderIconBytes: payload.folderIconBytes), schema: payload.schema, views: payload.views, tasks: payload.tasks)
+            return .init(snapshot: .init(notes: notes.sorted { $0.modified > $1.modified }, files: payload.files.map(\.path), fileDates: Dictionary(uniqueKeysWithValues: payload.files.map { ($0.path, .init(modified: $0.modified, created: $0.created)) }), folders: payload.folders, folderIssue: payload.folderIssue, noteDefaultsBytes: payload.noteDefaultsBytes, macFolderIconBytes: payload.folderIconBytes), schema: payload.schema, views: payload.views, tasks: payload.tasks)
         } catch { return nil }
     }
     func store(_ value: MacStartupSnapshot, identity: MacStartupIdentity, requested: UInt64) {
@@ -122,7 +123,7 @@ actor MacStartupCache {
                 guard size <= Self.maximumBodyBytes else { invalidate(URL(fileURLWithPath: identity.path)); return }
                 records.append(.init(path: note.path, body: body, modified: note.modified, created: note.created))
             }
-            let payload = Payload(identity: identity, notes: records.sorted { $0.path < $1.path }, files: value.snapshot.files.map { path in .init(path: path, modified: value.snapshot.fileDates[path]?.modified ?? .distantPast, created: value.snapshot.fileDates[path]?.created) }, folders: value.snapshot.folders, folderIconBytes: value.snapshot.macFolderIconBytes, folderIssue: value.snapshot.folderIssue, schema: value.schema, views: value.views, tasks: value.tasks)
+            let payload = Payload(identity: identity, notes: records.sorted { $0.path < $1.path }, files: value.snapshot.files.map { path in .init(path: path, modified: value.snapshot.fileDates[path]?.modified ?? .distantPast, created: value.snapshot.fileDates[path]?.created) }, folders: value.snapshot.folders, folderIconBytes: value.snapshot.macFolderIconBytes, folderIssue: value.snapshot.folderIssue, noteDefaultsBytes: value.snapshot.noteDefaultsBytes, schema: value.schema, views: value.views, tasks: value.tasks)
             let file = Self.location(URL(fileURLWithPath: identity.path))
             if payload == previous, FileManager.default.fileExists(atPath: file.path) { return }
             try safeDirectory()

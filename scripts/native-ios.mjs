@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { prepareDerivedData } from './build-paths.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -9,7 +10,7 @@ const action = args.shift() ?? 'build';
 const option = (name) => { const index = args.indexOf(name); return index < 0 ? undefined : args[index + 1]; };
 const device = option('--device');
 const simulator = option('--simulator');
-const derived = path.join(root, 'artifacts/native-ios', simulator ? 'simulator' : 'device');
+const derived = prepareDerivedData(simulator ? 'ios-simulator' : 'ios-device', root);
 const configuration = simulator ? 'Debug' : 'Release';
 const app = path.join(derived, 'Build/Products', `${configuration}-${simulator ? 'iphonesimulator' : 'iphoneos'}`, 'ZerusNative.app');
 function run(command, argv, capture = false) {

@@ -71,7 +71,7 @@ final class NativeFolderTests: XCTestCase {
         try await store.createFolder("Beta/Child", workspace: workspace)
         XCTAssertEqual(store.notes.count, 1)
         store.reorderFolder("Beta", direction: -1, workspace: workspace)
-        XCTAssertEqual(store.folders, ["Beta", "Beta/Child", "Alpha", "Alpha/Child", "Inbox"])
+        XCTAssertEqual(store.folders, ["Beta", "Beta/Child", "Alpha", "Alpha/Child"], "Root notes are not a folder")
         let cold = VaultStore(); await cold.open(root)
         XCTAssertEqual(cold.activeVaultID, id); XCTAssertEqual(cold.folders, store.folders)
         let oldIconPicker = try await store.folderIconSnapshot(workspace: workspace)

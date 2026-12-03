@@ -27,6 +27,16 @@ struct MacNavigationState: Codable {
     var keptFolders: Set<String> = []
     var collapsedFolders: Set<String> = []
     var importedHideSubtypes: Bool? = nil
+    /// Earlier builds stored the old "Recently updated" default for every
+    /// view. Once migrated, views without an explicit sort follow Settings.
+    var followsPreferredSort: Bool? = nil
+    func migratingPreferredSort() -> Self {
+        guard followsPreferredSort != true else { return self }
+        var next = self
+        for (key, state) in collections where state.sort == NativeNoteSort.updatedDescending.rawValue { next.collections[key]?.sort = nil }
+        next.followsPreferredSort = true
+        return next
+    }
     static let globalViews: Set<String> = ["All Notes", "Tasks", "Links", "Files", "External Notes", "Pinned", "Archive", "Trash"]
     func validated(notes: [NoteDocument], folders: [String]) -> Self {
         let paths = Set(notes.map(\.path))
@@ -61,7 +71,8 @@ struct MacNavigationState: Codable {
 struct MacCollectionState: Codable {
     var query = ""
     var mode = "List"
-    var sort = NativeNoteSort.updatedDescending.rawValue
+    /// Nil follows the favourite sort chosen in Settings.
+    var sort: String? = nil
     var date = NativeNoteDate.any.rawValue
     var includeArchived = false
     var folders: Set<String> = []
@@ -77,16 +88,21 @@ struct MacCollectionState: Codable {
         let comparison: String?
         let date: String
         let endDate: String
+        var condition: String? = nil
+        var numberComparison: String? = nil
+        var number: String? = nil
+        var endNumber: String? = nil
+        var relativeDate: String? = nil
     }
     init(query: String = "", mode: String = "List", filters: NativeCollectionFilters = .init(), hideSubtypes: Bool = false, layout: MacCollectionLayout? = nil) {
-        self.layout = layout; self.query = query; self.mode = mode; self.sort = filters.sort.rawValue; self.date = filters.date.rawValue
+        self.layout = layout; self.query = query; self.mode = mode; self.sort = filters.sort == .preferred ? nil : filters.sort.rawValue; self.date = filters.date.rawValue
         includeArchived = filters.includeArchived; folders = filters.folders; extensions = filters.extensions
         matchAnyProperty = filters.matchAnyProperty; self.hideSubtypes = hideSubtypes
-        properties = filters.properties.map { filter in .init(name: filter.name, values: filter.values?.sorted { $0.id < $1.id }.map { .init(kind: $0.kind.rawValue, value: $0.value) }, comparison: filter.dateComparison?.rawValue, date: filter.date, endDate: filter.endDate) }
+        properties = filters.properties.map { filter in .init(name: filter.name, values: filter.values?.sorted { $0.id < $1.id }.map { .init(kind: $0.kind.rawValue, value: $0.value) }, comparison: filter.dateComparison?.rawValue, date: filter.date, endDate: filter.endDate, condition: filter.condition?.rawValue, numberComparison: filter.numberComparison.rawValue, number: filter.number, endNumber: filter.endNumber, relativeDate: filter.relativeDate.rawValue) }
     }
     var filters: NativeCollectionFilters {
-        .init(sort: NativeNoteSort(rawValue: sort) ?? .updatedDescending, date: NativeNoteDate(rawValue: date) ?? .any, includeArchived: includeArchived, folders: folders, extensions: extensions, matchAnyProperty: matchAnyProperty, properties: properties.map { property in
-            .init(name: property.name, values: property.values.map { Set($0.compactMap { value in NativeCollectionValue.Kind(rawValue: value.kind).map { NativeCollectionValue(kind: $0, value: value.value) } }) }, dateComparison: property.comparison.flatMap(NativePropertyDateComparison.init(rawValue:)), date: property.date, endDate: property.endDate)
+        .init(sort: sort.flatMap(NativeNoteSort.init(rawValue:)) ?? .preferred, date: NativeNoteDate(rawValue: date) ?? .any, includeArchived: includeArchived, folders: folders, extensions: extensions, matchAnyProperty: matchAnyProperty, properties: properties.map { property in
+            .init(name: property.name, values: property.values.map { Set($0.compactMap { value in NativeCollectionValue.Kind(rawValue: value.kind).map { NativeCollectionValue(kind: $0, value: value.value) } }) }, dateComparison: property.comparison.flatMap(NativePropertyDateComparison.init(rawValue:)), date: property.date, endDate: property.endDate, condition: property.condition.flatMap(NativePropertyCondition.init(rawValue:)), numberComparison: property.numberComparison.flatMap(NativeNumberComparison.init(rawValue:)) ?? .equal, number: property.number ?? "", endNumber: property.endNumber ?? "", relativeDate: property.relativeDate.flatMap(NativeRelativeDate.init(rawValue:)) ?? .today)
         })
     }
 }

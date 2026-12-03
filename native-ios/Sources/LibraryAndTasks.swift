@@ -80,7 +80,7 @@ struct LibraryView: View {
                             Button("Rename folder", systemImage: "pencil") { renameFolder = .init(path: folder) }
                             Button("Delete folder", systemImage: "trash", role: .destructive) { trashFolder = .trash(folder) }
                         }
-                        Button("Add subfolder", systemImage: "folder.badge.plus") { newFolder = .init(parent: folder == "Inbox" && !vault.folderPaths.contains("Inbox") ? "" : folder) }
+                        Button("Add subfolder", systemImage: "folder.badge.plus") { newFolder = .init(parent: folder) }
                     } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
                         .accessibilityLabel("Actions for \(folder)").buttonStyle(.borderless)
                     }

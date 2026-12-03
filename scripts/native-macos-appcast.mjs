@@ -6,9 +6,10 @@ import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { verifyNativeMacApp } from './native-macos-artifact.mjs';
 import { nativeUpdateBuildSettings } from './native-macos-updates.mjs';
+import { derivedDataPath } from './build-paths.mjs';
 
 const sparkleNamespace = 'http://www.andymatuschak.org/xml-namespaces/sparkle';
-const tools = resolve('artifacts/native-macos/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin');
+const tools = join(derivedDataPath('macos'), 'SourcePackages/artifacts/sparkle/Sparkle/bin');
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 function httpsPrefix(value) {
   let url;

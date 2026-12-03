@@ -792,7 +792,7 @@ The approved separate Keychain signing account is `zerus-native`. To inspect
 its **public** key without creating/replacing it:
 
 ```sh
-artifacts/native-macos/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account zerus-native -p
+~/Library/Developer/Xcode/DerivedData/Zerus-<checkout>-<hash>/macos/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account zerus-native -p
 ```
 
 The private signing key must match the public key used when building the app.

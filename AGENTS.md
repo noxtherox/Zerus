@@ -43,6 +43,19 @@
   verification as pending; do not substitute a web preview for an iOS preview.
 - Simulator preview builds must not advance the App Store build number or
   trigger an archive, export, or TestFlight upload.
+- Each session gets its own throwaway **Zerus Preview <id>** Simulator. Never
+  run `xcrun simctl create`, clone, or reuse another Simulator for previews.
+  Run `pnpm ios:preview`: it builds this checkout, creates or reuses this
+  session's Simulator, boots it, installs the build, and prints the UDID to
+  open with the device tools. The Simulator starts without vault data.
+  It is deleted automatically when the session ends (Claude Code SessionEnd
+  hook, or the next `ios:preview` run once the session's agent process has
+  exited or it has been idle for 4 hours). Run `pnpm ios:preview:release` to
+  delete it sooner, only when the user no longer needs to inspect it, and
+  close the device-tool session too. `pnpm ios:preview:status` lists every
+  preview Simulator; `pnpm ios:preview:cleanup` deletes stale ones. For
+  Simulator tests, get the UDID with `pnpm ios:preview acquire` and run
+  `pnpm ios:native:test --simulator <UDID>`.
 
 ## Build target resolution
 
@@ -73,6 +86,19 @@
 - Earlier native previews used `com.zerus.notes.macos.native` ("Zerus Native");
   `MacIdentityMigration` copies their preferences once. Do not reuse that
   identity for production builds.
+
+## Windows desktop terminology
+
+- The Tauri/React app remains the shipping Windows app: **Windows build**,
+  **Windows release**, and the Windows part of **make a new release** mean the
+  Tauri NSIS installer (and the Store MSIX only when explicitly requested).
+- `native-windows/` is the in-progress native WinUI 3 app (C#, .NET 10,
+  Windows App SDK); see `docs/native-windows.md`. **Native Windows build**,
+  **WinUI build** or **native Windows app** mean `pnpm windows:native:build`
+  (or `:run`/`:test`/`:publish`). Never attach it to a release or submit it to
+  the Store until the user explicitly promotes it.
+- `native-windows/src/Zerus.Core` ports `src-tauri/crates/zerus-core`. Port
+  every vault-format change and its Rust tests to it in the same change.
 
 ## iOS terminology
 

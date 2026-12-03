@@ -41,7 +41,7 @@ struct MacNoteMovesView: View {
                 HStack { Button("Back") { self.review = nil }.disabled(busy); Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); Button("Move notes") { commit(review) }.keyboardShortcut(.defaultAction).disabled(review.moves.isEmpty) }
             } else {
                 Text("Choose an existing folder or enter a new path. Conflicting filenames receive a numbered name. Review every destination and any unavailable notes before moving.").macFont(.callout).foregroundStyle(.secondary)
-                Picker("Destination", selection: $folder) { Text("Vault root (Inbox)").tag(""); ForEach(workspace.folders, id: \.self) { MacFolderLabel(path: $0, icon: workspace.folderIcon($0)).tag($0) } }.disabled(!newFolder.isEmpty)
+                Picker("Destination", selection: $folder) { Text(NativeVaultRoot.label).tag(""); ForEach(workspace.folders, id: \.self) { MacFolderLabel(path: $0, icon: workspace.folderIcon($0)).tag($0) } }.disabled(!newFolder.isEmpty)
                 TextField("New folder (optional, e.g. Projects/Research)", text: $newFolder).textFieldStyle(.roundedBorder)
                 Spacer()
                 HStack { Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); Button("Review moves") { prepare() }.keyboardShortcut(.defaultAction).disabled(paths.isEmpty) }

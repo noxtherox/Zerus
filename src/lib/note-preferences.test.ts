@@ -4,7 +4,8 @@ import {
   applyNoteWidth,
   DEFAULT_NOTE_ALIGNMENT,
   DEFAULT_NOTE_WIDTH,
-  loadDefaultNoteType,
+  clearLegacyDefaultNoteType,
+  loadLegacyDefaultNoteType,
   loadFileHubExpandedSection,
   loadHtmlPreviewMode,
   loadHtmlPreviewPreference,
@@ -13,7 +14,6 @@ import {
   loadPropertiesPanelKeepOpen,
   loadNoteWidth,
   loadNoteTypeOrder,
-  saveDefaultNoteType,
   saveFileHubExpandedSection,
   saveHtmlPreviewMode,
   saveHideSubtypeNotes,
@@ -32,6 +32,7 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
   });
   vi.stubGlobal("document", {
     documentElement: {
@@ -65,19 +66,25 @@ describe("note type order preference", () => {
   });
 });
 
-describe("default note type preference", () => {
-  it("uses Inbox when a vault has no preference", () => {
-    expect(loadDefaultNoteType("/vault/one")).toEqual(["inbox"]);
+describe("legacy default note type preference", () => {
+  it("is absent when a vault has no device preference", () => {
+    expect(loadLegacyDefaultNoteType("/vault/one")).toBeNull();
+    expect(loadLegacyDefaultNoteType(null)).toBeNull();
   });
 
-  it("saves a case-sensitive type separately for each vault", () => {
-    saveDefaultNoteType("/vault/one", ["Work", "Client-Projects"]);
+  it("reads a case-sensitive type separately for each vault and can be cleared", () => {
+    values.set(
+      "zerus.defaultNoteType./vault/one",
+      JSON.stringify(["Work", "Client-Projects"]),
+    );
 
-    expect(loadDefaultNoteType("/vault/one")).toEqual([
+    expect(loadLegacyDefaultNoteType("/vault/one")).toEqual([
       "Work",
       "Client-Projects",
     ]);
-    expect(loadDefaultNoteType("/vault/two")).toEqual(["inbox"]);
+    expect(loadLegacyDefaultNoteType("/vault/two")).toBeNull();
+    clearLegacyDefaultNoteType("/vault/one");
+    expect(loadLegacyDefaultNoteType("/vault/one")).toBeNull();
   });
 });
 

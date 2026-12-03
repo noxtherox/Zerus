@@ -5,7 +5,7 @@ import Vision
 @testable import Zerus_Native
 
 final class MacAppearanceTests: XCTestCase {
-    @MainActor func testDesktopSettingsImportValidatesTheSnapshotAndRefusesStaleReviewWithoutReplacingOtherPreferences() throws {
+    @MainActor func testDesktopSettingsImportValidatesTheSnapshotAndRefusesStaleReviewWithoutReplacingOtherPreferences() async throws {
         let suite = "Zerus-desktop-import-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -19,10 +19,10 @@ final class MacAppearanceTests: XCTestCase {
         let review = try MacDesktopSettingsReview(data: data, name: "Chosen.json", defaults: defaults)
         XCTAssertEqual(defaults.dictionaryRepresentation() as NSDictionary, before, "Preparing or cancelling a review does not change preferences")
         defaults.set(90, forKey: "zerus.mac.interfaceZoom")
-        XCTAssertThrowsError(try review.apply(defaults: defaults)) { error in XCTAssertTrue(error.localizedDescription.contains("changed after review")) }
+        do { try await review.apply(defaults: defaults); XCTFail("A changed review must be refused") } catch let error { XCTAssertTrue(error.localizedDescription.contains("changed after review")) }
         XCTAssertNil(defaults.object(forKey: "zerus.mac.dateFormat")); XCTAssertEqual(defaults.integer(forKey: "zerus.mac.interfaceZoom"), 90)
         let fresh = try MacDesktopSettingsReview(data: data, name: "Chosen.json", defaults: defaults)
-        try fresh.apply(defaults: defaults)
+        try await fresh.apply(defaults: defaults)
         XCTAssertEqual(defaults.string(forKey: "zerus.mac.dateFormat"), "MM/DD/YYYY")
         XCTAssertEqual(defaults.integer(forKey: "zerus.mac.interfaceZoom"), 125)
         XCTAssertEqual(defaults.integer(forKey: "zerus.mac.noteWidth"), 60)

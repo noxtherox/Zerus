@@ -41,6 +41,8 @@ final class MacWorkspace {
     private(set) var fileMappings: NativeFileMappings?
     private(set) var folderIcons: [Data: String] = [:]
     private var folderIconBytes: Data?
+    /// `.zerus/note-defaults.json` from the latest scan (see `defaultNoteFolder`).
+    private(set) var noteDefaultsBytes: Data?
     private(set) var folderIconIssue: String?
     var settingsImport: MacDesktopSettingsReview?
     var printRequest: MacExportRequest?
@@ -87,7 +89,11 @@ final class MacWorkspace {
     var folderCollection = false
     var query = "" { didSet { if query != oldValue { editorFocusRequest = nil; clearCollectionSelection() }; persistNavigation(deferWrite: true) } }
     var filters = NativeCollectionFilters() { didSet { if filters != oldValue { clearCollectionSelection() }; persistNavigation() } }
-    var selection: String? { didSet { if let previous = oldValue, previous != selection { scheduleTitleFileSync(previous) } } }
+    var selection: String? { didSet {
+        if let previous = oldValue, previous != selection { scheduleTitleFileSync(previous) }
+        // Undo is offered only on the note the relation was removed from.
+        if relationUndo != nil, relationUndo?.sourcePath != selection { relationUndo = nil }
+    } }
     /// Title each note had when last opened, used to tell whether its file
     /// name still follows the title (see `MacTitleFileSync`).
     @ObservationIgnored private var openedTitles: [String: String] = [:]
@@ -161,6 +167,8 @@ final class MacWorkspace {
     var issue: String?
     /// A single-note move waiting for the person to choose a free filename.
     var moveConflict: NativeMoveConflict?
+    /// The last relation removal on the selected note, which can be undone on both sides.
+    var relationUndo: MacRelationUndo?
     var saveStatus: String {
         get { draftState.saveStatus }
         set { if draftState.saveStatus != newValue { draftState.saveStatus = newValue } }
@@ -593,7 +601,7 @@ final class MacWorkspace {
             let savedNavigation: Data?
             if let current = UserDefaults.standard.data(forKey: key) { savedNavigation = current }
             else { savedNavigation = try MacNavigationArchive.data(forKey: key) }
-            navigationState = savedNavigation.flatMap { try? JSONDecoder().decode(MacNavigationState.self, from: $0) } ?? .init()
+            navigationState = (savedNavigation.flatMap { try? JSONDecoder().decode(MacNavigationState.self, from: $0) } ?? .init(followsPreferredSort: true)).migratingPreferredSort()
             if cached == nil { navigationState = navigationState.validated(notes: notes, folders: folders) }
             tabs = navigationState.tabs; pinnedTabs = (navigationState.pinnedTabs ?? []).intersection(Set(tabs)); restoreCollection(navigationState.currentCollection, folder: navigationState.currentCollectionIsFolder); inspector = navigationState.inspector; keptFolders = navigationState.keptFolders; collapsedFolders = navigationState.collapsedFolders
             let restoredActive = navigationState.active
@@ -623,6 +631,7 @@ final class MacWorkspace {
     func apply(_ snapshot: VaultSnapshot, cache: Bool = true) {
         snapshotRevision += 1
         adoptFolderIcons(snapshot)
+        if noteDefaultsBytes != snapshot.noteDefaultsBytes { noteDefaultsBytes = snapshot.noteDefaultsBytes }
         // String equality is Unicode-canonical; inventory identity must retain
         // exact spellings even when a provider preserves modification dates.
         let sameNotes = notes.elementsEqual(snapshot.notes) { left, right in
@@ -642,7 +651,7 @@ final class MacWorkspace {
     }
     private func cacheCurrentSnapshot() {
         guard let identity = startupIdentity else { return }
-        let value = MacStartupSnapshot(snapshot: .init(notes: notes, files: files, fileDates: collectionFileDates, folders: folders, folderIssue: folderIconIssue, macFolderIconBytes: folderIconBytes), schema: schema?.bytes, views: sharedViews?.bytes, tasks: startupTaskData)
+        let value = MacStartupSnapshot(snapshot: .init(notes: notes, files: files, fileDates: collectionFileDates, folders: folders, folderIssue: folderIconIssue, noteDefaultsBytes: noteDefaultsBytes, macFolderIconBytes: folderIconBytes), schema: schema?.bytes, views: sharedViews?.bytes, tasks: startupTaskData)
         let previous = cacheWrite, requested = DispatchTime.now().uptimeNanoseconds
         cacheWrite = Task { await previous?.value; await MacStartupCache.shared.store(value, identity: identity, requested: requested) }
     }
@@ -752,6 +761,7 @@ final class MacWorkspace {
             }
 
         } catch { if origin == generation, epoch == metadataEpoch { issue = error.localizedDescription } }
+        if origin == generation { await migrateLegacyDefaultNoteFolder() }
         if origin == generation { await refreshPaneLayout(); cacheCurrentSnapshot() }
     }
     func adoptCLISetupSnapshot(_ snapshot: VaultSnapshot, changes: [VaultFileChange]) async {
@@ -957,14 +967,19 @@ final class MacWorkspace {
             "workspace": workspaceID.uuidString, "folders": folders,
             "navigation": try encoder.encode(navigationState).base64EncodedString(),
             "savedNavigation": UserDefaults.standard.data(forKey: MacNavigationState.key(root))?.base64EncodedString() ?? "",
-            "defaultFolder": UserDefaults.standard.object(forKey: MacNewNotePreferences.key(root)) ?? NSNull(),
+            "defaultFolder": defaultNoteFolder,
             "order": UserDefaults.standard.object(forKey: MacFolderOrdering.key(root)) ?? NSNull()
         ]
         return try JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
     }
-    func applyImportedVaultPreferences(_ source: MacDesktopSettingsSnapshot.Vault) {
-        guard let root else { return }
-        UserDefaults.standard.set(source.defaultNoteFolder, forKey: MacNewNotePreferences.key(root))
+    func applyImportedVaultPreferences(_ source: MacDesktopSettingsSnapshot.Vault) async throws {
+        guard let root, let io else { return }
+        // The default folder is a vault setting shared by every device.
+        let origin = workspaceID
+        let bytes = try await io.setDefaultNoteFolder(try NativeDefaultNoteFolder.clean(source.defaultNoteFolder))
+        guard origin == workspaceID else { return }
+        UserDefaults.standard.removeObject(forKey: MacNewNotePreferences.key(root))
+        adoptNoteDefaults(bytes)
         let order = source.folderOrder.filter { path in folders.contains { MacFolderOrdering.samePath($0, path) } }
         persistFolderOrder(order)
         for peer in Self.windows.compactMap(\.value) where peer.root.map(MacFolderOrdering.key) == MacFolderOrdering.key(root) {
@@ -977,6 +992,19 @@ final class MacWorkspace {
             peer.collapsedFolders = peer.collapsedFolders.filter { parent in !peer.keptFolders.contains { MacFolderOrdering.within($0, parent) } }
             if peer.folderCollection { peer.hideSubtypes = source.hideSubtypeNotes }
             peer.restoringNavigation = previous; peer.persistNavigation(); peer.preferenceRevision &+= 1
+        }
+    }
+    /// Views still showing the previous favourite sort follow the new one;
+    /// views with a different, explicitly chosen sort keep it.
+    static func adoptPreferredSort(replacing previous: NativeNoteSort) {
+        let next = NativeNoteSort.preferred
+        guard next != previous else { return }
+        for window in windows.compactMap(\.value) {
+            for (key, state) in window.navigationState.collections where key.hasPrefix("view:") && state.sort == previous.rawValue {
+                window.navigationState.collections[key]?.sort = nil
+            }
+            if !window.folderCollection && window.filters.sort == previous { window.filters.sort = next }
+            window.persistNavigation()
         }
     }
     func persistNavigation(deferWrite: Bool = false) {
@@ -1015,7 +1043,7 @@ final class MacWorkspace {
         let stored = navigationState.collections[(folder ? "folder:" : "view:") + value]
         let state = stored ?? .init(hideSubtypes: folder ? navigationState.importedHideSubtypes ?? false : false)
         collectionLayout = (folder ? sharedViews?.layout(value) : nil) ?? state.layout ?? .init()
-        destination = value; folderCollection = folder; query = state.query; filters = (folder ? sharedViews?.filters(value) : nil) ?? stored?.filters ?? (folder ? .init(sort: .createdDescending) : state.filters); viewMode = (folder ? sharedViews?.mode(value) : nil) ?? state.mode; hideSubtypes = state.hideSubtypes
+        destination = value; folderCollection = folder; query = state.query; filters = (folder ? sharedViews?.filters(value) : nil) ?? stored?.filters ?? state.filters; viewMode = (folder ? sharedViews?.mode(value) : nil) ?? state.mode; hideSubtypes = state.hideSubtypes
         clearCollectionSelection(); filterDraft = false; savedViews = folder ? namedViews?.entries(value) ?? [] : []; restoringNavigation = current
     }
     private func adoptSharedView(_ snapshot: MacViewSnapshot, owner: String) {
@@ -1194,7 +1222,7 @@ final class MacWorkspace {
         guard await save(), let note = notes.first(where: { $0.path == path }) else { return }
         persistNavigation()
         if !preserveCollection, !collection.contains(where: { $0.path == path }) {
-            // Root notes display “Inbox”, but do not live in an Inbox directory.
+            // Root notes have no folder collection of their own.
             // Imported root notes must open in a collection that includes them.
             let filed = note.path.contains("/")
             let target = note.trashed ? "Trash" : note.folder == "Saved links" ? "Links" : note.folder == "Files" ? "Files" : filed ? note.folder : "All Notes"
@@ -1349,8 +1377,9 @@ final class MacWorkspace {
         let origin = generation
         do {
             let name = try NativeNoteRename.cleanTitle(title)
-            var path = directory + "/" + name + ".md", number = 2
-            while notes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) { path = directory + "/" + name + " \(number).md"; number += 1 }
+            let parent = directory.isEmpty ? "" : directory + "/"
+            var path = parent + name + ".md", number = 2
+            while notes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) { path = parent + name + " \(number).md"; number += 1 }
             let noteID = UUID().uuidString.lowercased()
             let text = "---\nzerus-id: \(noteID)\n---\n# \(name)\n\n"
             try await io.write(path, data: Data(text.utf8), expected: nil)
@@ -1365,6 +1394,14 @@ final class MacWorkspace {
         } catch { issue = error.localizedDescription; return nil }
     }
     func folderIcon(_ folder: String) -> String? { folderIcons[Data(folder.utf8)] }
+    /// Publishes a written `.zerus/note-defaults.json` to every window of this vault.
+    func adoptNoteDefaults(_ bytes: Data?) {
+        for peer in Self.windows.compactMap(\.value) where peer.root?.resolvingSymlinksInPath().standardizedFileURL == root?.resolvingSymlinksInPath().standardizedFileURL {
+            guard peer.noteDefaultsBytes != bytes else { continue }
+            peer.snapshotRevision += 1; peer.refreshID = nil
+            peer.noteDefaultsBytes = bytes; peer.cacheCurrentSnapshot()
+        }
+    }
     private func adoptFolderIcons(_ snapshot: VaultSnapshot) {
         if folderIconBytes != snapshot.macFolderIconBytes {
             let icons = (try? MacFolderIconSnapshot(root: root ?? URL(fileURLWithPath: "/"), bytes: snapshot.macFolderIconBytes))?.icons ?? [:]
@@ -1435,9 +1472,10 @@ final class MacWorkspace {
         guard !busy, !preparingToClose else { throw VaultFailure(message: "Finish the current change before renaming a folder.") }
         busy = true; defer { busy = false }
         guard plan.snapshot.schema.root == root, plan.snapshot.schema.workspaceID == generation, let io, await save(), plan.snapshot.schema.workspaceID == generation else { throw VaultFailure(message: "The vault changed or saving is blocked. Review the folder again.") }
+        let previousDefault = defaultNoteFolder
         let snapshot = try await io.applyFolderRename(plan)
         guard plan.snapshot.schema.workspaceID == generation, plan.snapshot.schema.root == root else { throw VaultFailure(message: "The folder was renamed in its original vault. Reopen that vault to refresh its folders.") }
-        remapDefaultNoteFolder(from: plan.source, to: plan.destination)
+        await updateDefaultNoteFolder(from: plan.source, to: plan.destination, effective: previousDefault)
         persistFolderOrder(folderOrder.map { NativeFolderPath.remap($0, from: plan.source, to: plan.destination) })
         restoringNavigation = true
         let source = plan.source, target = plan.destination, oldSelected = selection
@@ -1462,11 +1500,12 @@ final class MacWorkspace {
         guard !busy, !preparingToClose else { throw VaultFailure(message: "Finish the current change before changing a folder.") }
         busy = true; defer { busy = false }
         guard plan.root == root, plan.workspaceID == generation, let io, await save(), plan.workspaceID == generation else { throw VaultFailure(message: "The vault changed or saving is blocked. Review the folder again.") }
+        let previousDefault = defaultNoteFolder
         let snapshot = try await io.applyFolderTrash(plan)
         guard plan.workspaceID == generation, plan.root == root else { throw VaultFailure(message: "The folder change was saved in its original vault. Reopen that vault to refresh its folders.") }
         apply(snapshot)
         if plan.action == .trash {
-            remapDefaultNoteFolder(from: plan.entry.record.folder, to: nil)
+            await updateDefaultNoteFolder(from: plan.entry.record.folder, to: nil, effective: previousDefault)
             let path = plan.entry.record.folder
             persistFolderOrder(folderOrder.filter { $0 != path && !$0.hasPrefix(path + "/") })
             keptFolders = keptFolders.filter { $0 != path && !$0.hasPrefix(path + "/") }
@@ -1774,4 +1813,93 @@ final class MacWorkspace {
         } else { issue = targets.isEmpty ? "This note link could not be found in the current vault." : "This note link matches more than one note. Use a stable note link." }
     }
     func reveal(_ note: NoteDocument) { if let root { NSWorkspace.shared.activateFileViewerSelecting([root.appendingPathComponent(note.path)]) } }
+}
+
+/// A reviewed removal of one target from a paired relation. The plan is built
+/// by the same planner as the relation editor, so the inverse link on the
+/// target note is removed in the same transaction.
+struct MacRelationRemoval: Identifiable {
+    let id = UUID()
+    let workspaceID: UUID
+    let sourcePath: String
+    let relation: String
+    let title: String
+    /// The removed note; nil for an unresolved link, which has no inverse.
+    let targetPath: String?
+    var resolved: Bool { targetPath != nil }
+    let plan: NativeRelationPlan
+    /// Labels for each note's automatic history version.
+    let historyLabels: [String: String]
+    /// Changed notes other than the source and the removed target, e.g. legacy
+    /// links that the planner upgrades to stable paired links.
+    let otherChanges: [String]
+}
+
+/// Re-adds a removed target through the paired planner, so both notes are
+/// restored together. Restoring one note from history would leave the other
+/// note's inverse link missing.
+struct MacRelationUndo: Equatable {
+    let workspaceID: UUID
+    let sourcePath: String
+    let relation: String
+    let targetPath: String
+    let title: String
+}
+
+extension MacWorkspace {
+    static func relationHistoryLabels(_ changed: [String], source: String, target: String?, sourceTitle: String, targetTitle: String, relation: String, restoring: Bool) -> [String: String] {
+        var labels: [String: String] = [:]
+        for path in changed { labels[path] = "Relation links updated with “\(sourceTitle)”" }
+        labels[source] = restoring ? "Restored “\(targetTitle)” to \(relation)" : target == nil ? "Removed unavailable link “\(targetTitle)” from \(relation)" : "Removed “\(targetTitle)” from \(relation)"
+        if let target { labels[target] = restoring ? "Relinked to “\(sourceTitle)” (\(relation))" : "Unlinked from “\(sourceTitle)” (\(relation))" }
+        return labels
+    }
+    /// Plans removing `reference` (a raw frontmatter value) from relation `name`
+    /// on the selected note. Nothing is written until `commitRelationRemoval`.
+    func prepareRelationRemoval(_ name: String, reference: String, title: String) async -> MacRelationRemoval? {
+        guard !busy, let io, let path = selection else { return nil }
+        let origin = workspaceID
+        // The snapshot reads from disk, so pending editor text must land first.
+        guard await save(), origin == workspaceID, selection == path else { return nil }
+        do {
+            let snapshot = try await io.relationSnapshot(notePath: path, name: name)
+            let current = try snapshot.selection()
+            var selected = current.paths, unresolved = Set(current.unresolved)
+            let found = snapshot.matches(reference)
+            var removedPath: String?
+            if unresolved.contains(reference) { unresolved.remove(reference) }
+            else if found.count == 1, selected.contains(found[0].path) { selected.remove(found[0].path); removedPath = found[0].path }
+            else { throw VaultFailure(message: "This relation changed. Reload note information and try again.") }
+            let plan = try snapshot.plan(selected: selected, unresolved: unresolved)
+            guard origin == workspaceID, selection == path else { return nil }
+            let others = plan.changedNotes.filter { $0 != path && $0 != removedPath }
+            let labels = Self.relationHistoryLabels(plan.changedNotes, source: path, target: removedPath, sourceTitle: snapshot.source?.title ?? path, targetTitle: title, relation: name, restoring: false)
+            return MacRelationRemoval(workspaceID: origin, sourcePath: path, relation: name, title: title, targetPath: removedPath, plan: plan, historyLabels: labels, otherChanges: others)
+        } catch { issue = error.localizedDescription; return nil }
+    }
+    func commitRelationRemoval(_ removal: MacRelationRemoval) async {
+        guard let io, removal.workspaceID == workspaceID, selection == removal.sourcePath else { issue = "The note changed. Remove the relation again."; return }
+        guard await save(), removal.workspaceID == workspaceID else { return }
+        do {
+            apply(try await io.applyRelation(removal.plan, historyLabels: removal.historyLabels)); await reloadCurrent()
+            relationUndo = removal.targetPath.map { .init(workspaceID: removal.workspaceID, sourcePath: removal.sourcePath, relation: removal.relation, targetPath: $0, title: removal.title) }
+        } catch { issue = error.localizedDescription }
+    }
+    /// Links the removed note again on both sides. It is appended after the
+    /// relation's current notes, as the relation editor does.
+    func undoRelationRemoval() async {
+        guard let undo = relationUndo, let io, undo.workspaceID == workspaceID, selection == undo.sourcePath else { relationUndo = nil; return }
+        guard await save(), undo.workspaceID == workspaceID, selection == undo.sourcePath else { return }
+        do {
+            let snapshot = try await io.relationSnapshot(notePath: undo.sourcePath, name: undo.relation)
+            guard snapshot.notes.contains(where: { $0.path == undo.targetPath && !$0.trashed }) else { throw VaultFailure(message: "“\(undo.title)” was moved, renamed or trashed. Link it again from \(undo.relation).") }
+            let current = try snapshot.selection()
+            let plan = try snapshot.plan(selected: current.paths.union([undo.targetPath]), unresolved: Set(current.unresolved))
+            guard undo.workspaceID == workspaceID, selection == undo.sourcePath else { return }
+            let target = snapshot.notes.first { $0.path == undo.targetPath }?.title ?? undo.title
+            let labels = Self.relationHistoryLabels(plan.changedNotes, source: undo.sourcePath, target: undo.targetPath, sourceTitle: snapshot.source?.title ?? undo.sourcePath, targetTitle: target, relation: undo.relation, restoring: true)
+            apply(try await io.applyRelation(plan, historyLabels: labels)); await reloadCurrent()
+            relationUndo = nil
+        } catch { issue = error.localizedDescription }
+    }
 }

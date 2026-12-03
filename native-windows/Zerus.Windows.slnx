@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Zerus.App/Zerus.App.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Zerus.Core/Zerus.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Zerus.Core.Tests/Zerus.Core.Tests.csproj" />
+  </Folder>
+</Solution>

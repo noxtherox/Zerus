@@ -41,7 +41,7 @@ struct NativeSchemaManager: View {
             List {
                 Section {
                     Picker("Folder", selection: $owner) { ForEach(owners, id: \.self) { Text(label($0)).tag($0) } }.accessibilityIdentifier("schema.folder")
-                } footer: { Text("Folder definitions also apply to subfolders. Inbox definitions apply to unfiled notes.") }
+                } footer: { Text("Folder definitions also apply to subfolders. Vault root definitions apply to notes outside any folder.") }
                 if let failure { Section { Text(failure).foregroundStyle(.red); Button("Reload definitions") { Task { await reload() } } } }
                 if snapshot != nil {
                     if let scopeError { Section { Text(scopeError).foregroundStyle(.red) } }
@@ -102,7 +102,7 @@ struct NativeSchemaManager: View {
             }.buttonStyle(.plain).accessibilityIdentifier("schema.definition." + definition.id).disabled(scopeError != nil)
         }
     }
-    private func label(_ owner: String) -> String { owner.isEmpty ? "Inbox (unfiled)" : owner }
+    private func label(_ owner: String) -> String { NativeVaultRoot.label(owner) }
     private func affected(_ edit: DefinitionEdit) -> Int {
         guard let original = edit.original, let snapshot else { return 0 }
         return vault.notes.filter { note in
@@ -142,7 +142,7 @@ private struct NativeDefinitionEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Folder", value: owner.isEmpty ? "Inbox (unfiled)" : owner)
+                    LabeledContent("Folder", value: NativeVaultRoot.label(owner))
                     TextField("Name", text: $name).accessibilityIdentifier("schema.name")
                     Picker("Type", selection: $type) {
                         ForEach(NativePropertyType.allCases.filter { $0 != .relation && $0 != .unsupported }) { Text($0.label).tag($0) }

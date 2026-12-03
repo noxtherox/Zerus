@@ -291,6 +291,21 @@ through SwiftPM. These parse Markdown and clipboard HTML; TextKit 2 remains the
 editor. Their license notices are bundled and available in Settings → Open-source
 licenses. Settings also shows the installed version and build.
 
+Simulator previews use one throwaway **Zerus Preview <id>** Simulator per
+agent session (`scripts/ios-preview.mjs`), so parallel sessions never wait on or
+overwrite each other's build. A session's Simulator is deleted by the Claude
+Code `SessionEnd` hook in `.claude/settings.json`, or by the next run on the Mac
+once the session's `claude`/`codex` process has exited or the Simulator has been
+idle for `ZERUS_PREVIEW_IDLE_HOURS` (default 4):
+
+```sh
+pnpm ios:preview            # build, create/boot this session's Simulator, install, print its UDID
+pnpm ios:preview acquire    # create/boot it without installing (e.g. before Simulator tests)
+pnpm ios:preview:status     # every preview Simulator and whether its session is over
+pnpm ios:preview:release    # delete this session's Simulator now
+pnpm ios:preview:cleanup    # delete stale preview Simulators (--all: every one)
+```
+
 ```sh
 xcrun devicectl list devices --timeout 5
 pnpm ios:native:build --device <physical-iphone-UDID>
@@ -304,7 +319,8 @@ pnpm ios:native:test --simulator <simulator-UDID>
 The build command generates `native-ios/ZerusNative.xcodeproj`, builds the
 **Release** development-signed app, then checks its signature, bundle identity,
 and SwiftUI scene manifest. Output:
-`artifacts/native-ios/device/Build/Products/Release-iphoneos/ZerusNative.app`.
+`~/Library/Developer/Xcode/DerivedData/Zerus-<checkout>-<hash>/ios-device/Build/Products/Release-iphoneos/ZerusNative.app`
+(see `scripts/build-paths.mjs`).
 The install command installs that exact app, then launches it. Enable Developer
 Mode on the phone and trust this Mac first. It does not upload to TestFlight,
 create an archive, advance the canonical App Store build number, or create a TestFlight release. Development installation now uses the production
@@ -504,7 +520,7 @@ pin. Adding that delegate to the standalone SwiftUI target would be incorrect.
   **Copy Markdown** for editable Markdown text. **Paste plain text** matches the
   current editor style; source-mode paste retains the literal text. Markdown
   structures requiring source mode prompt for source editing before insertion.
-- Deliberate note revisions through Note actions → Revisions: create, browse,
+- Deliberate note revisions through Note actions → History → Revisions: create, browse,
   preview without editing, promote an earlier version, move individual revisions
   to recoverable Trash, and restore them. Each change presents a native review.
   Earlier versions keep separate copies of file hubs, attachment records, and
@@ -526,7 +542,7 @@ pin. Adding that delegate to the standalone SwiftUI target would be incorrect.
   Deleted notes can also be reviewed for permanent removal with their revisions,
   automatic history and unused managed copies. Standalone image/file Trash,
   unindexed orphan-file cleanup and broader large-file performance remain pending.
-- Automatic version history through Note actions → Version history. Ordinary
+- Automatic version history through Note actions → History → Version history. Ordinary
   note saves and coordinated note/property changes capture compatible UTF-16
   deltas, a checkpoint every third generation, and SHA-256 image blobs in the
   shared `.zerus/history/` layout. The note and its history share one journal.
@@ -1882,7 +1898,7 @@ format, cloud performance, iPad and accessibility verification remain pending.
 
 ## Native note export verification
 
-Note actions → Export note prepares PDF, Word and self-contained HTML from the
+Note actions → Share & export → Export note prepares PDF, Word and self-contained HTML from the
 current note text, including unsaved text, without changing the note. Properties
 can be excluded; internal frontmatter and non-rendering HTML comments (including
 table-width metadata) stay hidden. Wiki links become human-readable labels only
@@ -2389,7 +2405,7 @@ property-pane layout, palette customization and further AI preferences remain.
 
 ### Native image removal and recovery
 
-Note actions → **Images** lists individual inline Markdown image occurrences.
+Note actions → **Manage images** lists individual inline Markdown image occurrences.
 Choose one for native Quick Look/sharing or **Remove from note…**. The review
 preserves surrounding Markdown and explains whether the file will move to
 Recently Deleted or remain in place because it is shared, managed, linked,
@@ -5610,7 +5626,7 @@ Appearance includes independent seven-colour light/dark palettes,11 presets,
 native colour pickers, saved themes with reviewed replacement/delete/Undo, and
 reset to the original native colours. Settings stay on this device.
 
-Note actions → Find in note (also Command-F) searches current note text, full
+Note actions → Find (also Command-F) searches current note text, full
 code blocks and table cells. Results show context and reveal a temporary highlight
 in the editor without changing the note. A code/table result selects its block;
 open the block for full editing. Source mode searches its literal displayed source.

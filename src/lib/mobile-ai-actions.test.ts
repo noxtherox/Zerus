@@ -82,7 +82,7 @@ describe("mobile AI note actions", () => {
       [{ action: "create_note", title: "Safe", body: metadata }],
       { getNotes: () => [], createNote, updateNoteBody },
     );
-    expect(createNote).toHaveBeenCalledWith(["inbox"], "# Safe\n\nRewritten text\n");
+    expect(createNote).toHaveBeenCalledWith([], "# Safe\n\nRewritten text\n");
 
     await executeMobileAIActions(
       [{ action: "set_note_body", noteId: existing.id, revision: chatContentRevision(existing.content), body: metadata }],

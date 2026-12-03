@@ -337,7 +337,7 @@ private struct MacCollectionBody: View {
             }.buttonStyle(MacBoxButtonStyle()).accessibilityAddTraits(selected ? .isSelected : []).overlay(MacAlternateOpen { openInTab(note) }.accessibilityHidden(true))
             if layout.showsFolder {
                 columnDivider
-                Text(note.folder.isEmpty ? "Inbox" : note.folder).macFont(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                Text(NativeVaultRoot.label(note.folder)).macFont(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                     .padding(.horizontal, 10).padding(.vertical, 10).frame(width: TableLayout.folder, alignment: .leading).frame(maxHeight: .infinity, alignment: .top)
             }
             ForEach(visibleFields) { field in

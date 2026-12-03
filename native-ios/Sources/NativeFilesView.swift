@@ -153,7 +153,8 @@ struct NativeFileNoteForm: View {
     @State private var source: NativeFileLease?
     @State private var storage = NativeFileStorage.copy
     @State private var title = ""
-    @State private var folder = "Inbox"
+    /// nil uses the vault's default note folder.
+    @State private var folder: String?
     @State private var picking = false
     @State private var vaultPicking = false
     @State private var busy = false
@@ -182,7 +183,7 @@ struct NativeFileNoteForm: View {
                             TextField("Title", text: $title).focused($titleFocused).accessibilityIdentifier("file.title")
                             if titleFocused { Button("Done") { titleFocused = false }.buttonStyle(.borderless).accessibilityLabel("Dismiss document keyboard").accessibilityIdentifier("file.keyboard.dismiss") }
                         }
-                        Picker("Folder", selection: $folder) { ForEach(Array(Set(["Inbox"] + vault.folders)).sorted(), id: \.self) { Text($0).tag($0) } }
+                        Picker("Folder", selection: Binding(get: { folder ?? vault.defaultNoteFolder }, set: { folder = $0 })) { ForEach(Array(Set(["", folder ?? vault.defaultNoteFolder] + vault.folders)).sorted(), id: \.self) { Text(NativeVaultRoot.label($0)).tag($0) } }
                     }
                 }
                 if let issue { Section { Text(issue).foregroundStyle(.red).textSelection(.enabled) } }
@@ -210,7 +211,7 @@ struct NativeFileNoteForm: View {
         guard !busy else { return }; busy = true; titleFocused = false
         Task {
             defer { busy = false }
-            do { let note = try await vault.saveFileHub(session: session, original: original, source: source, storage: storage, title: title, folder: folder, workspace: workspaceID); saved(note); dismiss() }
+            do { let note = try await vault.saveFileHub(session: session, original: original, source: source, storage: storage, title: title, folder: folder ?? vault.defaultNoteFolder, workspace: workspaceID); saved(note); dismiss() }
             catch is CancellationError {} catch { issue = error.localizedDescription }
         }
     }

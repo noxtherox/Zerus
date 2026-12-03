@@ -66,10 +66,10 @@ final class MacWorkspaceTests: XCTestCase {
             XCTAssertEqual(try store.vaultSettingsStamp(), before, "Review and Cancel are read-only")
             XCTAssertEqual(review.vaultReview?.missing, ["Absent", "Absent"])
             store.keptFolders = ["Inbox"]
-            XCTAssertThrowsError(try review.apply(defaults: defaults)) { XCTAssertTrue($0.localizedDescription.contains("changed after review")) }
+            do { try await review.apply(defaults: defaults); XCTFail("A changed review must be refused") } catch { XCTAssertTrue(error.localizedDescription.contains("changed after review")) }
             XCTAssertNil(defaults.object(forKey: "zerus.mac.dateFormat"), "Vault conflict is checked before app-wide writes")
             let fresh = try MacDesktopSettingsReview(data: data, name: "Vault.json", defaults: defaults, workspace: store)
-            try fresh.apply(defaults: defaults)
+            try await fresh.apply(defaults: defaults)
             XCTAssertEqual(store.defaultNoteFolder, "Work/Research")
             XCTAssertEqual(store.orderedFolders, ["Work", "Work/Research", "Inbox"])
             XCTAssertEqual(store.keptFolders, ["Work/Research"]); XCTAssertFalse(store.collapsedFolders.contains("Work"))
@@ -83,7 +83,7 @@ final class MacWorkspaceTests: XCTestCase {
             XCTAssertEqual(reopened.keptFolders, ["Work/Research"]); XCTAssertTrue(reopened.hideSubtypes)
             let staleVault = try MacDesktopSettingsReview(data: data, name: "Vault.json", defaults: defaults, workspace: store)
             await store.openVault(root)
-            XCTAssertThrowsError(try staleVault.apply(defaults: defaults)) { XCTAssertTrue($0.localizedDescription.contains("changed after review")) }
+            do { try await staleVault.apply(defaults: defaults); XCTFail("A changed review must be refused") } catch { XCTAssertTrue(error.localizedDescription.contains("changed after review")) }
             for (path, text) in ["Inbox/A.md":"# A\n", "Work/Parent.md":"# Parent\n", "Work/Research/B.md":"# B\n"] {
                 XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(path)), Data(text.utf8))
             }
@@ -1822,8 +1822,9 @@ final class MacWorkspaceTests: XCTestCase {
 
     func testConfiguredNewNoteFolderPersistsPerVaultAcrossWindowsAndRespectsExplicitDestinations() async throws {
         try await withVault(["Work/A.md": note("a", title: "A"), "Other/B.md": note("b", title: "B")]) { root, store in
-            XCTAssertEqual(store.defaultNoteFolder, "Inbox")
-            try store.setDefaultNoteFolder("Work", workspace: store.workspaceID)
+            XCTAssertEqual(store.defaultNoteFolder, "Notes")
+            try await store.setDefaultNoteFolder("Work", workspace: store.workspaceID)
+            XCTAssertEqual(NativeDefaultNoteFolder.stored(try Data(contentsOf: root.appendingPathComponent(NativeDefaultNoteFolder.path))), "Work", "The default is saved in the vault")
             let peer = MacWorkspace(); await peer.openVault(root)
             XCTAssertEqual(peer.defaultNoteFolder, "Work")
             for (index, section) in MacNavigationState.globalViews.sorted().enumerated() {
@@ -1847,16 +1848,18 @@ final class MacWorkspaceTests: XCTestCase {
             let peerCreated = await peer.createNote(title: "From peer")
             XCTAssertEqual(peerCreated, "Work/From peer.md")
             await store.openCollection("All Notes")
-            var changedDuringCreation = false
+            var changedDuringCreation = false, change: Task<Void, Never>?
             let subscription = store.busyPublisher.sink { busy in
                 if busy && !changedDuringCreation {
                     changedDuringCreation = true
-                    do { try peer.setDefaultNoteFolder("Other", workspace: peer.workspaceID) }
-                    catch { XCTFail(error.localizedDescription) }
+                    change = Task { @MainActor in
+                        do { try await peer.setDefaultNoteFolder("Other", workspace: peer.workspaceID) }
+                        catch { XCTFail(error.localizedDescription) }
+                    }
                 }
             }
             let captured = await store.createNote(title: "Captured default")
-            subscription.cancel()
+            subscription.cancel(); await change?.value
             XCTAssertTrue(changedDuringCreation)
             XCTAssertEqual(captured, "Work/Captured default.md", "A new default in a peer window applies to the next note, not an already accepted creation")
             XCTAssertEqual(store.defaultNoteFolder, "Other")
@@ -1865,22 +1868,22 @@ final class MacWorkspaceTests: XCTestCase {
             XCTAssertEqual(inFolder, "Other/From folder.md")
             let explicit = await store.createNote(title: "Explicit", folder: "Work")
             XCTAssertEqual(explicit, "Work/Explicit.md")
-            try peer.setDefaultNoteFolder("Other", workspace: peer.workspaceID)
+            try await peer.setDefaultNoteFolder("Other", workspace: peer.workspaceID)
             XCTAssertEqual(store.defaultNoteFolder, "Other")
             let restored = MacWorkspace(); await restored.openVault(root)
             await restored.openCollection("All Notes")
             let afterRestart = await restored.createNote(title: "After restart")
             XCTAssertEqual(afterRestart, "Other/After restart.md")
             try await withVault(["Separate/A.md": note("separate", title: "Separate")]) { _, separate in
-                XCTAssertEqual(separate.defaultNoteFolder, "Inbox")
+                XCTAssertEqual(separate.defaultNoteFolder, "Notes")
                 let created = await separate.createNote(title: "Separate default")
-                XCTAssertEqual(created, "Inbox/Separate default.md")
+                XCTAssertEqual(created, "Notes/Separate default.md")
             }
         }
     }
     func testRootNoteLinkCreationUsesConfiguredDefaultWhenNoFolderWasChosen() async throws {
         try await withVault(["Root.md": note("root", title: "Root"), "Work/A.md": note("a", title: "A")]) { root, store in
-            try store.setDefaultNoteFolder("Work", workspace: store.workspaceID)
+            try await store.setDefaultNoteFolder("Work", workspace: store.workspaceID)
             await store.openNote("Root.md")
             await store.follow("Missing from root")
             let request = try XCTUnwrap(store.missingNoteLink)
@@ -1894,10 +1897,10 @@ final class MacWorkspaceTests: XCTestCase {
     }
     func testDocumentCreationFreezesDefaultFolderBeforePeerPreferenceChanges() async throws {
         try await withVault(["Work/A.md": note("a", title: "A"), "Other/B.md": note("b", title: "B"), "Reference.txt": "Keep this original document."]) { root, store in
-            try store.setDefaultNoteFolder("Work", workspace: store.workspaceID)
+            try await store.setDefaultNoteFolder("Work", workspace: store.workspaceID)
             let request = try await store.prepareFileHub(), source = try NativeFileLease(scope: root.appendingPathComponent("Reference.txt"))
             let peer = MacWorkspace(); await peer.openVault(root)
-            try peer.setDefaultNoteFolder("Other", workspace: peer.workspaceID)
+            try await peer.setDefaultNoteFolder("Other", workspace: peer.workspaceID)
             let saved = try await store.saveFileHub(request, source: source, storage: .copy, title: "Reference", folder: request.defaultFolder)
             XCTAssertEqual(saved.path, "Work/Reference.md")
             XCTAssertNotNil(saved.fileHub)
@@ -1915,7 +1918,7 @@ final class MacWorkspaceTests: XCTestCase {
             XCTAssertEqual(store.selection, created, "The created path must match the scanned path so its editor can open")
             XCTAssertTrue(store.body.contains("# Inbox spelling"))
             XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("inbox/Inbox spelling.md").path))
-            try store.setDefaultNoteFolder("inbox", workspace: store.workspaceID)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(NativeDefaultNoteFolder.path).path), "The Inbox fallback writes nothing")
             await store.openCollection("All Notes")
             var renamed = false
             let subscription = store.busyPublisher.sink { busy in
@@ -1937,22 +1940,50 @@ final class MacWorkspaceTests: XCTestCase {
             XCTAssertEqual(store.selection, recased); XCTAssertTrue(store.body.contains("# Changed case"))
         }
     }
-    func testNewNoteFolderRefusesStaleOrBusySettingsAndInvalidStoredPathsFallBackToInbox() async throws {
+    func testNewNoteFolderRefusesStaleOrBusySettingsAndInvalidStoredPathsFallBackToNotes() async throws {
         try await withVault(["Work/A.md": note("a", title: "A")]) { root, store in
+            func refused(_ folder: String, _ workspace: UUID, _ message: String) async {
+                do { try await store.setDefaultNoteFolder(folder, workspace: workspace); XCTFail("Expected a refusal for " + folder) }
+                catch { XCTAssertTrue(error.localizedDescription.contains(message), error.localizedDescription) }
+            }
             let origin = store.workspaceID
-            try store.setDefaultNoteFolder("Work", workspace: origin)
+            try await store.setDefaultNoteFolder("Work", workspace: origin)
             store.busy = true
-            XCTAssertThrowsError(try store.setDefaultNoteFolder("Inbox", workspace: origin)) { XCTAssertTrue($0.localizedDescription.contains("busy")) }
+            await refused("Notes", origin, "busy")
             store.busy = false
             await store.openVault(root)
-            XCTAssertThrowsError(try store.setDefaultNoteFolder("Inbox", workspace: origin)) { XCTAssertTrue($0.localizedDescription.contains("vault changed")) }
+            await refused("Notes", origin, "vault changed")
             XCTAssertEqual(store.defaultNoteFolder, "Work")
-            XCTAssertThrowsError(try store.setDefaultNoteFolder("../Outside", workspace: store.workspaceID)) { XCTAssertTrue($0.localizedDescription.contains("available note folder")) }
+            await refused("../Outside", store.workspaceID, "folder path")
+            await refused("assets", store.workspaceID, "folder path")
             UserDefaults.standard.set("../Outside", forKey: MacNewNotePreferences.key(root))
+            XCTAssertEqual(store.defaultNoteFolder, "Work", "An invalid device value never replaces the vault value")
+            try Data("not json".utf8).write(to: root.appendingPathComponent(NativeDefaultNoteFolder.path))
+            await store.refresh()
+            XCTAssertEqual(store.defaultNoteFolder, "Notes", "An unreadable vault file is ignored")
             await store.openCollection("All Notes")
             let created = await store.createNote(title: "Safe default")
-            XCTAssertEqual(created, "Inbox/Safe default.md")
-            XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("Inbox/Safe default.md").path))
+            XCTAssertEqual(created, "Notes/Safe default.md")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("Notes/Safe default.md").path))
+            try await store.setDefaultNoteFolder("Journal/Daily", workspace: store.workspaceID)
+            XCTAssertEqual(NativeDefaultNoteFolder.stored(try Data(contentsOf: root.appendingPathComponent(NativeDefaultNoteFolder.path))), "Journal/Daily", "A new folder name can be chosen before the folder exists")
+        }
+    }
+    func testLegacyMacDefaultMigratesIntoTheVaultOnceAndIsRemoved() async throws {
+        try await withVault(["Work/A.md": note("a", title: "A")]) { root, store in
+            let key = MacNewNotePreferences.key(root)
+            UserDefaults.standard.set("Work", forKey: key)
+            XCTAssertEqual(store.defaultNoteFolder, "Work", "An unmigrated device choice still applies")
+            await store.refreshMetadata()
+            XCTAssertNil(UserDefaults.standard.object(forKey: key))
+            XCTAssertEqual(NativeDefaultNoteFolder.stored(try Data(contentsOf: root.appendingPathComponent(NativeDefaultNoteFolder.path))), "Work")
+            let peer = MacWorkspace(); await peer.openVault(root)
+            XCTAssertEqual(peer.defaultNoteFolder, "Work")
+            UserDefaults.standard.set("Inbox", forKey: key)
+            XCTAssertEqual(store.defaultNoteFolder, "Work", "The vault value wins")
+            await store.refreshMetadata()
+            XCTAssertNil(UserDefaults.standard.object(forKey: key))
+            XCTAssertEqual(NativeDefaultNoteFolder.stored(try Data(contentsOf: root.appendingPathComponent(NativeDefaultNoteFolder.path))), "Work")
         }
     }
     func testFolderOrderingMovesWholeSubtreesOnlyAmongSiblingsAndPersistsAcrossPeerWindows() async throws {
@@ -2041,7 +2072,7 @@ final class MacWorkspaceTests: XCTestCase {
             await store.desktopFiles.drain(in: store)
             XCTAssertTrue(store.desktopFiles.pending.isEmpty); XCTAssertEqual(store.selection, "Work/A.md")
             XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Work/A.md")), Data(original.replacingOccurrences(of: "Original.", with: "Kept before desktop open.").utf8))
-            try store.setDefaultNoteFolder("Work", workspace: store.workspaceID)
+            try await store.setDefaultNoteFolder("Work", workspace: store.workspaceID)
             await store.external.restore()
             let existingConnections = Set(store.external.entries.map(\.id))
             store.desktopFiles.enqueue(document); store.desktopFiles.enqueue(markdown)
@@ -2083,7 +2114,7 @@ final class MacWorkspaceTests: XCTestCase {
                 await store.openCollection("Work", folder: true)
                 store.keepFolderOpen("Work"); store.query = "A"
                 await store.openNote("Work/A.md")
-                try store.setDefaultNoteFolder("Work/Empty", workspace: store.workspaceID)
+                try await store.setDefaultNoteFolder("Work/Empty", workspace: store.workspaceID)
                 let plan = try await store.prepareFolderRename("Work", destination: "Projects/Work")
                 let active: MacWorkspace
                 if interruptedCommit {
@@ -2184,7 +2215,7 @@ final class MacWorkspaceTests: XCTestCase {
         try await withVault(["Work/A.md": note("a", title: "A"), "Work/file.txt": "keep these bytes", "Other/B.md": note("b", title: "B")]) { root, store in
             XCTAssertTrue(store.reorderFolder(.init(scope: store.folderOrderScope, source: "Work"), target: "Other", before: true))
             await store.openNote("Work/A.md")
-            try store.setDefaultNoteFolder("Work", workspace: store.workspaceID)
+            try await store.setDefaultNoteFolder("Work", workspace: store.workspaceID)
             let io = try XCTUnwrap(store.io), trash = try await store.prepareFolderTrash("Work")
             try await store.commitFolderTrash(trash)
             XCTAssertFalse(store.tabs.contains(.note("Work/A.md")))
@@ -2198,10 +2229,12 @@ final class MacWorkspaceTests: XCTestCase {
             XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Work/file.txt"), encoding: .utf8), "keep these bytes")
             await store.openNote("Work/A.md")
             XCTAssertEqual(store.current?.stableID, "a")
-            XCTAssertEqual(store.defaultNoteFolder, "Inbox")
+            XCTAssertEqual(store.defaultNoteFolder, "Notes", "Trashing the default folder removed it from the vault setting")
+            let defaults = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent(NativeDefaultNoteFolder.path))) as? [String: Any]
+            XCTAssertNil(defaults?["defaultFolder"])
             await store.openCollection("All Notes")
             let created = await store.createNote(title: "After folder restore")
-            XCTAssertEqual(created, "Inbox/After folder restore.md")
+            XCTAssertEqual(created, "Notes/After folder restore.md")
         }
     }
     func testReviewedChangesRejectAReopenedVaultActivation() async throws {

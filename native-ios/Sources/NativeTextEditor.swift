@@ -1139,6 +1139,7 @@ struct NativeTextEditor: UIViewRepresentable {
             }
             if !source {
                 if text == "\n", typedCode(textView, range: range) { return false }
+                if text == " ", typedBlock(textView, range: range) { return false }
                 if editChecklist(textView, range: range, text: text) { return false }
                 textView.typingAttributes.removeValue(forKey: .zerusImageMarkdown)
                 textView.typingAttributes.removeValue(forKey: .zerusRichBlockMarkdown)
@@ -1172,6 +1173,48 @@ struct NativeTextEditor: UIViewRepresentable {
             }
             guard !protected else { return false }
             insertCode(replacing: NSRange(location: paragraph.location, length: (marker as NSString).length), info: String(marker.dropFirst(3)).trimmingCharacters(in: .whitespaces))
+            return true
+        }
+        /// Markdown block shortcuts: typing a marker such as `#`, `-`, `1.`, `>`
+        /// or `[ ]` (inside a bullet) at the start of a paragraph and then a
+        /// space converts the paragraph instead of keeping a literal marker.
+        private func typedBlock(_ view: UITextView, range: NSRange) -> Bool {
+            guard !parent.readOnly, view.markedTextRange == nil, range.length == 0, view.attributedText.length > 0 else { return false }
+            let original = view.attributedText!, text = original.string as NSString
+            let paragraph = text.paragraphRange(for: NSRange(location: range.location, length: 0))
+            let markerRange = NSRange(location: paragraph.location, length: range.location - paragraph.location)
+            guard markerRange.length > 0, markerRange.length <= 10 else { return false }
+            let marker = text.substring(with: markerRange)
+            let current = original.attribute(.zerusBlock, at: paragraph.location, effectiveRange: nil) as? String ?? ""
+            let target: String
+            if current.isEmpty, marker.range(of: #"^(#{1,6}|[-*+]|\d{1,9}[.)]|>)$"#, options: .regularExpression) != nil {
+                target = marker + " "
+            } else if ["- ", "* ", "+ "].contains(current), marker.range(of: #"^\[[ xX]?\]$"#, options: .regularExpression) != nil {
+                target = current + (marker.count == 2 ? "[ ]" : marker) + " "
+            } else { return false }
+            var protected = false
+            original.enumerateAttributes(in: markerRange) { attributes, _, _ in
+                if attributes[.attachment] != nil || attributes[.link] != nil || attributes[.zerusInlineCode] as? Bool == true ||
+                    attributes[.zerusRichBlockMarkdown] != nil || attributes[.zerusDecoration] != nil ||
+                    (attributes[.font] as? UIFont)?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true { protected = true }
+            }
+            guard !protected else { return false }
+            let changed = NSMutableAttributedString(attributedString: original)
+            changed.deleteCharacters(in: markerRange)
+            var caret = paragraph.location
+            let remaining = (changed.string as NSString).paragraphRange(for: NSRange(location: paragraph.location, length: 0))
+            if remaining.length > 0, remaining.location == paragraph.location {
+                changed.addAttributes([.zerusBlock: target, .paragraphStyle: MarkdownText.paragraphStyle(prefix: target)], range: remaining)
+                if current.hasPrefix("#") || target.hasPrefix("#") { changed.addAttribute(.font, value: MarkdownText.font(prefix: target), range: remaining) }
+            }
+            if MarkdownText.isChecklist(target) {
+                let label = (changed.string as NSString).substring(with: remaining).trimmingCharacters(in: .whitespacesAndNewlines)
+                let checkbox = MarkdownText.checkbox(prefix: target, label: label)
+                changed.insert(checkbox, at: paragraph.location)
+                caret += checkbox.length
+            }
+            apply(changed, selection: NSRange(location: caret, length: 0), inverse: original)
+            view.typingAttributes = [.font: MarkdownText.font(prefix: target), .foregroundColor: NativeThemeUIKit.text, .zerusBlock: target, .paragraphStyle: MarkdownText.paragraphStyle(prefix: target)]
             return true
         }
         private func editChecklist(_ view: UITextView, range: NSRange, text: String) -> Bool {

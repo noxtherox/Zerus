@@ -95,7 +95,6 @@ import type { ChatScope } from "@/lib/mobile-chat-history";
 import { cn } from "@/lib/utils";
 import { noteBody } from "@/lib/frontmatter";
 import {
-  DEFAULT_TYPE,
   MAX_TYPE_DEPTH,
   buildTypeTree,
   buildTypeTreeFromCounts,
@@ -123,11 +122,15 @@ import {
 } from "@/lib/links";
 import type { PropertySchemas } from "@/lib/properties";
 import {
-  loadDefaultNoteType,
   loadNoteTypeOrder,
-  saveDefaultNoteType,
   saveNoteTypeOrder,
 } from "@/lib/note-preferences";
+import {
+  defaultNoteTypeAfterRename,
+  defaultNoteTypeOptions,
+  deletingTypeRemovesDefault,
+  FALLBACK_DEFAULT_FOLDER,
+} from "@/lib/note-defaults";
 import {
   blocksMobileNoteSwipe,
   horizontalSwipeDirection,
@@ -178,6 +181,7 @@ import {
   restoreTrashedImage,
   openImageInDefaultApp,
   savePastedImage,
+  setDefaultNoteType,
   setNoteType,
   setTypeIcon,
   toggleNoteArchived,
@@ -240,7 +244,7 @@ function presentNote(note: Note, typeIcons: Record<string, string> = {}): Mobile
   const link = getLinkHubReference(note);
   const type = link ? "Saved links" : isExternalNote(note)
     ? "External Note"
-    : typePath.join(" / ") || "Inbox";
+    : typePath.join(" / ") || "Vault root";
   return {
     id: note.id,
     archived: isArchived(note),
@@ -1376,7 +1380,7 @@ function NoteView({
                 <div className={cn("space-y-4", relationTotal > 0 && "mt-4")}>
                   {[...backlinkGroups.entries()].map(([type, notes]) => (
                     <div key={type}>
-                      <p className="mb-1.5 text-xs font-semibold text-[#ef6b62]">{type ? type.split("/").join(" / ") : "Inbox"}</p>
+                      <p className="mb-1.5 text-xs font-semibold text-[#ef6b62]">{type ? type.split("/").join(" / ") : "Vault root"}</p>
                       <div className="overflow-hidden rounded-[14px] bg-[#292a2b]">
                         {notes.map((backlink) => (
                           <button
@@ -1676,7 +1680,7 @@ interface MobileSettingsProps {
   location: string | null;
   defaultNoteType: string[];
   typeTree: TypeNode[];
-  onDefaultNoteTypeChange: (typePath: string[]) => void;
+  onDefaultNoteTypeChange: (typePath: string[] | null) => void;
   onClose: () => void;
   onChangeVault: () => void;
 }
@@ -1715,11 +1719,10 @@ function MobileSettings({
   const [providerLocationId, setProviderLocationId] = useState<string | null>(null);
   const [clearHistoryOpen, setClearHistoryOpen] = useState(false);
   const [page, setPage] = useState<MobileSettingsPage>("root");
-  const defaultTypeOptions = [...new Set([
-    typeKey(DEFAULT_TYPE),
-    ...flattenTypeKeys(typeTree),
-    typeKey(defaultNoteType),
-  ])];
+  const defaultTypeOptions = defaultNoteTypeOptions(
+    defaultNoteType,
+    flattenTypeKeys(typeTree).map((key) => key.split("/")),
+  ).map(typeKey);
   const mapFilesLocation = async (id: string) => {
     setBusyLocation(id);
     setLocationMessage(null);
@@ -1884,18 +1887,20 @@ function MobileSettings({
           <div className="rounded-[16px] bg-zerus-surface p-4">
             <label htmlFor="mobile-default-note-type" className="block text-[15px] font-semibold">Default type</label>
             <p id="mobile-default-note-type-description" className="mb-3 mt-1 text-xs leading-4 text-zerus-text/55">
-              Used when creating notes from All Notes. Inside a type, new notes use that type. Saved for this vault on this device.
+              Used when creating notes from All Notes. Inside a type, new notes use that type. Saved in the vault and shared by all devices; the folder is created when a note is first saved there. If you don't choose one, {FALLBACK_DEFAULT_FOLDER} is used.
             </p>
             <select
               id="mobile-default-note-type"
               aria-describedby="mobile-default-note-type-description"
               value={typeKey(defaultNoteType)}
-              onChange={(event) => onDefaultNoteTypeChange(parseTypePath(event.target.value))}
+              onChange={(event) => onDefaultNoteTypeChange(event.target.value.split("/"))}
               className="min-h-11 w-full min-w-0 rounded-[11px] border border-zerus-text/[0.08] bg-zerus-editor px-3 text-base text-zerus-text"
             >
               {defaultTypeOptions.map((key) => (
                 <option key={key} value={key}>
-                  {key === typeKey(DEFAULT_TYPE) ? "Inbox" : parseTypePath(key).join(" / ")}
+                  {key === typeKey(defaultNoteType)
+                    ? `${parseTypePath(key).join(" / ")} (default)`
+                    : parseTypePath(key).join(" / ")}
                 </option>
               ))}
             </select>
@@ -2161,7 +2166,7 @@ export function MobileZerus() {
   const deferredQuery = useDeferredValue(query);
   const [scope, setScope] = useState<NoteFilter>({ kind: "all" });
   const [typeOrder, setTypeOrder] = useState<string[]>(() => loadNoteTypeOrder(null));
-  const [defaultNoteType, setDefaultNoteTypeState] = useState<string[]>(() => loadDefaultNoteType(null));
+  const defaultNoteType = vault.defaultNoteType;
   const [typeActionTarget, setTypeActionTarget] = useState<TypeActionTarget | null>(null);
   const [typeDraft, setTypeDraft] = useState<string | null>(null);
   const [typeParentPath, setTypeParentPath] = useState<string[]>([]);
@@ -2222,7 +2227,6 @@ export function MobileZerus() {
 
   useEffect(() => {
     setTypeOrder(loadNoteTypeOrder(vault.location));
-    setDefaultNoteTypeState(loadDefaultNoteType(vault.location));
     setExpandedLibraryFolders(new Set());
   }, [vault.location]);
 
@@ -2382,9 +2386,8 @@ export function MobileZerus() {
     saveNoteTypeOrder(vault.location, nextOrder);
   };
 
-  const updateDefaultNoteType = (nextType: string[]) => {
-    setDefaultNoteTypeState(nextType);
-    saveDefaultNoteType(vault.location, nextType);
+  const updateDefaultNoteType = (nextType: string[] | null) => {
+    void setDefaultNoteType(nextType);
   };
 
   const startTypeCreation = (parentPath: string[] = []) => {
@@ -2463,10 +2466,8 @@ export function MobileZerus() {
           ? `${newKey}/${key.slice(oldPrefix.length)}`
           : key,
     ));
-    const defaultKey = typeKey(defaultNoteType);
-    if (defaultKey === oldKey || defaultKey.startsWith(`${oldKey}/`)) {
-      updateDefaultNoteType([...newPath, ...defaultNoteType.slice(oldPath.length)]);
-    }
+    const renamedDefault = defaultNoteTypeAfterRename(defaultNoteType, oldPath, newPath);
+    if (renamedDefault) updateDefaultNoteType(renamedDefault);
     if (scope.kind === "type") {
       const activeKey = typeKey(scope.path);
       if (activeKey === oldKey || activeKey.startsWith(`${oldKey}/`)) {
@@ -2483,9 +2484,8 @@ export function MobileZerus() {
     const deleted = await deleteType(target.path);
     if (!deleted) return;
     updateTypeOrder(typeOrder.filter((type) => type !== key && !type.startsWith(`${key}/`)));
-    const defaultKey = typeKey(defaultNoteType);
-    if (defaultKey === key || defaultKey.startsWith(`${key}/`)) {
-      updateDefaultNoteType(DEFAULT_TYPE);
+    if (deletingTypeRemovesDefault(defaultNoteType, target.path)) {
+      updateDefaultNoteType(null);
     }
     const activeKey = scope.kind === "type" ? typeKey(scope.path) : null;
     if (activeKey && (activeKey === key || activeKey.startsWith(`${key}/`))) {

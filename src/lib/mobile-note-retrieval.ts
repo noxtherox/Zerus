@@ -117,7 +117,7 @@ function answerProperties(note: Note): { entries: Array<[string, string]>; omitt
 }
 
 function typeLabel(note: Note): string {
-  return noteTypePath(note).join(" / ") || "Inbox";
+  return noteTypePath(note).join(" / ") || "Vault root";
 }
 
 function substantiveBody(note: Note): string {

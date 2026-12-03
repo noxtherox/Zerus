@@ -86,7 +86,7 @@ struct MacRelationEditor: View {
             List {
                 if let snapshot, let definition {
                     ForEach(snapshot.notes.filter { !$0.trashed && $0.path != snapshot.sourcePath && (selected.contains($0.path) || NativeRelationSnapshot.eligible($0, for: definition)) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }) { note in
-                        Toggle(isOn: Binding(get: { selected.contains(note.path) }, set: { enabled in if enabled { if !definition.relationMultiple { selected = [] }; selected.insert(note.path) } else { selected.remove(note.path) } })) { VStack(alignment: .leading) { Text(note.title); Text(note.folder).macFont(.caption).foregroundStyle(.secondary) } }
+                        Toggle(isOn: Binding(get: { selected.contains(note.path) }, set: { enabled in if enabled { if !definition.relationMultiple { selected = [] }; selected.insert(note.path) } else { selected.remove(note.path) } })) { VStack(alignment: .leading) { Text(note.title); Text(NativeVaultRoot.label(note.folder)).macFont(.caption).foregroundStyle(.secondary) } }
                     }
                 }
             }

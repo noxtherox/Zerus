@@ -99,7 +99,7 @@ final class NativeExternalTransferTests: XCTestCase {
         let png = try image(); try png.write(to: f.project.appendingPathComponent("figures/chart.png"))
         let other = f.project.appendingPathComponent("Other.md"), otherBytes = Data("# Another original\n".utf8); try otherBytes.write(to: other)
         let otherSession = try await f.external.open(other)
-        let review = try await f.vault.prepareExternalTransfer(session: f.session, project: f.projectAccess, folder: "Inbox", mode: .move, workspace: f.vault.workspaceID)
+        let review = try await f.vault.prepareExternalTransfer(session: f.session, project: f.projectAccess, folder: "", mode: .move, workspace: f.vault.workspaceID)
         let result = try await f.vault.commitExternalTransfer(review, session: f.session, external: f.external)
         XCTAssertTrue(result.sourceRemoved); XCTAssertFalse(result.recoveryPending); XCTAssertNil(result.message)
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.source.path))
@@ -149,7 +149,7 @@ final class NativeExternalTransferTests: XCTestCase {
     func testFinishingWithTheVerifiedCopyAfterAnInterruptedRemovalKeepsARecreatedOriginalUntouched() async throws {
         let preferences = NativeVaultPreferencesBackup(); defer { preferences.restore() }
         let f = try await fixture(bom: true); defer { try? FileManager.default.removeItem(at: f.root) }
-        let review = try await f.vault.prepareExternalTransfer(session: f.session, project: nil, folder: "Inbox", mode: .move, workspace: f.vault.workspaceID)
+        let review = try await f.vault.prepareExternalTransfer(session: f.session, project: nil, folder: "", mode: .move, workspace: f.vault.workspaceID)
         let presenter = DeniedExternalDeletion(url: f.source); NSFileCoordinator.addFilePresenter(presenter)
         let partial = try await f.vault.commitExternalTransfer(review, session: f.session, external: f.external)
         NSFileCoordinator.removeFilePresenter(presenter)
@@ -172,7 +172,7 @@ final class NativeExternalTransferTests: XCTestCase {
     func testDeniedSourceDeletionRetainsTheCopyAndRecoveryRecordAndAReopenedReviewCompletesTheSameMove() async throws {
         let preferences = NativeVaultPreferencesBackup(); defer { preferences.restore() }
         let f = try await fixture(bom: true); defer { try? FileManager.default.removeItem(at: f.root) }
-        let review = try await f.vault.prepareExternalTransfer(session: f.session, project: nil, folder: "Inbox", mode: .move, workspace: f.vault.workspaceID)
+        let review = try await f.vault.prepareExternalTransfer(session: f.session, project: nil, folder: "", mode: .move, workspace: f.vault.workspaceID)
         let presenter = DeniedExternalDeletion(url: f.source)
         NSFileCoordinator.addFilePresenter(presenter)
         var presenting = true; defer { if presenting { NSFileCoordinator.removeFilePresenter(presenter) } }

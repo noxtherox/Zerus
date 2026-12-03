@@ -86,7 +86,7 @@ struct MacTrashBrowser: View {
             List {
                 if page == "Notes" {
                     ForEach(store.notes.filter(\.trashed)) { note in
-                        HStack { VStack(alignment: .leading) { Text(note.title); Text(note.folder).macFont(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Restore") { Task { await store.trash(note); await reload() } }; Button("Delete permanently…", role: .destructive) { Task { await prepareNotePurge([note.path]) } } }
+                        HStack { VStack(alignment: .leading) { Text(note.title); Text(NativeVaultRoot.label(note.folder)).macFont(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Restore") { Task { await store.trash(note); await reload() } }; Button("Delete permanently…", role: .destructive) { Task { await prepareNotePurge([note.path]) } } }
                     }
                 } else if page == "Revisions" {
                     ForEach(revisions?.entries ?? []) { entry in

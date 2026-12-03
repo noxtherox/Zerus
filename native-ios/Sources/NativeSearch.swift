@@ -181,7 +181,7 @@ enum NativeSearch {
             let folder = (file.path as NSString).deletingLastPathComponent
             var item = NativeSearchItem(id: "file:" + file.path, collection: .files, title: (file.path as NSString).lastPathComponent,
                 text: file.content.isEmpty ? file.path : file.path + "\n\n" + file.content,
-                location: folder.isEmpty ? "Inbox" : folder, folder: folder.isEmpty ? "Inbox" : folder,
+                location: NativeVaultRoot.label(folder), folder: NativeVaultRoot.label(folder),
                 modified: file.modified, target: .file(file.path), preview: file.content.isEmpty ? file.path : file.content)
             item.issue = file.issue
             return item
@@ -198,7 +198,7 @@ enum NativeSearch {
             let stable = note.stableID.flatMap { identities[$0]?.count == 1 ? $0 : nil }
             let key = stable.map { "note-id:" + $0 } ?? "note-path:" + note.path
             let preview = note.snippet
-            items.append(.init(id: key, collection: collection, title: note.title, text: note.content + "\n" + note.path, location: note.folder, folder: note.folder, modified: note.modified, archived: note.archived, properties: properties, propertyExcerpts: excerpts, draft: source.drafts.contains(note.path), target: .note(path: note.path, stableID: stable), preview: preview))
+            items.append(.init(id: key, collection: collection, title: note.title, text: note.content + "\n" + note.path, location: NativeVaultRoot.label(note.folder), folder: NativeVaultRoot.label(note.folder), modified: note.modified, archived: note.archived, properties: properties, propertyExcerpts: excerpts, draft: source.drafts.contains(note.path), target: .note(path: note.path, stableID: stable), preview: preview))
         }
         for task in source.tasks {
             let location = [task.list, task.category].filter { !$0.isEmpty }.joined(separator: " · ")

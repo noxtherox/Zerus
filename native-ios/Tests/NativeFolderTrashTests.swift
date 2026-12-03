@@ -137,7 +137,7 @@ final class NativeFolderTrashTests: XCTestCase {
 
     @MainActor
     func testStoreRejectsRetiredWorkspaceReviewAndRetiresDeletedEditorsDefaultsAndOrderWithoutRecreatingNotes() async throws {
-        try text("Work/Sub/A.md", "# Original\n"); try text("Root.md", "# Root\n")
+        try text("Work/Sub/A.md", "# Original\n"); try text("Root.md", "# Root\n"); try text("Alpha/B.md", "# B\n")
         let store = VaultStore(); await store.open(root)
         let id = try XCTUnwrap(store.activeVaultID), workspace = store.workspaceID
         addTeardownBlock { UserDefaults.standard.removeObject(forKey: NativeFolderOrder.key(id)); UserDefaults.standard.removeObject(forKey: NativeNoteDefaults.key(id)) }
@@ -152,7 +152,9 @@ final class NativeFolderTrashTests: XCTestCase {
         let note = try XCTUnwrap(store.notes.first { $0.path == "Work/Sub/A.md" }), editor = try XCTUnwrap(store.session(for: note))
         let current = try await store.prepareFolderTrash("Work", workspace: store.workspaceID)
         try await store.saveFolderTrash(current)
-        XCTAssertFalse(store.notes.contains { $0.path == note.path }); XCTAssertFalse(store.folderOrder.contains("Work")); XCTAssertEqual(NativeNoteDefaults.load(id), "Inbox")
+        XCTAssertFalse(store.notes.contains { $0.path == note.path }); XCTAssertFalse(store.folderOrder.contains("Work")); XCTAssertEqual(store.defaultNoteFolder, NativeDefaultNoteFolder.fallback)
+        let defaults = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent(NativeDefaultNoteFolder.path))) as? [String: Any]
+        XCTAssertNil(defaults?["defaultFolder"]); XCTAssertEqual(defaults?["version"] as? Int, 1)
         editor.updateContent("# Retired editor must not recreate deleted file\n"); await editor.save()
         XCTAssertFalse(exists(note.path))
         let trash = try await store.folderTrashSnapshot(workspace: store.workspaceID), entry = try XCTUnwrap(trash.entries.first)

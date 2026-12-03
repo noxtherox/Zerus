@@ -126,7 +126,7 @@ final class NativeFolderRenameTests: XCTestCase {
 
     @MainActor
     func testStoreKeepsOpenEditorsDefaultsAndOrderingConnectedAndRejectsAnOldWorkspaceReview() async throws {
-        try text("Work/Sub/A.md", "# Legacy editor\n\nOriginal\n"); try text("Root.md", "# Root\n")
+        try text("Work/Sub/A.md", "# Legacy editor\n\nOriginal\n"); try text("Root.md", "# Root\n"); try text("Alpha/B.md", "# B\n")
         let store = VaultStore(); await store.open(root)
         let originalWorkspace = store.workspaceID, id = try XCTUnwrap(store.activeVaultID)
         addTeardownBlock { UserDefaults.standard.removeObject(forKey: NativeFolderOrder.key(id)); UserDefaults.standard.removeObject(forKey: NativeNoteDefaults.key(id)) }
@@ -144,7 +144,9 @@ final class NativeFolderRenameTests: XCTestCase {
         let current = try await store.prepareFolderRename(store.relationDefinitionSnapshot(), source: "Work", destination: "Archive/Done")
         try await store.saveFolderRename(current)
         XCTAssertEqual(currentEditor.document.path, "Archive/Done/Sub/A.md"); XCTAssertNotNil(currentEditor.document.stableID)
-        XCTAssertEqual(NativeNoteDefaults.load(id), "Archive/Done/Sub")
+        XCTAssertEqual(store.defaultNoteFolder, "Archive/Done/Sub")
+        XCTAssertNil(UserDefaults.standard.object(forKey: NativeNoteDefaults.key(id)), "Reopening migrated the device preference into the vault")
+        XCTAssertEqual(NativeDefaultNoteFolder.stored(try Data(contentsOf: root.appendingPathComponent(NativeDefaultNoteFolder.path))), "Archive/Done/Sub")
         XCTAssertTrue(store.folderOrder.contains("Archive/Done")); XCTAssertFalse(store.folderOrder.contains("Work"))
         XCTAssertEqual(editor.document.parts.body, originalNote.parts.body, "The retired previous-workspace editor must not be overwritten")
     }

@@ -26,7 +26,7 @@ interface CollapsedSidebarProps {
   isDesktop: boolean;
   defaultNoteType: string[];
   hideSubtypeNotes: boolean;
-  onDefaultNoteTypeChange: (typePath: string[]) => void;
+  onDefaultNoteTypeChange: (typePath: string[] | null) => void;
   onHideSubtypeNotesChange: (hidden: boolean) => void;
   onOpenFilterInNewTab: (filter: NoteFilter) => void;
   onFilterChange: (filter: NoteFilter) => void;

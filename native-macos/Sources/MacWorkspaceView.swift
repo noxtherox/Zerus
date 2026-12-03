@@ -11,6 +11,7 @@ struct MacWorkspaceView: View {
     @AppStorage("zerus.mac.dateFormat") private var dateFormat = "DD/MM/YYYY"
     @AppStorage("zerus.mac.codeBlocks") private var codeBlocks = false
     @AppStorage("zerus.mac.interfaceZoom") private var interfaceZoom = 100
+    @AppStorage(MacSidebarItem.key) private var hiddenSidebarItems = ""
     /// In full screen the traffic lights leave the title bar, so it needs no
     /// room for them.
     @State private var fullScreen = false
@@ -31,6 +32,9 @@ struct MacWorkspaceView: View {
     @State private var secondInput = ""
     @State private var typedProperty: MacPropertyEdit?
     @State private var relationName: String?
+    @State private var relationRemoval: MacRelationRemoval?
+    /// Relation groups ("<note path>|<relation>") the user expanded past the newest few.
+    @State private var expandedRelationGroups: Set<String> = []
     @State private var schemaOwner: String?
     @State private var propertyName = ""
     @State private var propertyValue = ""
@@ -224,7 +228,7 @@ struct MacWorkspaceView: View {
                     Button { newNoteSheet = true } label: { Image(systemName: "square.and.pencil") }.disabled(store.root == nil || store.busy).help("New note…")
                 }
                 MacTitleBarCapsule {
-                    Button { store.showSearch = true } label: { Image(systemName: "magnifyingglass") }.disabled(store.busy).help("Search everything (⌘F)")
+                    Button { store.showSearch = true } label: { Image(systemName: "magnifyingglass") }.disabled(store.busy).help("Search (⌘F)")
                     if CloudAIFeature.enabled {
                         Button { store.showChat = true } label: { Label("AI", systemImage: "sparkles").labelStyle(.titleAndIcon).padding(.horizontal, 6) }.foregroundStyle(macAccent).disabled(store.root == nil || store.busy).help("AI chat")
                     } else {
@@ -260,12 +264,15 @@ struct MacWorkspaceView: View {
                     Button(MacRecentVaults.menuTitle(path, among: store.recentVaults)) { Task { await store.openRecentVault(path) } }
                 }
             } label: { Label(store.vaultTitle, systemImage: "books.vertical.fill").macFont(.system(size: 14, weight: .semibold)) }.menuStyle(.borderlessButton).padding(.horizontal, 8).padding(.top, 14)
-            Button { store.showSearch = true } label: {
-                HStack { Image(systemName: "magnifyingglass"); Text("Search everything"); Spacer(); Text("⌘F").macFont(.caption) }.foregroundStyle(theme.color(.sidebarFg).opacity(0.72)).padding(8).background(theme.color(.sidebarFg).opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-            }.buttonStyle(MacBoxButtonStyle()).padding(.vertical, 8)
+            if !hiddenItems.contains(.search) {
+                Button { store.showSearch = true } label: {
+                    HStack { Image(systemName: "magnifyingglass"); Text("Search"); Spacer(); Text("⌘F").macFont(.caption) }.foregroundStyle(theme.color(.sidebarFg).opacity(0.72)).padding(8).background(theme.color(.sidebarFg).opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                }.buttonStyle(MacBoxButtonStyle()).padding(.vertical, 8)
+                    .contextMenu { sidebarItemsMenu(hiding: .search) }
+            } else { Spacer().frame(height: 8) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach([("All Notes", "doc.text"), ("Tasks", "checkmark.square"), ("Links", "link"), ("Files", "doc.on.doc"), ("External Notes", "arrow.up.right.square")], id: \.0) { name, icon in navigationRow(name, icon: icon) }
+                    ForEach(MacSidebarItem.navigation.filter { !hiddenItems.contains($0) }) { item in navigationRow(item.rawValue, icon: item.icon, item: item) }
                     HStack { Text("Types").macFont(.caption).foregroundStyle(.secondary); Spacer(); Button { ask(.folder) } label: { Image(systemName: "plus") }.buttonStyle(MacBoxButtonStyle()).help("Create folder") }.padding(.horizontal, 8).padding(.top, 15)
                     if let message = store.folderIconIssue { Text(message).macFont(.caption).foregroundStyle(.secondary).padding(.horizontal, 8) }
                     LazyVStack(spacing: 2) {
@@ -318,12 +325,27 @@ struct MacWorkspaceView: View {
                 Button("Reveal in Finder") { if let root = store.root { NSWorkspace.shared.activateFileViewerSelecting([root.appendingPathComponent(folder)]) } }
             }
     }
-    private func navigationRow(_ name: String, icon: String) -> some View {
+    private var hiddenItems: Set<MacSidebarItem> { MacSidebarItem.hidden(hiddenSidebarItems) }
+    /// Right-click menu for the top sidebar shortcuts: hide this one, or
+    /// choose which shortcuts are shown. All Notes cannot be hidden.
+    @ViewBuilder private func sidebarItemsMenu(hiding item: MacSidebarItem?) -> some View {
+        if let item, item.hideable { Button("Hide \(item.rawValue) from Sidebar") { hiddenSidebarItems = MacSidebarItem.toggled(item, visible: false, in: hiddenSidebarItems) } }
+        Menu("Show in Sidebar") {
+            ForEach(MacSidebarItem.allCases.filter(\.hideable)) { option in
+                Toggle(option.rawValue, isOn: Binding(get: { !hiddenItems.contains(option) }, set: { hiddenSidebarItems = MacSidebarItem.toggled(option, visible: $0, in: hiddenSidebarItems) }))
+            }
+        }
+    }
+    private func navigationRow(_ name: String, icon: String, item: MacSidebarItem? = nil) -> some View {
         Button { compactLibrary = false; store.navigate(name) } label: {
             HStack(spacing: 9) { Image(systemName: icon).frame(width: 16).foregroundStyle(macAccent).accessibilityHidden(true); Text(name); Spacer() }
                 .padding(.horizontal, 8).padding(.vertical, 6).background(!store.folderCollection && store.destination == name ? macAccent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(MacBoxButtonStyle()).accessibilityAddTraits(!store.folderCollection && store.destination == name ? .isSelected : []).overlay(MacAlternateOpen { store.navigate(name, newTab: true) }.accessibilityHidden(true))
-            .contextMenu { Button("Open in tab") { store.navigate(name, newTab: true) }; if name == "Trash" { Button("Deleted folders and revisions…") { trashBrowser = true } } }
+            .contextMenu {
+                Button("Open in tab") { store.navigate(name, newTab: true) }
+                if name == "Trash" { Button("Deleted folders and revisions…") { trashBrowser = true } }
+                if item != nil { Divider(); sidebarItemsMenu(hiding: item) }
+            }
     }
     /// Wide layouts (table, board, gallery, calendar) get one toolbar row and a
     /// floating selection bar; the narrow List column keeps its stacked header.
@@ -483,7 +505,7 @@ struct MacWorkspaceView: View {
             Button(note.archived ? "Unarchive" : "Archive", systemImage: "archivebox") { Task { await store.flag([note.path], archived: !note.archived) } }
             Button("Duplicate", systemImage: "square.on.square") { Task { await store.duplicate(note) } }
             Button("Rename…", systemImage: "pencil") { Task { await store.openNote(note.path); ask(.rename, value: note.title) } }
-            Menu("Move to Folder", systemImage: "folder") { Button("Vault root (Inbox)") { Task { await store.move(note, folder: "") } }; ForEach(store.folders, id: \.self) { folder in Button(folder) { Task { await store.move(note, folder: folder) } } } }
+            Menu("Move to Folder", systemImage: "folder") { Button(NativeVaultRoot.label) { Task { await store.move(note, folder: "") } }; ForEach(store.folders, id: \.self) { folder in Button(folder) { Task { await store.move(note, folder: folder) } } } }
             if note.fileHub == nil && !note.trashed {
                 Button("Link Document…", systemImage: "paperclip") {
                     Task { do { let request = try await store.prepareFileHub(note); hubInitialSource = nil; fileHubRequest = request } catch { store.issue = error.localizedDescription } }
@@ -511,7 +533,7 @@ struct MacWorkspaceView: View {
         Button(note.archived ? "Unarchive" : "Archive") { Task { await store.flag([note.path], archived: !note.archived) } }
         Button("Duplicate") { Task { await store.duplicate(note) } }
         Button("Rename…") { Task { await store.openNote(note.path); ask(.rename, value: note.title) } }
-        Menu("Move to folder") { Button("Vault root (Inbox)") { Task { await store.move(note, folder: "") } }; ForEach(store.folders, id: \.self) { folder in Button(folder) { Task { await store.move(note, folder: folder) } } } }
+        Menu("Move to folder") { Button(NativeVaultRoot.label) { Task { await store.move(note, folder: "") } }; ForEach(store.folders, id: \.self) { folder in Button(folder) { Task { await store.move(note, folder: folder) } } } }
         if !note.trashed {
             // Closed context menus are evaluated for ordinary collection rows.
             // A hub requires its ID; avoid reparsing the note when the cached
@@ -683,19 +705,33 @@ struct MacWorkspaceView: View {
         if let note = store.current {
             let frontmatter = NativeFrontmatter(note.content)
             let relations = currentDefinitions.filter { !$0.hidden && $0.type == .relation }
+            if let undo = store.relationUndo, undo.workspaceID == store.workspaceID, undo.sourcePath == note.path {
+                MacRelationUndoBanner(text: "Removed “\(undo.title)” from \(undo.relation)", disabled: store.busy,
+                                      undo: { Task { await store.undoRelationRemoval() } }, dismiss: { store.relationUndo = nil })
+            }
             ForEach(relations) { definition in
                 let targets = frontmatter.entry(definition.name)?.value?.selections ?? []
+                let groupKey = note.path + "|" + definition.name
+                let expanded = expandedRelationGroups.contains(groupKey)
+                let rows = relationRows(targets)
+                let shown = expanded ? rows : Array(rows.prefix(MacRelationRows.collapsedLimit))
                 VStack(alignment: .leading, spacing: 4) {
                     MacInspectorGroupHeader(title: definition.name, count: targets.count) { relationName = definition.name }
                     if targets.isEmpty {
                         Text("None linked").macFont(.system(size: 12)).foregroundStyle(.quaternary).padding(.horizontal, 6)
                     }
-                    ForEach(Array(targets.enumerated()), id: \.offset) { _, text in
-                        let reference = NoteReference(wikilink: "[[" + text + "]]")
-                        let found = reference?.targets(in: store.notes) ?? []
-                        let target = found.count == 1 ? found[0] : nil
-                        MacInspectorNoteLink(title: target?.title ?? (reference?.explicitLabel == true ? reference!.label : text), detail: target?.folder, available: target != nil) {
+                    ForEach(shown, id: \.offset) { row in
+                        let text = row.text, target = row.target, reference = row.reference
+                        let title = target?.title ?? (reference?.explicitLabel == true ? reference!.label : text)
+                        MacInspectorNoteLink(title: title, detail: target.map { NativeVaultRoot.label($0.folder) }, available: target != nil, icon: target.flatMap { store.folderIcon($0.folder) },
+                                             removeHelp: "Remove from " + definition.name,
+                                             remove: store.busy ? nil : { Task { relationRemoval = await store.prepareRelationRemoval(definition.name, reference: text, title: title) } }) {
                             if let target { Task { await store.openNote(target.path) } }
+                        }
+                    }
+                    if rows.count > MacRelationRows.collapsedLimit {
+                        MacInspectorShowMoreButton(hidden: rows.count - shown.count) {
+                            if expanded { expandedRelationGroups.remove(groupKey) } else { expandedRelationGroups.insert(groupKey) }
                         }
                     }
                 }.padding(.bottom, 6)
@@ -704,10 +740,30 @@ struct MacWorkspaceView: View {
                 MacInspectorGroupHeader(title: "Backlinks", count: store.backlinks.count, icon: "arrow.uturn.left")
                 if store.backlinks.isEmpty { Text("No notes link here yet").macFont(.system(size: 12)).foregroundStyle(.quaternary).padding(.horizontal, 6) }
                 ForEach(store.backlinks) { linked in
-                    MacInspectorNoteLink(title: linked.title, detail: linked.folder) { Task { await store.openNote(linked.path) } }
+                    MacInspectorNoteLink(title: linked.title, detail: NativeVaultRoot.label(linked.folder), icon: store.folderIcon(linked.folder)) { Task { await store.openNote(linked.path) } }
                 }
             }
+            .confirmationDialog("Remove relation?", isPresented: Binding(get: { relationRemoval != nil }, set: { if !$0 { relationRemoval = nil } })) {
+                Button("Remove", role: .destructive) { if let removal = relationRemoval { Task { await store.commitRelationRemoval(removal) } } }
+            } message: { Text(relationRemovalMessage) }
         }
+    }
+    /// Relation targets newest-created first; unresolved links keep their stored order after resolved ones.
+    private func relationRows(_ targets: [String]) -> [MacRelationRows.Row] {
+        let rows = targets.enumerated().map { offset, text in
+            let reference = NoteReference(wikilink: "[[" + text + "]]")
+            let found = reference?.targets(in: store.notes) ?? []
+            return MacRelationRows.Row(offset: offset, text: text, reference: reference, target: found.count == 1 ? found[0] : nil)
+        }
+        return MacRelationRows.newestFirst(rows)
+    }
+    private var relationRemovalMessage: String {
+        guard let removal = relationRemoval else { return "" }
+        var text = removal.resolved
+            ? "“\(removal.title)” will be removed from \(removal.relation). The matching link back to this note on “\(removal.title)” is removed too. Neither note is deleted, and you can undo this for both notes afterwards."
+            : "The unavailable link “\(removal.title)” will be removed from \(removal.relation)."
+        if !removal.otherChanges.isEmpty { text += "\n\nThese notes are also updated to keep their paired links consistent:\n" + removal.otherChanges.joined(separator: "\n") }
+        return text
     }
     private func inspectorType(_ definition: NativePropertyDefinition?, value: NativePropertyValue?) -> NativePropertyType {
         if let type = definition?.type, type != .unsupported { return type }

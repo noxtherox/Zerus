@@ -71,7 +71,7 @@ private final class NativeRelationDefinitionMigration {
         let owners = parts.isEmpty ? [""] : (1...parts.count).map { parts.prefix($0).joined(separator: "/") }
         for owner in owners {
             let definitions = try schema.definitions(owner: owner)
-            guard Set(definitions.map(\.id)).count == definitions.count else { throw VaultFailure(message: "\(owner.isEmpty ? "Inbox" : owner) has duplicate definitions. Resolve them before editing relations.") }
+            guard Set(definitions.map(\.id)).count == definitions.count else { throw VaultFailure(message: "\(NativeVaultRoot.label(owner)) has duplicate definitions. Resolve them before editing relations.") }
         }
         return try schema.effective(notePath: note.path)
     }

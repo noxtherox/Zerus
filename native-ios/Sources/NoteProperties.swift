@@ -264,7 +264,7 @@ struct NativePropertyDefinition: Identifiable, Sendable {
         var result: [Self] = []
         for owner in owners {
             guard let raw = schemas[owner] else { continue }
-            guard let definitions = raw as? [[String: Any]] else { throw VaultFailure(message: "The property definitions for \(owner.isEmpty ? "Inbox" : owner) are invalid.") }
+            guard let definitions = raw as? [[String: Any]] else { throw VaultFailure(message: "The property definitions for \(NativeVaultRoot.label(owner)) are invalid.") }
             for definition in definitions {
                 let value = try Self.decoded(definition, owner: owner)
                 if let index = result.firstIndex(where: { $0.id == value.id }) { result[index] = value } else { result.append(value) }

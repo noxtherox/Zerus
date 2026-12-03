@@ -130,7 +130,7 @@ struct NativeSearchView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(note.title).font(.headline).lineLimit(2)
                                     Text(semantic.first { $0.path == note.path }?.passage ?? "").font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
-                                    Text(note.folder).font(.caption).foregroundStyle(.secondary)
+                                    Text(NativeVaultRoot.label(note.folder)).font(.caption).foregroundStyle(.secondary)
                                 }.padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.plain).listRowBackground(Accent.card).accessibilityIdentifier("search.best." + note.path)
                         }

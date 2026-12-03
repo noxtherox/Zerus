@@ -21,7 +21,6 @@ import {
   type WatchEvent,
 } from "@tauri-apps/plugin-fs";
 import {
-  DEFAULT_TYPE,
   createNoteResolver,
   MAX_TYPE_DEPTH,
   TRASH_DIR,
@@ -108,7 +107,17 @@ import {
 import type { ChooseFileStorage, FileStorageMode } from "@/lib/file-storage";
 import { showError } from "@/utils/toast";
 import { mobileDiagnostic } from "@/lib/mobile-diagnostics";
-import { loadDefaultNoteType } from "@/lib/note-preferences";
+import {
+  clearLegacyDefaultNoteType,
+  loadLegacyDefaultNoteType,
+} from "@/lib/note-preferences";
+import {
+  NOTE_DEFAULTS_PATH,
+  parseDefaultFolder,
+  resolveDefaultNoteType,
+  shouldMigrateLegacyDefault,
+  updateNoteDefaultsText,
+} from "@/lib/note-defaults";
 import {
   fileNameFromPath,
   googleDriveLocationRoot,
@@ -219,6 +228,10 @@ export interface VaultState {
   schemas: PropertySchemas;
   /** Custom Tabler icon per type, keyed by full type key ("work/projects"). */
   typeIcons: TypeIcons;
+  /** Valid `defaultFolder` from `.zerus/note-defaults.json`, shared by all devices. */
+  noteDefaultFolder: string[] | null;
+  /** Effective type for new notes created outside a type (see resolveDefaultNoteType). */
+  defaultNoteType: string[];
   /** Portable view configuration per folder-backed note type. */
   typeViews: TypeViewConfigs;
   /** Named portable view presets per folder-backed note type. */
@@ -278,6 +291,12 @@ let state: VaultState = {
   extraTypes: [],
   schemas: {},
   typeIcons: {},
+  noteDefaultFolder: null,
+  defaultNoteType: resolveDefaultNoteType({
+    vaultFolder: null,
+    legacyFolder: null,
+    topLevelTypes: [],
+  }),
   typeViews: {},
   savedTypeViews: {},
   fileLocations: [],
@@ -293,6 +312,9 @@ let state: VaultState = {
   historyError: null,
   error: null,
 };
+
+/** This device's legacy default for the open vault, kept only until migrated. */
+let legacyDefaultNoteFolder: string[] | null = null;
 
 let backend: VaultBackend | null = null;
 let vaultLoadGeneration = 0;
@@ -440,8 +462,43 @@ async function recordHistorySafely(
 
 const editNotifications = createEditNotifications(emit);
 
+function* topLevelTypeNames(source: VaultState): Iterable<string> {
+  for (const path of source.extraTypes) if (path[0]) yield path[0];
+  for (const key of Object.keys(source.typeNoteCounts)) {
+    const name = key.split("/")[0];
+    if (name) yield name;
+  }
+  for (const note of source.notes) {
+    if (isExternalNote(note) || isManagedSavedLinkNote(note) || isTrashed(note)) continue;
+    const name = noteTypePath(note)[0];
+    if (name) yield name;
+  }
+}
+
+function effectiveDefaultNoteType(source: VaultState): string[] {
+  const resolved = resolveDefaultNoteType({
+    vaultFolder: source.noteDefaultFolder,
+    legacyFolder: legacyDefaultNoteFolder,
+    topLevelTypes: topLevelTypeNames(source),
+  });
+  // Keep the array identity stable so selectors don't rerender needlessly.
+  return typeKey(resolved) === typeKey(source.defaultNoteType)
+    ? source.defaultNoteType
+    : resolved;
+}
+
 function setState(patch: Partial<VaultState>, editing = false) {
   state = { ...state, ...patch };
+  if (
+    !editing &&
+    ("notes" in patch ||
+      "extraTypes" in patch ||
+      "typeNoteCounts" in patch ||
+      "noteDefaultFolder" in patch)
+  ) {
+    const defaultNoteType = effectiveDefaultNoteType(state);
+    if (defaultNoteType !== state.defaultNoteType) state = { ...state, defaultNoteType };
+  }
   // The authoritative draft changes synchronously. Only React notifications
   // wait briefly so list filtering and other vault UI stay off the typing path.
   if (editing) editNotifications.schedule();
@@ -923,6 +980,20 @@ async function loadTypeIcons(fromBackend: VaultBackend): Promise<TypeIcons> {
   }
 }
 
+async function readNoteDefaultsText(fromBackend: VaultBackend): Promise<string | null> {
+  try {
+    return await fromBackend.readText(NOTE_DEFAULTS_PATH);
+  } catch {
+    return null; // missing or unreadable — treated as absent
+  }
+}
+
+async function loadNoteDefaultFolder(
+  fromBackend: VaultBackend,
+): Promise<string[] | null> {
+  return parseDefaultFolder(await readNoteDefaultsText(fromBackend));
+}
+
 async function loadTypeViews(
   fromBackend: VaultBackend,
 ): Promise<TypeViewConfigs> {
@@ -1219,6 +1290,7 @@ async function loadVault(nextBackend: VaultBackend) {
   clearImageUrlCache();
   pendingStartupNoteLoads.clear();
   startupEditedNoteIds.clear();
+  legacyDefaultNoteFolder = loadLegacyDefaultNoteType(nextBackend.location);
   setState({
     status: "loading",
     location: nextBackend.location,
@@ -1235,6 +1307,7 @@ async function loadVault(nextBackend: VaultBackend) {
     extraTypes: [],
     schemas: {},
     typeIcons: {},
+    noteDefaultFolder: null,
     typeViews: {},
     savedTypeViews: {},
     fileLocations: [],
@@ -1352,6 +1425,7 @@ async function loadVault(nextBackend: VaultBackend) {
       historySettings,
       trashedImages,
       trashedRevisions,
+      noteDefaultFolder,
     ] = await readForStartup(Promise.all([
       canPage
         ? nextBackend.listNoteEntries!()
@@ -1375,6 +1449,7 @@ async function loadVault(nextBackend: VaultBackend) {
         reportError("load revision Trash", error);
         return [];
       }),
+      loadNoteDefaultFolder(nextBackend),
     ]));
     if (!isCurrentLoad()) return;
     if (canPage) {
@@ -1523,6 +1598,7 @@ async function loadVault(nextBackend: VaultBackend) {
       extraTypes,
       schemas: recoveredSchemas,
       typeIcons,
+      noteDefaultFolder,
       typeViews,
       savedTypeViews,
       fileLocations,
@@ -1534,6 +1610,7 @@ async function loadVault(nextBackend: VaultBackend) {
       loadingNoteIds: new Set(),
       isRefreshing: false,
     });
+    void migrateLegacyDefaultNoteType(nextBackend, isCurrentLoad);
     stabilizeVaultLinks();
     migrateLegacyRelations();
     promoteLocalFileHubs();
@@ -3029,10 +3106,7 @@ export async function openDocumentPathsFromDesktop(
 ): Promise<string[]> {
   const ids: string[] = [];
   for (const path of paths) {
-    const note = await createFileHubNote(
-      loadDefaultNoteType(state.location),
-      path,
-    );
+    const note = await createFileHubNote(state.defaultNoteType, path);
     if (note) ids.push(note.id);
   }
   return ids;
@@ -3628,7 +3702,7 @@ async function createFileHubNote(
   const id = crypto.randomUUID();
   const name = upload?.name ?? fileNameFromPath(canonical);
   const stem = name.replace(/\.[^.]+$/, "") || "Document";
-  const draft = { id, path: `${typeKey(typePath.length ? typePath : DEFAULT_TYPE)}/${sanitizeFileStem(stem)}.md` };
+  const draft = { id, path: `${typeKey(typePath.length ? typePath : state.defaultNoteType)}/${sanitizeFileStem(stem)}.md` };
   const staged: string[] = [];
   try {
     let reference: FileHubReference;
@@ -5086,6 +5160,72 @@ export function deleteTypeViewPreset(typeKeyOrPath: string, viewId: string) {
   saveNamedTypeViews(savedTypeViews);
 }
 
+// ---- default note type --------------------------------------------------------
+
+let noteDefaultsWrite: Promise<unknown> = Promise.resolve();
+
+/** Read-modify-writes `.zerus/note-defaults.json`, preserving unknown keys. */
+function writeNoteDefaultFolder(
+  target: VaultBackend,
+  defaultFolder: string[] | null,
+): Promise<void> {
+  const write = noteDefaultsWrite.then(async () => {
+    const next = updateNoteDefaultsText(
+      await readNoteDefaultsText(target),
+      defaultFolder,
+    );
+    if (next !== null) await target.write(NOTE_DEFAULTS_PATH, next);
+  });
+  noteDefaultsWrite = write.catch(() => undefined);
+  return write;
+}
+
+/** Effective type for notes created outside a type in the open vault. */
+export function getDefaultNoteType(): string[] {
+  return state.defaultNoteType;
+}
+
+/**
+ * Saves the vault-wide default type shared by every device, or with `null`
+ * removes it so the default falls back (Inbox folder, then "Notes").
+ */
+export async function setDefaultNoteType(typePath: string[] | null): Promise<boolean> {
+  const target = backend;
+  if (!target) return false;
+  const next = typePath?.length ? [...typePath] : null;
+  const previous = state.noteDefaultFolder;
+  setState({ noteDefaultFolder: next });
+  try {
+    await writeNoteDefaultFolder(target, next);
+    return true;
+  } catch (error) {
+    if (backend === target && state.noteDefaultFolder === next) {
+      setState({ noteDefaultFolder: previous });
+    }
+    reportError("save the default type", error);
+    return false;
+  }
+}
+
+/** Copies this device's legacy default into the vault file once. */
+async function migrateLegacyDefaultNoteType(
+  target: VaultBackend,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const legacy = legacyDefaultNoteFolder;
+  if (!shouldMigrateLegacyDefault(state.noteDefaultFolder, legacy)) return;
+  try {
+    await writeNoteDefaultFolder(target, legacy);
+  } catch (error) {
+    reportError("move the default type into the vault", error);
+    return;
+  }
+  clearLegacyDefaultNoteType(target.location);
+  if (!isCurrent()) return;
+  legacyDefaultNoteFolder = null;
+  if (!state.noteDefaultFolder) setState({ noteDefaultFolder: legacy });
+}
+
 // ---- type icons ---------------------------------------------------------------
 
 function saveTypeIcons(typeIcons: TypeIcons) {
@@ -5333,12 +5473,12 @@ export async function renameType(
 // ---- note operations -------------------------------------------------------
 
 export async function createNote(
-  typePath: string[] = DEFAULT_TYPE,
+  typePath: string[] = state.defaultNoteType,
   content = "",
   identity?: string,
 ): Promise<Note | null> {
   if (!backend) return null;
-  const dir = typeKey(typePath.length ? typePath : DEFAULT_TYPE);
+  const dir = typeKey(typePath.length ? typePath : state.defaultNoteType);
   const stem = sanitizeFileStem(
     content ? noteTitle({ content, path: "" } as Note) : "Untitled",
   );

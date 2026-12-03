@@ -37,7 +37,7 @@ struct NativeRelationDefinitionEditor: View {
                 }
                 if snapshot != nil {
                     Section {
-                        LabeledContent("Folder", value: owner.isEmpty ? "Inbox (unfiled)" : owner)
+                        LabeledContent("Folder", value: NativeVaultRoot.label(owner))
                         TextField("Name", text: $name).focused($editingName).accessibilityIdentifier("relation.definition.name")
                         if originalName != nil, originalType == .relation {
                             Picker("Type", selection: $type) {
@@ -99,7 +99,7 @@ struct NativeRelationDefinitionEditor: View {
                 Section("Definition") {
                     if let originalName, originalName != name && plan?.removing != true { LabeledContent("Previous name", value: originalName) }
                     LabeledContent("Name", value: plan?.removing == true ? originalName ?? name : name)
-                    LabeledContent("Folder", value: owner.isEmpty ? "Inbox (unfiled)" : owner)
+                    LabeledContent("Folder", value: NativeVaultRoot.label(owner))
                     if plan?.removing != true {
                         LabeledContent("Type", value: type.label)
                         if originalType != type { LabeledContent("Previous type", value: originalType.label) }

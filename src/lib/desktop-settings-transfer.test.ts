@@ -28,13 +28,11 @@ it('keeps cancellation read-only and uses the normal preference defaults', async
 
 it('exports only the selected vault preferences through the same save transport without its absolute path', async () => {
   const vault = '/private/owner/Selected Vault';
-  values.set('zerus.defaultNoteType.' + vault, JSON.stringify(['Work', 'Research']));
   values.set('zerus.noteTypeOrder.' + vault, JSON.stringify(['Work', 'Work/Research', 'Inbox']));
   values.set('zerus.keptOpenNoteTypes.v1.' + vault, JSON.stringify(['Work/Research']));
   values.set('zerus.hideSubtypeNotes.' + vault, 'true');
-  values.set('zerus.defaultNoteType./other-vault', JSON.stringify(['Other']));
   vi.mocked(save).mockResolvedValue('/chosen/vault-settings.json');
-  expect(await exportDesktopSettings(vault)).toBe('saved');
+  expect(await exportDesktopSettings(vault, ['Work', 'Research'])).toBe('saved');
   const text = new TextDecoder().decode(vi.mocked(writeFile).mock.calls[0][1] as Uint8Array);
   expect(JSON.parse(text).vault).toEqual({ name:'Selected Vault', defaultNoteFolder:'Work/Research', folderOrder:['Work','Work/Research','Inbox'], keptOpenFolders:['Work/Research'], hideSubtypeNotes:true });
   expect(text).not.toContain('/private/owner'); expect(text).not.toContain('Other');

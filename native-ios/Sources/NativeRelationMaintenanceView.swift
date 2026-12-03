@@ -13,7 +13,7 @@ struct NativeMoveNoteView: View {
     @State private var plan: NativeRelationMaintenancePlan?
     @State private var conflict: NativeMoveConflict?
     private var folders: [String] {
-        var result = Set(["Inbox"])
+        var result: Set<String> = [""]
         for folder in vault.folders {
             do { try NativePropertyDefinition.validateOwner(folder); result.insert(folder) }
             catch { continue }
@@ -36,7 +36,7 @@ struct NativeMoveNoteView: View {
                     } header: { Text("Create a folder") } footer: { Text("Use / for subfolders, up to eight levels. An existing note is never replaced.") }
                     Section("Choose a folder") {
                         ForEach(folders, id: \.self) { folder in
-                            Button(folder) { prepare(folder) }.accessibilityIdentifier("move.folder." + folder)
+                            Button(NativeVaultRoot.label(folder)) { prepare(folder) }.accessibilityIdentifier("move.folder." + folder)
                                 .disabled(folder == (snapshot?.notes.first { $0.path == notePath }?.folder))
                         }
                     }
@@ -65,7 +65,7 @@ struct NativeMoveNoteView: View {
     }
     private func prepare(_ folder: String) {
         guard let snapshot else { return }
-        let source = notePath, prefix = folder == "Inbox" ? "" : folder + "/"
+        let source = notePath, prefix = NativeVaultRoot.isRoot(folder) ? "" : folder + "/"
         var filename = (notePath as NSString).lastPathComponent
         if notePath.hasPrefix(".zerus/links/"), let note = snapshot.notes.first(where: { $0.path == notePath }) {
             let stem = note.title.replacingOccurrences(of: #"[/\\:\x00-\x1F]"#, with: "-", options: .regularExpression)

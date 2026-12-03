@@ -59,7 +59,7 @@ struct NativePropertiesSection: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(definition.name).foregroundStyle(Color.primary)
                                 if definitions.contains(where: { $0.id == definition.id }) {
-                                    Text(definition.type.label + " · " + (definition.owner.isEmpty ? "Inbox" : definition.owner))
+                                    Text(definition.type.label + " · " + (NativeVaultRoot.label(definition.owner)))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
