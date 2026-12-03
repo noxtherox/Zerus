@@ -1,0 +1,71 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Native WinUI 3 desktop app (preview). Unpackaged and self-contained for
+    development; MSIX/Store packaging is a later milestone (see
+    docs/native-windows.md). `dotnet publish` uses Native AOT.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <!-- Newer C#/WinRT projection than the .NET SDK default; carries marshaling fixes. -->
+    <WindowsSdkPackageVersion>10.0.26100.87</WindowsSdkPackageVersion>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <RootNamespace>Zerus.App</RootNamespace>
+    <AssemblyName>Zerus</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Zerus.ico</ApplicationIcon>
+    <Version>0.0.1</Version>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <!-- WinUI needs a concrete runtime; default to this machine's architecture. -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant())</RuntimeIdentifier>
+    <!-- Native AOT applies to `dotnet publish` only, so Debug builds keep C#/WinRT's
+         dynamic interop. See docs/native-windows.md, "Native AOT", before relying on it. -->
+    <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
+    <PublishTrimmed Condition="'$(_IsPublishing)' == 'true'">true</PublishTrimmed>
+    <!-- Windows App SDK 2.x requires this for PublishAot. -->
+    <CsWinRTAotOptimizerEnabled>true</CsWinRTAotOptimizerEnabled>
+    <!-- Shell COM calls through vtable function pointers (Links/OpenWith.cs). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Zerus.Core\Zerus.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Assets\Zerus.ico" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Tabler folder icons (MIT), the same catalogue the macOS app bundles. -->
+    <Content Include="Assets\FolderIcons\catalog.json;Assets\FolderIcons\LICENSE" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The Zerus agent skill (src-tauri/skills/zerus-skill.md) and, when built, the Windows CLI. -->
+    <Content Include="Assets\CLI\SKILL.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\CLI\zerus.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\CLI\zerus.exe')" />
+  </ItemGroup>
+  <!-- The bundled CLI's version (MacCLIInstaller manifest.version), from the
+       Cargo.toml zerus.exe is built from, so Settings shows it without running it. -->
+  <PropertyGroup>
+    <ZerusCliCargo>$(MSBuildThisFileDirectory)..\..\..\src-tauri\crates\zerus-cli\Cargo.toml</ZerusCliCargo>
+    <ZerusCliVersion Condition="Exists('$(ZerusCliCargo)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(ZerusCliCargo)')), '(?m)(?&lt;=^version\s*=\s*&quot;)[0-9]+\.[0-9]+\.[0-9]+'))</ZerusCliVersion>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ZerusCliVersion)' != ''">
+    <AssemblyMetadata Include="ZerusCliVersion" Value="$(ZerusCliVersion)" />
+  </ItemGroup>
+  <!--
+    Unpackaged `dotnet publish` omits the compiled XAML (*.xbf) and the app's
+    resource index (Zerus.pri) from the publish folder, and the app then fails
+    at launch with "XAML parsing failed". Publish them explicitly.
+  -->
+  <Target Name="ZerusPublishXamlResources" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <_ZerusXamlResource Include="$(OutDir)*.xbf;$(OutDir)$(AssemblyName).pri" />
+      <ResolvedFileToPublish Include="@(_ZerusXamlResource)" RelativePath="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>
