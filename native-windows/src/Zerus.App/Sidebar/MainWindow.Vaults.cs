@@ -211,13 +211,39 @@ public sealed partial class MainWindow
 
     private async Task OpenRecentVaultAsync(string path)
     {
-        if (!Directory.Exists(path))
+        if (!RecentVaults.Available(path))
         {
-            ShowStatus(InfoBarSeverity.Warning, "Vault not found", $"{path} no longer exists. Remove it from the recent vaults in Manage Vaults.");
+            await ReconnectVaultAsync(path);
             return;
         }
         if (_session is { } session) await session.SaveAsync();
         await OpenVaultAsync(path);
+    }
+
+    /// <summary>A recent vault whose folder is missing (MacWorkspace.openRecentVault:
+    /// "Reconnect this vault with Open Vault"): choose its folder again, and it
+    /// takes the old entry's place and icon.</summary>
+    private async Task ReconnectVaultAsync(string path)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "Reconnect this vault?",
+            Content = new TextBlock { Text = $"{RecentVaults.Name(path)} is unavailable at {path}. It may have been moved, renamed or be on a disconnected drive. Reconnect this vault with Open Vault to choose its folder.", TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = "Reconnect this vault…",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        // ZERUS_TEST_PICK_FOLDER stands in for the picker under automation.
+        if (await Links.LinkUi.PickFolderAsync(AppWindow.Id) is not { } chosen) return;
+        if (_session is { } session) await session.SaveAsync();
+        await OpenVaultAsync(chosen);
+        if (_library is { } library && string.Equals(Path.GetFullPath(library.Root), Path.GetFullPath(chosen), StringComparison.OrdinalIgnoreCase))
+        {
+            RecentVaults.Reconnect(path, library.Root);
+        }
     }
 
     /// <summary>Manage Vaults: search the recent vaults, open one, change its
@@ -315,7 +341,9 @@ public sealed partial class MainWindow
             });
         }
         text.Children.Add(title);
-        text.Children.Add(new TextBlock { Text = RecentVaults.Location(path), Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], Opacity = 0.7, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
+        // A missing folder stays listed (the Mac's recents); opening it offers to reconnect.
+        var available = current || RecentVaults.Available(path);
+        text.Children.Add(new TextBlock { Text = available ? RecentVaults.Location(path) : "Unavailable · " + RecentVaults.Location(path), Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], Opacity = 0.7, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
         Grid.SetColumn(text, 1);
         label.Children.Add(text);
         var openButton = new Button
@@ -327,7 +355,7 @@ public sealed partial class MainWindow
             BorderThickness = new Thickness(0),
             Padding = new Thickness(8, 6, 8, 6),
         };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(openButton, "Open " + RecentVaults.Name(path));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(openButton, (available ? "Open " : "Reconnect ") + RecentVaults.Name(path));
         ToolTipService.SetToolTip(openButton, path);
         openButton.Click += (_, _) => open();
         row.Children.Add(openButton);

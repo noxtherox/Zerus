@@ -5,17 +5,17 @@ using Zerus.App.Models;
 namespace Zerus.App;
 
 /// <summary>
-/// The Links, Files and External Notes sidebar rows (macOS
-/// <c>MacSidebarItem.navigation</c>): like Tasks, each shows a view of its
-/// own in <c>SpecialHost</c> instead of the note list and editor.
+/// The External Notes sidebar row (macOS <c>MacSidebarItem.navigation</c>):
+/// like Tasks, it shows a view of its own in <c>SpecialHost</c> instead of
+/// the note list and editor. Links and Files are note collections.
 /// </summary>
 public sealed partial class MainWindow
 {
     private readonly Dictionary<CollectionKind, FrameworkElement> _specialViews = [];
     private string? _specialRoot;
 
-    /// <summary>Shows the view for <paramref name="kind"/> (Links, Files or
-    /// External), or hides the special view when null.</summary>
+    /// <summary>Shows the External Notes view for <paramref name="kind"/>, or
+    /// hides the special view when null.</summary>
     private void ShowSpecialView(CollectionKind? kind)
     {
         if (kind is not { } shown || _library is not { } library)
@@ -34,10 +34,8 @@ public sealed partial class MainWindow
         }
         if (!_specialViews.TryGetValue(shown, out var view))
         {
-            view = CreateLinkView(shown, library);
+            view = CreateExternalView();
             _specialViews[shown] = view;
-            // Image changes in a Links/Files note pane keep the window busy (MainWindow.WindowClose).
-            if (view switch { Links.LinksView links => links.NotePane, Links.FilesView files => files.NotePane, _ => null } is { } pane) pane.Editor.BeginBusy = BeginBusy;
         }
         SpecialHost.Content = view;
         SpecialHost.Visibility = Visibility.Visible;

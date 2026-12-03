@@ -78,31 +78,6 @@ public sealed partial class MainWindow
         menu.Items.Insert(Math.Min(1, menu.Items.Count), item);
     }
 
-    /// <summary>Handles the heading part of a link. Returns true when the
-    /// link stays in the open note (<c>[[#Heading]]</c>); otherwise remembers
-    /// the heading to reveal once the linked note opens.</summary>
-    private bool FollowHeading(string target, bool isWiki)
-    {
-        var (note, heading) = HeadingLinks.Split(isWiki ? target : SafeUnescape(target));
-        _pendingHeading = heading is null ? null : (heading, DateTimeOffset.UtcNow);
-        if (note.Length > 0 || heading is null) return false;
-        _pendingHeading = null;
-        if (!Editor.RevealHeading(heading)) ShowStatus(InfoBarSeverity.Informational, "Heading not found", $"This note has no heading “{heading}”.");
-        return true;
-    }
-
-    private static string SafeUnescape(string value)
-    {
-        try
-        {
-            return Uri.UnescapeDataString(value);
-        }
-        catch (UriFormatException)
-        {
-            return value;
-        }
-    }
-
     /// <summary>After a note opens: scrolls to the heading its link named.</summary>
     private void RevealPendingHeading()
     {

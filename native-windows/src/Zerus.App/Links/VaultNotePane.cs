@@ -27,11 +27,8 @@ internal sealed partial class VaultNotePane : UserControl
         actions.Children.Add(export);
         actions.Children.Add(_useSaved);
         _conflict.Content = actions;
-        Editor.LinkInvoked += async (_, link) =>
-        {
-            if (!link.IsWiki) await LinkUi.OpenInBrowserAsync(link.Target);
-            LinkInvoked?.Invoke(this, link);
-        };
+        // The window follows it like the main editor's links (MainWindow.LinkFollow.cs).
+        Editor.LinkInvoked += (_, link) => LinkInvoked?.Invoke(this, link);
         var layout = new Grid();
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -57,7 +54,7 @@ internal sealed partial class VaultNotePane : UserControl
 
     public NoteSession? Session { get; private set; }
 
-    /// <summary>A wiki or relative link was clicked (web links already opened).</summary>
+    /// <summary>A link was clicked: the window follows it (MacWorkspace.follow).</summary>
     public event EventHandler<(string Target, bool IsWiki)>? LinkInvoked;
 
     /// <summary>Raised after each successful save with the new text.</summary>

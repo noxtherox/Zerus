@@ -8,22 +8,14 @@ namespace Zerus.App;
 /// Save (Ctrl+S), Find in Note (Ctrl+Shift+F, F3) and Print (Ctrl+P) act on
 /// the document the window shows (MacWorkspace <c>saveFocusedDocument</c>,
 /// MacNoteFind, <c>canPrintCurrentNote</c>): the open external file in
-/// External Notes, the note pane in Links and Files, else the editor's note.
+/// External Notes, else the editor's note (Links and Files notes open there too).
 /// Print is unavailable in External Notes, Tasks and folder layouts, as on
 /// the Mac, instead of printing the hidden editor note.
 /// </summary>
 public sealed partial class MainWindow
 {
-    /// <summary>The Links, Files or External Notes view on screen, if any.</summary>
+    /// <summary>The External Notes view on screen, if any.</summary>
     private FrameworkElement? ShownSpecialView => SpecialHost.Visibility == Visibility.Visible ? SpecialHost.Content as FrameworkElement : null;
-
-    /// <summary>The Links or Files view's note pane on screen, if any.</summary>
-    private VaultNotePane? ShownNotePane => ShownSpecialView switch
-    {
-        FilesView files => files.NotePane,
-        LinksView links => links.NotePane,
-        _ => null,
-    };
 
     /// <summary>The note list and editor are hidden behind another view.</summary>
     private bool EditorHidden =>
@@ -37,11 +29,6 @@ public sealed partial class MainWindow
             await external.SaveFocusedAsync();
             return;
         }
-        if (ShownNotePane is { Session: not null } pane)
-        {
-            await pane.SaveAsync();
-            return;
-        }
         if (_session is { } session) await session.SaveAsync();
     }
 
@@ -51,11 +38,6 @@ public sealed partial class MainWindow
         if (ShownSpecialView is ExternalNotesView external)
         {
             external.OpenFind(query);
-            return true;
-        }
-        if (ShownNotePane is { Session: not null } pane)
-        {
-            pane.FindBar.Open(query);
             return true;
         }
         return EditorHidden;
@@ -69,18 +51,12 @@ public sealed partial class MainWindow
             external.StepFind(step);
             return true;
         }
-        if (ShownNotePane is { Session: not null } pane)
-        {
-            pane.FindBar.Step(step);
-            return true;
-        }
         return EditorHidden;
     }
 
     /// <summary>The note Print… acts on, or null when printing is unavailable.</summary>
     private NoteSession? PrintableSession =>
-        ShownNotePane is { Session: { } pane } ? pane
-        : EditorHidden ? null
+        EditorHidden ? null
         : _session;
 
     /// <summary>Ctrl+P (<c>presentPrint</c>).</summary>
@@ -103,7 +79,6 @@ public sealed partial class MainWindow
             foreach (var command in request.Split('|', StringSplitOptions.RemoveEmptyEntries))
             {
                 var target = ShownSpecialView is ExternalNotesView { OpenSession: { } external } ? "external:" + external.RelativePath
-                    : ShownNotePane is { Session: { } pane } ? "pane:" + pane.RelativePath
                     : EditorHidden ? "hidden"
                     : _session is { } main ? "editor:" + main.RelativePath : "none";
                 string detail;
@@ -175,6 +150,5 @@ public sealed partial class MainWindow
 
     private string FindDescription() => ShownSpecialView is ExternalNotesView external
         ? $"find open={external.FindState.Open} results={external.FindState.Results}"
-        : ShownNotePane is { } pane ? $"find open={pane.FindBar.IsOpen} results={pane.FindBar.Results}"
         : $"find open={FindBar.Visibility == Visibility.Visible} results={FindCount.Text}";
 }

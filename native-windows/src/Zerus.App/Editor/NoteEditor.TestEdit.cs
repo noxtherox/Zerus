@@ -4,6 +4,7 @@ namespace Zerus.App.Editor;
 public sealed partial class NoteEditor
 {
     private static bool _editHookRan;
+    private static Microsoft.UI.Dispatching.DispatcherQueueTimer? _editorHookTimer;
 
     /// <summary>UI tests (ZERUS_AUTOMATION=1, once per run):
     /// <c>ZERUS_TEST_EDIT=needle|text|enter</c> starts editing the first block
@@ -34,7 +35,8 @@ public sealed partial class NoteEditor
             && (Environment.GetEnvironmentVariable("ZERUS_TEST_EDITOR_NOTE") is not { Length: > 0 } note || _session.RelativePath == note))
         {
             _editHookRan = true;
-            var later = DispatcherQueue.CreateTimer();
+            // Kept in a field: an unreferenced timer can be collected before it fires.
+            var later = _editorHookTimer = DispatcherQueue.CreateTimer();
             // ZERUS_TEST_EDITOR_DELAY: seconds before the action (default 1.5).
             later.Interval = TimeSpan.FromSeconds(double.TryParse(Environment.GetEnvironmentVariable("ZERUS_TEST_EDITOR_DELAY"), System.Globalization.CultureInfo.InvariantCulture, out var delay) ? delay : 1.5);
             later.IsRepeating = false;
@@ -94,7 +96,7 @@ public sealed partial class NoteEditor
 
     /// <summary><c>ZERUS_TEST_EDITOR=verb|args</c>: linksheet|needle (Edit link at
     /// the needle), insertlink|needle (link the selected needle), linkmenu|needle,
-    /// follow|target, imagemenu, editimage, removeimage, and
+    /// follow|target (a wiki link), followmd|destination (a Markdown link), imagemenu, editimage, removeimage, and
     /// range|from|to[|copy|cut|delete|type:x] (a text range from the start of
     /// <c>from</c> to the end of <c>to</c>).</summary>
     private async Task RunEditorActionAsync(string[] parts)
@@ -133,6 +135,10 @@ public sealed partial class NoteEditor
                 break;
             case ["follow", var target]:
                 FollowLink(target, isWiki: true);
+                break;
+            case ["followmd", var target]:
+                // A Markdown link destination (relative paths, #fragments, zerus-attachment:, tel:…).
+                FollowLink(target, isWiki: false);
                 break;
             case ["imagedoubleclick"] when ImageRow() is { } row:
                 await row.DoubleClickImageForTest();
@@ -191,7 +197,7 @@ public sealed partial class NoteEditor
                 if (parts.Length > 3 && (parts[3] is "copy" or "cut"))
                 {
                     await Task.Delay(800);
-                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(RangePackage());
+                    if (RangePackage() is { } rangePackage) Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(rangePackage);
                     // Rendered now, so the report survives the app closing.
                     Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
                     if (parts[3] == "cut") DeleteTextRange();
@@ -212,7 +218,7 @@ public sealed partial class NoteEditor
                 var endAt = cells.Take(b).Sum(cell => cell.Length + 1) + cells[b].Length;
                 SelectText(new TextEnd(index, startAt), new TextEnd(index, endAt));
                 await Task.Delay(800);
-                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(RangePackage());
+                if (RangePackage() is { } rangePackage) Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(rangePackage);
                 Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
                 var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
                 Report("cellrange text=" + (await content.GetTextAsync()).Replace("\t", "<TAB>", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal)
@@ -298,6 +304,10 @@ public sealed partial class NoteEditor
                 Report("cell body=" + Document.Body.Replace("\n", "\\n", StringComparison.Ordinal));
                 break;
             }
+            default:
+                // Source mode, typed shortcuts, Continue After, the link picker, the code sheet.
+                await RunSourceActionAsync(parts);
+                break;
         }
     }
 }

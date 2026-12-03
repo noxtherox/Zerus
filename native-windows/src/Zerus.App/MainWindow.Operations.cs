@@ -15,7 +15,7 @@ public sealed partial class MainWindow
 
     private async Task NewNoteAsync()
     {
-        if (_library is not { } library)
+        if (_library is not { } library || await NewInLinkCollectionAsync())
         {
             return;
         }
@@ -171,7 +171,7 @@ public sealed partial class MainWindow
             Add(note.Archived ? "Unarchive" : "Archive", "", () => SetFlagAsync(note, Metadata.ZerusArchivedKey, !note.Archived));
             Add("Duplicate", "", () => DuplicateAsync(note));
             Add("Rename…", "", () => RenameAsync(note));
-            Add("Move to…", "", () => MoveAsync(note));
+            AddMoveToFolder(menu, note);
             menu.Items.Add(new MenuFlyoutSeparator());
             Add("Restore Note", "", () => ToggleTrashAsync(note));
             Add("Delete Permanently…", "", () => PurgeNotesAsync((string[])[note.Path]));
@@ -196,7 +196,7 @@ public sealed partial class MainWindow
             Add("Duplicate", "", () => DuplicateAsync(note));
             menu.Items.Add(new MenuFlyoutSeparator());
             Add("Rename…", "", () => RenameAsync(note));
-            Add("Move to…", "", () => MoveAsync(note));
+            AddMoveToFolder(menu, note);
             AddLinkDocument(menu, note);
             menu.Items.Add(new MenuFlyoutSeparator());
             Add("Move to Trash", "", () => ToggleTrashAsync(note));
@@ -210,24 +210,16 @@ public sealed partial class MainWindow
         return menu;
     }
 
+    /// <summary>Pin/Archive from a note menu: through the bulk planner, so it
+    /// is recorded in Organization history (MacWorkspace.flag).</summary>
     private Task SetFlagAsync(ScannedNote note, string key, bool enabled) =>
-        RunNoteOperationAsync(note, "Couldn't update this note", (root, path, revision) =>
-        {
-            var full = System.IO.Path.Combine(root, path.Replace('/', System.IO.Path.DirectorySeparatorChar));
-            var content = VaultFiles.ReadText(full);
-            var updated = NoteOperations.SetFlag(content, key, enabled);
-            if (updated != content)
-            {
-                NoteEdit.AtomicWrite(full, updated, revision);
-            }
-            return path;
-        });
+        FlagNotesAsync(new List<string> { note.Path }, key == Metadata.ZerusPinnedKey ? enabled : null, key == Metadata.ZerusArchivedKey ? enabled : null, report: false);
 
     private Task ToggleTrashAsync(ScannedNote note) =>
         RunNoteOperationAsync(
             note,
             NoteOperations.IsTrashed(note.Path) ? "Couldn't restore this note" : "Couldn't move this note to the Trash",
-            NoteOperations.ToggleTrash);
+            TrashOperation(note));
 
     /// <summary>
     /// Saves the note first if it is open, runs <paramref name="operation"/>
@@ -296,7 +288,8 @@ public sealed partial class MainWindow
         {
             var created = await Task.Run(() => NoteOperations.DuplicateNote(library.Root, note.Path));
             library.Replace(await Task.Run(() => Vault.ReadNote(library.Root, created)));
-            RefreshSidebar(selectKey: null);
+            // A trashed note's copy is outside the Trash: show it in All notes (MacWorkspace.createNote).
+            RefreshSidebar(selectKey: NoteOperations.IsTrashed(note.Path) ? "All" : null);
             await SelectAndOpenAsync(created);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or System.Text.DecoderFallbackException)
@@ -399,7 +392,7 @@ public sealed partial class MainWindow
         try
         {
             await session.SaveAsync();
-            var content = session.Document.Serialize();
+            var content = session.Content;
             var title = NoteOperations.AppleTitle(session.RelativePath, content);
             var stem = Zerus.Core.Export.NoteExport.Stem(title);
             if (format is null)
@@ -497,7 +490,10 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Opens Version History for the open note; a restore reloads it.</summary>
-    private void ShowHistory(NoteSession session)
+    /// <param name="automatic">Opens on Automatic history (true) or Revisions
+    /// with the current revision selected (false); null picks the kind that
+    /// has versions (the note menu's Version History…).</param>
+    private void ShowHistory(NoteSession session, bool? automatic = null)
     {
         if (_library is not { } library) return;
         _ = session.SaveAsync();
@@ -511,7 +507,7 @@ public sealed partial class MainWindow
                 UpdateSaveStatus();
                 NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
                 RefreshInspector();
-            });
+            }, automatic);
         if (App.Automation) window.AppWindow.Show(activateWindow: false);
         else window.Activate();
     }
@@ -553,38 +549,27 @@ public sealed partial class MainWindow
         await RunMoveAsync(note, "Couldn't rename this note", (root, notes) => NoteMoves.PrepareRename(root, notes, note.Path, title));
     }
 
-    private async Task MoveAsync(ScannedNote note)
+    /// <summary>Move to Folder (MacWorkspaceView noteMenu): a submenu with the
+    /// vault root and every folder. Choosing the note's own folder does nothing.</summary>
+    private void AddMoveToFolder(MenuFlyout menu, ScannedNote note)
     {
-        if (_library is not { } library)
+        var submenu = new MenuFlyoutSubItem { Text = "Move to Folder", Icon = new FontIcon { Glyph = "" } };
+        var folders = new List<string> { string.Empty };
+        if (_library is { } library) folders.AddRange(library.FolderPaths());
+        foreach (var folder in folders)
         {
-            return;
+            var item = new MenuFlyoutItem { Text = folder.Length == 0 ? "Vault root" : folder };
+            item.Click += async (_, _) => await MoveToFolderAsync(note, folder);
+            submenu.Items.Add(item);
         }
-        const string RootLabel = "Vault root";
-        var folders = library.FolderPaths();
-        var choices = new List<string> { RootLabel };
-        choices.AddRange(folders.Where(folder => folder != note.Folder));
-        if (note.Folder.Length == 0)
-        {
-            choices.Remove(RootLabel);
-        }
-        var list = new ListView { ItemsSource = new BindableItems(choices), SelectionMode = ListViewSelectionMode.Single, MaxHeight = 360 };
-        var dialog = new ContentDialog
-        {
-            XamlRoot = Content.XamlRoot,
-            Title = $"Move “{note.Title}” to",
-            Content = list,
-            PrimaryButtonText = "Move",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            IsPrimaryButtonEnabled = false,
-        };
-        list.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = list.SelectedItem is string;
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || list.SelectedItem is not string folder)
-        {
-            return;
-        }
+        menu.Items.Add(submenu);
+    }
+
+    private async Task MoveToFolderAsync(ScannedNote note, string folder)
+    {
         var name = note.Path[(note.Path.LastIndexOf('/') + 1)..];
-        var destination = folder == RootLabel ? name : $"{folder}/{name}";
+        var destination = folder.Length == 0 ? name : $"{folder}/{name}";
+        if (destination == note.Path) return;
         await RunMoveAsync(note, "Couldn't move this note", (root, notes) => NoteMoves.PrepareMove(root, notes, note.Path, destination));
     }
 
@@ -607,6 +592,7 @@ public sealed partial class MainWindow
                 return;
             }
         }
+        IReadOnlyList<string> moveWarnings = Array.Empty<string>();
         try
         {
             var plan = await Task.Run(() =>
@@ -614,7 +600,7 @@ public sealed partial class MainWindow
                 // Plan from what is on disk now, not from the possibly stale list.
                 var notes = Vault.Scan(library.Root, (_, _) => { });
                 var prepared = prepare(library.Root, notes);
-                NoteMoves.Apply(library.Root, prepared);
+                moveWarnings = NoteMoves.Apply(library.Root, prepared);
                 return prepared;
             });
             foreach (var change in plan.Changes)
@@ -637,7 +623,11 @@ public sealed partial class MainWindow
             RefreshSidebar(selectKey: null);
             RefreshNotes(selectPath: plan.Destination, fallbackIndex: NoteList.SelectedIndex);
             var others = plan.Changes.Count(change => change.Path != plan.Source && change.Path != plan.Destination && change.After is not null);
-            if (others > 0)
+            if (moveWarnings.Count > 0)
+            {
+                ShowStatus(InfoBarSeverity.Warning, "Note moved", string.Join('\n', moveWarnings));
+            }
+            else if (others > 0)
             {
                 ShowStatus(InfoBarSeverity.Success, "Links updated", others == 1
                     ? "1 other note was updated so its links keep working."

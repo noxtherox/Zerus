@@ -52,6 +52,9 @@ public sealed partial class MainWindow
         ApplyWorkspaceLayout();
         if (save)
         {
+            // Per vault on this PC (MacNavigationState.inspector); the global
+            // value is the default for vaults that never chose.
+            SaveVaultInspector(open);
             AppSettings.Current.InspectorOpen = open;
             AppSettings.Current.Save();
         }
@@ -514,11 +517,27 @@ public sealed partial class MainWindow
             Padding = new Thickness(9, 7, 9, 7),
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(browse, "Browse revisions");
-        browse.Click += (_, _) => ShowHistory(session);
+        // Browse opens on the current revision; the link on Automatic history (MacInspectorRevisionCard).
+        browse.Click += (_, _) => ShowHistory(session, automatic: false);
         InspectorContent.Children.Add(browse);
         var history = LinkButton("Automatic history", new Thickness(0, 4, 0, 0));
-        history.Click += (_, _) => ShowHistory(session);
+        history.Click += (_, _) => ShowHistory(session, automatic: true);
         InspectorContent.Children.Add(history);
+        string? historyIssue;
+        try
+        {
+            historyIssue = InspectorData.HistoryIssue(library.Root, session.RelativePath);
+        }
+        catch (Exception error) when (error is System.Text.Json.JsonException or ArgumentException)
+        {
+            historyIssue = error.Message;
+        }
+        if (historyIssue is not null)
+        {
+            var unavailable = Muted("History unavailable — browse for details");
+            ToolTipService.SetToolTip(unavailable, historyIssue);
+            InspectorContent.Children.Add(unavailable);
+        }
     }
 
     /// <summary>Relations (MacWorkspaceView <c>relationsContent</c>): each
@@ -654,11 +673,18 @@ public sealed partial class MainWindow
         var headings = Editor.Headings();
         if (headings.Count == 0)
         {
-            InspectorContent.Children.Add(Muted("No headings"));
+            InspectorContent.Children.Add(Muted("No headings in this note."));
         }
+        // MacOutlineView: depth relative to the shallowest heading, with air
+        // where the outline climbs back out of a section.
+        var level0 = headings.Count == 0 ? 1 : headings.Min(heading => heading.Level);
+        var previous = 0;
         foreach (var (index, level, text) in headings)
         {
-            var button = LinkButton(text, new Thickness(8 + (level - 1) * 12, 0, 0, 0));
+            var depth = level - level0;
+            var gap = _outlineButtons.Count > 0 && depth < previous;
+            previous = depth;
+            var button = LinkButton(text, new Thickness(8 + depth * 12, gap ? 6 : 0, 0, 0));
             button.Click += (_, _) => Editor.RevealBlock(index);
             InspectorContent.Children.Add(button);
             _outlineButtons.Add(button);
@@ -760,7 +786,8 @@ public sealed partial class MainWindow
         }
         if (Links.DocumentPreview.CanPreview(full))
         {
-            Links.PreviewWindow.Show(full, attachment.Reference);
+            // A body attachment's text file is edited in place (MacFilePreview); a kept backup is only previewed.
+            Links.PreviewWindow.Show(full, attachment.Reference, editableText: !attachment.Backup);
             return;
         }
         try

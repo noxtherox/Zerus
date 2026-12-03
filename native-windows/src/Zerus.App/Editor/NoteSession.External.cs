@@ -74,6 +74,7 @@ public sealed partial class NoteSession
         {
             await _externalWrite!(content).ConfigureAwait(true);
             _savedContent = content;
+            _savedEditor = content;
             _revision = Metadata.ContentRevision(content);
             LastError = null;
             SetState(HasUnsavedChanges ? SaveState.Pending : SaveState.Saved);

@@ -108,6 +108,7 @@ public sealed partial class NoteEditor : UserControl
         _preview.Hide();
         _rows.Children.Clear();
         _rowsByBlock.Clear();
+        ApplyReadOnly();
         if (session is not null)
         {
             Sync();
@@ -165,7 +166,7 @@ public sealed partial class NoteEditor : UserControl
         if (_session is null) return result;
         for (var index = 0; index < Blocks.Count; index++)
         {
-            if (Blocks[index].Kind == BlockKind.Heading)
+            if (Blocks[index].HeadingLevel > 0)
             {
                 var text = BlockDocument.OneLine(string.Concat(InlineMarkdown.Parse(Blocks[index].Text).Select(run => run.Text))).Trim();
                 result.Add((index, Blocks[index].HeadingLevel, text.Length == 0 ? "Untitled heading" : text));
@@ -187,6 +188,7 @@ public sealed partial class NoteEditor : UserControl
     {
         var matches = new List<FindMatch>();
         if (query.Length == 0 || _session is null) return matches;
+        if (_sourceMode) return SourceFind(query, options);
         EditingRow?.EndEdit();
         for (var index = 0; index < _rows.Children.Count; index++)
         {
@@ -204,6 +206,7 @@ public sealed partial class NoteEditor : UserControl
     public (int StartBlock, int StartOffset, int EndBlock, int EndOffset)? SelectionScope()
     {
         if (_session is null) return null;
+        if (_sourceMode) return SourceSelectionScope();
         if (_text is not null)
         {
             var (start, end) = TextRange;
@@ -221,6 +224,11 @@ public sealed partial class NoteEditor : UserControl
     /// <summary>Highlights every match and scrolls the current one into view.</summary>
     public void ShowMatches(List<FindMatch> matches, int current, int length)
     {
+        if (_sourceMode)
+        {
+            ShowSourceMatches(matches, current, length);
+            return;
+        }
         for (var index = 0; index < _rows.Children.Count; index++)
         {
             var mine = matches.Select((match, i) => (match, i)).Where(pair => pair.match.Block == index)
@@ -239,7 +247,8 @@ public sealed partial class NoteEditor : UserControl
     /// matches in images are skipped. Returns how many were replaced.</summary>
     public int Replace(List<FindMatch> matches, int length, string replacement, int? only = null, (int StartBlock, int StartOffset, int EndBlock, int EndOffset)? scope = null)
     {
-        if (_session is null || matches.Count == 0) return 0;
+        if (_session is null || matches.Count == 0 || ReadOnly) return 0;
+        if (_sourceMode) return SourceReplace(matches, length, replacement, only, scope);
         var edits = new List<(int Block, int Start, int SourceStart)>();
         foreach (var (match, i) in matches.Select((match, i) => (match, i)))
         {
@@ -374,9 +383,17 @@ public sealed partial class NoteEditor : UserControl
     internal bool TextEdited(BlockRow row, string text, int caretAfter, out int caretShift)
     {
         var index = IndexOf(row);
+        caretShift = 0;
+        // A rule typed a moment ago waits for its row to be rebuilt (RuleTyped).
+        if (index < 0 || !Blocks[index].IsEditable) return false;
         var before = Math.Max(caretAfter - (text.Length - Blocks[index].Text.Length), 0);
+        if (Document.IsRuleShortcut(index, text, caretAfter))
+        {
+            RuleTyped(index, text, before);
+            return false;
+        }
         Record(ChangeKind.Typing, new CaretTarget(index, before));
-        var changed = Document.SetText(index, text, out caretShift);
+        var changed = Document.SetText(index, text, out caretShift, caretAfter);
         _session!.MarkChanged();
         return changed;
     }
@@ -456,6 +473,11 @@ public sealed partial class NoteEditor : UserControl
 
     internal void ToggleTask(BlockRow row)
     {
+        if (ReadOnly)
+        {
+            row.Refresh();
+            return;
+        }
         var index = IndexOf(row);
         Record(ChangeKind.Structure, new CaretTarget(index, 0));
         Document.ToggleTask(index);
@@ -502,7 +524,7 @@ public sealed partial class NoteEditor : UserControl
 
     private void ApplyHistory(bool redo, BlockRow? row)
     {
-        if (_session is null) return;
+        if (_session is null || ReadOnly) return;
         var current = row is null ? new CaretTarget(_selection?.Anchor ?? 0, 0) : new CaretTarget(IndexOf(row), row.Caret);
         var target = redo ? Document.Redo(current) : Document.Undo(current);
         if (target is null) return;
@@ -608,8 +630,9 @@ public sealed partial class NoteEditor : UserControl
             e.Handled = true;
             return;
         }
-        // Source mode is plain text with its own undo.
+        // Source mode is plain text with its own undo (shortcuts: NoteEditor.SourceCommands).
         if (_session is null || _sourceMode) return;
+        if (ReadOnly && RejectReadOnlyKey(e)) return;
         var ctrl = BlockRow.IsDown(VirtualKey.Control);
         var shift = BlockRow.IsDown(VirtualKey.Shift);
         if (ctrl && (e.Key == VirtualKey.Y || (e.Key == VirtualKey.Z && shift)))
@@ -653,7 +676,8 @@ public sealed partial class NoteEditor : UserControl
                 var package = new DataPackage();
                 var markdown = Document.CopySource(from, to);
                 package.SetText(markdown);
-                AddFragment(package, markdown);
+                // A missing attachment refuses the copy; the selection stays.
+                if (!AddFragment(package, markdown)) break;
                 Clipboard.SetContent(package);
                 if (e.Key == VirtualKey.X) DeleteSelection();
                 break;

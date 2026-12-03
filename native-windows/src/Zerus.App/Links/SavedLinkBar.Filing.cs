@@ -8,13 +8,13 @@ using Zerus.Core.Links;
 namespace Zerus.App.Links;
 
 /// <summary>
-/// Filing a saved link into a vault folder from the Links view (macOS note
+/// Filing a saved link into a vault folder from its Open bar (macOS note
 /// menu "Move to folder"): an ordinary note move, so incoming links are
 /// rewritten, a taken name gets a number, and <c>.zerus/links.json</c> drops
 /// the unfiled path in the same transaction. The note keeps its link ID, so
 /// it stays in Saved links.
 /// </summary>
-internal sealed partial class LinksView
+internal sealed partial class SavedLinkBar
 {
     private const string RootLabel = "Vault root";
 
@@ -25,7 +25,7 @@ internal sealed partial class LinksView
         List<string> folders;
         try
         {
-            folders = VaultFolders.List(_root);
+            folders = VaultFolders.List(_host.Root);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -68,16 +68,17 @@ internal sealed partial class LinksView
     /// vault root), creating the folder when needed.</summary>
     internal async Task FileAsync(SavedLinkNote link, string folder)
     {
-        if (await _pane.CloseAsync() is { } failure)
+        if (!await _host.SaveNote())
         {
-            _issue.Text = failure;
+            _host.Report("Save or reload this link's notes before moving it.");
             return;
         }
+        var root = _host.Root;
         try
         {
             var (moved, problem) = await Task.Run(() =>
             {
-                var review = NoteMoveBatch.Prepare(_root, (string[])[link.Path], folder);
+                var review = NoteMoveBatch.Prepare(root, (string[])[link.Path], folder);
                 if (review.Moves.Count == 0)
                 {
                     return ((string?)null, (review.Skipped.Count > 0 ? review.Skipped[0].Reason : null) ?? "This link couldn't be moved.");
@@ -87,16 +88,12 @@ internal sealed partial class LinksView
                     ? (result.Moved[0].Destination, (string?)null)
                     : (null, (result.Failed.Count > 0 ? result.Failed[0].Reason : null) ?? (result.Skipped.Count > 0 ? result.Skipped[0].Reason : null) ?? "This link couldn't be moved.");
             });
-            _issue.Text = problem ?? string.Empty;
-            _selected = null;
-            if (moved is not null) _vaultChanged();
-            await ReloadAsync(moved ?? link.Path);
+            _host.Report(problem);
+            if (moved is not null) await _host.Changed(moved);
         }
         catch (Exception error) when (error is NoteOperationException or VaultException or IOException or UnauthorizedAccessException or EditException)
         {
-            _issue.Text = error.Message;
-            _selected = null;
-            await ReloadAsync(link.Path);
+            _host.Report(error.Message);
         }
     }
 }

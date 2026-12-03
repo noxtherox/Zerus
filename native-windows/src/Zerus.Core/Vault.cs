@@ -149,13 +149,21 @@ public static class Vault
         }
     }
 
+    /// <summary>Writes the identity as the Mac does (<c>cliVaultManifest</c>:
+    /// pretty-printed, sorted keys, <c>" : "</c>) through a journaled transaction.</summary>
     public static void WriteManifest(string root, VaultManifest manifest)
     {
-        var path = System.IO.Path.Combine(root, ManifestPath);
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-        var temporary = System.IO.Path.ChangeExtension(path, $"tmp-{Environment.ProcessId}");
-        File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(manifest, CoreJsonContext.Default.VaultManifest));
-        File.Move(temporary, path, overwrite: true);
+        ArgumentNullException.ThrowIfNull(manifest);
+        var full = VaultTransaction.Full(root, ManifestPath);
+        var before = File.Exists(full) ? File.ReadAllBytes(full) : null;
+        var value = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["version"] = new AppleJsonNumber(manifest.Version.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            ["vaultId"] = manifest.VaultId.ToString("D"),
+            ["metadataVersion"] = new AppleJsonNumber(manifest.MetadataVersion.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            ["idsRequired"] = manifest.IdsRequired,
+        };
+        VaultTransaction.Apply(root, [new FileChange(ManifestPath, before, NoteEdit.Utf8.GetBytes(AppleJson.Write(value, pretty: true)))]);
     }
 
     public static VaultManifest LoadOrCreateManifest(string root)
@@ -168,15 +176,9 @@ public static class Vault
         {
             return existing;
         }
-        var manifest = new VaultManifest
-        {
-            Version = 1,
-            VaultId = Guid.CreateVersion7(),
-            MetadataVersion = 0,
-            IdsRequired = false,
-        };
-        WriteManifest(root, manifest);
-        return manifest;
+        // cliVaultManifest: a random (version 4) identity in the Mac format.
+        CliMetadata.ApplyRegistrationManifest(root, CliMetadata.RegistrationManifest(root));
+        return ReadManifest(root) ?? throw new VaultException("vault metadata is invalid: null manifest");
     }
 
     /// <summary>Returns vault-relative Markdown paths ("/"-separated) in the

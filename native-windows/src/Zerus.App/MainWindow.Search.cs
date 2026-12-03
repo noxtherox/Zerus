@@ -98,6 +98,7 @@ public sealed partial class MainWindow
     private void CloseSearch()
     {
         SearchOverlay.Visibility = Visibility.Collapsed;
+        SearchClosed();
         Editor.Focus(FocusState.Programmatic);
     }
 
@@ -122,10 +123,12 @@ public sealed partial class MainWindow
             case VirtualKey.Down when count > 0:
                 e.Handled = true;
                 MoveSearchSelection(1);
+                SearchSelectionMoved();
                 break;
             case VirtualKey.Up when count > 0:
                 e.Handled = true;
                 MoveSearchSelection(-1);
+                SearchSelectionMoved();
                 break;
             case VirtualKey.Enter when (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0:
                 // Ctrl+Enter: Ask your notes (MacSearchView localAsk).
@@ -140,7 +143,7 @@ public sealed partial class MainWindow
                 break;
             case VirtualKey.Escape:
                 e.Handled = true;
-                CloseSearch();
+                HideSearchPreviewOrClose();
                 break;
         }
     }
@@ -187,12 +190,14 @@ public sealed partial class MainWindow
 
         if (_searchReset is not null) _searchReset.Visibility = filters.IsEmpty ? Visibility.Collapsed : Visibility.Visible;
         SearchSummary.Text = result.BrowsingRecent
-            ? (result.Hits.Count == 0 ? "Type to search your vault." : string.Empty)
+            ? string.Empty
             : result.Total == 1 ? "1 result" : $"{result.Total} results";
         SearchResults.Items.Clear();
         AddSearchRows(result);
+        SearchRan(SearchQuery.Text, filters, result);
         AddAskRow(SearchQuery.Text);
         SelectSearchRow(selectId);
+        UpdateSearchLayout();
         OpenTestSearchResult();
     }
 
@@ -218,7 +223,7 @@ public sealed partial class MainWindow
         ShowSearchPreview((SearchResults.SelectedItem as ListViewItem)?.Tag as SearchHit);
     }
 
-    private void SearchResults_ItemClick(object sender, ItemClickEventArgs e) => OpenSearchRow(e.ClickedItem);
+    private void SearchResults_ItemClick(object sender, ItemClickEventArgs e) => ActivateSearchRow(e.ClickedItem);
 
     /// <summary>A clicked result row (also the <c>ZERUS_TEST_SEARCH_OPEN</c> hook).</summary>
     private void OpenSearchRow(object? item)
@@ -239,19 +244,13 @@ public sealed partial class MainWindow
         switch (hit.Item.Target)
         {
             case SearchTarget.Note:
-                ActivateNotePath(hit.Item.TargetId);
+                LinkUi.Fire(OpenSearchNoteAsync(hit.Item));
                 break;
             case SearchTarget.External:
                 LinkUi.Fire(ShowExternalHitAsync(hit.Item.TargetId));
                 break;
             case SearchTarget.Task:
-                if (FolderList.ItemsSource is BindableItems folders && folders.OfType<FolderItem>().FirstOrDefault(item => item.Kind == CollectionKind.Tasks) is { } tasks)
-                {
-                    FolderList.SelectedItem = tasks;
-                }
-                break;
-            case SearchTarget.File when _library is { } library:
-                System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{Path.Combine(library.Root, hit.Item.TargetId.Replace('/', Path.DirectorySeparatorChar))}\"")?.Dispose();
+                LinkUi.Fire(OpenSearchTaskAsync(hit.Item.TargetId));
                 break;
         }
     }

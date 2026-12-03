@@ -96,8 +96,6 @@ public sealed partial class MainWindow
             var close = view switch
             {
                 Links.ExternalNotesView external => external.CloseAsync(),
-                Links.LinksView links => links.CloseAsync(),
-                Links.FilesView files => files.CloseAsync(),
                 _ => null,
             };
             if (close is not null) await close;
@@ -117,10 +115,6 @@ public sealed partial class MainWindow
         if (_session is { DiskChange: null } session)
         {
             await session.SaveAsync();
-        }
-        foreach (var pane in OpenNotePanes())
-        {
-            if (pane.Session is { DiskChange: null } paneSession) await paneSession.SaveAsync();
         }
         foreach (var external in _specialViews.Values.OfType<Links.ExternalNotesView>().ToList())
         {
@@ -144,15 +138,13 @@ public sealed partial class MainWindow
         return true;
     }
 
-    /// <summary>Why the window can't close now, or null: the open note (or a
-    /// Links/Files note pane) has unsaved text, or retained text whose
-    /// export is missing or out of date.</summary>
+    /// <summary>Why the window can't close now, or null: the open note has
+    /// unsaved text, or retained text whose export is missing or out of date.</summary>
     private string? CloseRefusal()
     {
         if (_busyOperations > 0 || _paneSaving) return FinishBeforeClosing;
         var sessions = new List<NoteSession>();
         if (_session is { } open) sessions.Add(open);
-        sessions.AddRange(OpenNotePanes().Select(pane => pane.Session).OfType<NoteSession>());
         foreach (var session in sessions)
         {
             if (session.DiskChange is not null)
@@ -168,21 +160,6 @@ public sealed partial class MainWindow
             }
         }
         return null;
-    }
-
-    /// <summary>The note panes of this window's Links and Files views.</summary>
-    private IEnumerable<Links.VaultNotePane> OpenNotePanes()
-    {
-        foreach (var view in _specialViews.Values.ToList())
-        {
-            var pane = view switch
-            {
-                Links.FilesView files => files.NotePane,
-                Links.LinksView links => links.NotePane,
-                _ => null,
-            };
-            if (pane is not null) yield return pane;
-        }
     }
 
     private void RefuseClose(string message) =>

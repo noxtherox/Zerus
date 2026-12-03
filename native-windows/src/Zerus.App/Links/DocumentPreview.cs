@@ -18,11 +18,14 @@ internal sealed partial class DocumentPreview : UserControl
 
     /// <param name="window">The preview window, which alone hosts Windows
     /// preview handlers (their child window would cover XAML popups elsewhere).</param>
-    public DocumentPreview(string path, string identity, Window? window = null)
+    /// <param name="editableText">A text attachment opened from the inspector:
+    /// <c>.md</c>/<c>.markdown</c>/<c>.txt</c> are edited in place (MacFilePreview).</param>
+    public DocumentPreview(string path, string identity, Window? window = null, bool editableText = false)
     {
         var extension = Path.GetExtension(path);
         Content = extension.ToLowerInvariant() switch
         {
+            _ when editableText && Zerus.Core.Links.TextFileDraft.Handles(path) => new TextAttachmentEditor(path),
             ".pdf" => new PdfView(path),
             ".html" or ".htm" => new HtmlPreview(path, identity),
             _ when Images.Contains(extension) => Image(path),
@@ -119,7 +122,7 @@ internal sealed partial class DocumentPreview : UserControl
 /// </summary>
 internal sealed partial class PreviewWindow : Window
 {
-    public PreviewWindow(string path, string identity)
+    public PreviewWindow(string path, string identity, bool editableText = false)
     {
         Title = Path.GetFileName(path) + " – Zerus";
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Zerus.ico"));
@@ -144,7 +147,7 @@ internal sealed partial class PreviewWindow : Window
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.Children.Add(bar);
-        var preview = new DocumentPreview(path, identity, this);
+        var preview = new DocumentPreview(path, identity, this, editableText);
         Grid.SetRow(preview, 1);
         layout.Children.Add(preview);
         layout.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
@@ -163,9 +166,9 @@ internal sealed partial class PreviewWindow : Window
     }
 
     /// <summary>Opens a preview window (shown without activation under UI automation).</summary>
-    public static PreviewWindow Show(string path, string identity)
+    public static PreviewWindow Show(string path, string identity, bool editableText = false)
     {
-        var window = new PreviewWindow(path, identity);
+        var window = new PreviewWindow(path, identity, editableText);
         if (App.Automation) window.AppWindow.Show(activateWindow: false);
         else window.Activate();
         return window;

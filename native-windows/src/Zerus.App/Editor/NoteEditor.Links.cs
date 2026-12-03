@@ -38,18 +38,21 @@ public sealed partial class NoteEditor
             return;
         }
         var (from, count) = link is null ? (start, length) : (link.Start, link.Length);
-        var replacement = choice switch
-        {
-            { Remove: true } => link is { IsWiki: true } ? InlineLinks.EscapeLabel(sourceLabel) : sourceLabel,
-            { Note: { } note } => NoteOperations.LinkMarkdown(note, choice.Label.Length > 0 ? choice.Label : null),
-            _ => choice.Label == plainLabel && sourceLabel.Length > 0 && link is not { IsWiki: true }
-                ? InlineLinks.WebMarkdown(link is { IsAutolink: true } ? choice.WebAddress! : sourceLabel, choice.WebAddress!, link?.Title, labelIsMarkdown: link is not { IsAutolink: true })
-                : InlineLinks.WebMarkdown(choice.Label.Length > 0 ? choice.Label : choice.WebAddress!, choice.WebAddress!, link?.Title),
-        };
+        var replacement = LinkReplacement(choice, link, sourceLabel, plainLabel);
         if (choice.Remove && link is null) return;
         ReplaceBlockText(row, text.Remove(from, count).Insert(from, replacement));
         if (wasEditing) Resume(row, from + replacement.Length, 0);
     }
+
+    /// <summary>The Markdown a link dialog choice writes in place of the link (or selection).</summary>
+    private static string LinkReplacement(LinkChoice choice, InlineLink? link, string sourceLabel, string plainLabel) => choice switch
+    {
+        { Remove: true } => link is { IsWiki: true } ? InlineLinks.EscapeLabel(sourceLabel) : sourceLabel,
+        { Note: { } note } => NoteOperations.LinkMarkdown(note, choice.Label.Length > 0 ? choice.Label : null),
+        _ => choice.Label == plainLabel && sourceLabel.Length > 0 && link is not { IsWiki: true }
+            ? InlineLinks.WebMarkdown(link is { IsAutolink: true } ? choice.WebAddress! : sourceLabel, choice.WebAddress!, link?.Title, labelIsMarkdown: link is not { IsAutolink: true })
+            : InlineLinks.WebMarkdown(choice.Label.Length > 0 ? choice.Label : choice.WebAddress!, choice.WebAddress!, link?.Title),
+    };
 
     /// <summary>Remove link (context menu): the link becomes its display text.</summary>
     internal void RemoveLink(BlockRow row, int sourceOffset)

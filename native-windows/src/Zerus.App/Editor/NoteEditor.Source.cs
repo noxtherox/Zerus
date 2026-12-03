@@ -93,6 +93,7 @@ public sealed partial class NoteEditor
         _source.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_source, "Markdown source");
         _source.TextChanged += (_, _) => OnSourceChanged();
+        InitializeSourceCommands();
         Grid.SetRow(_source, 2);
         root.Children.Add(_source);
 
@@ -145,9 +146,7 @@ public sealed partial class NoteEditor
         _sourceBanner.Visibility = on && !FullSource ? Visibility.Visible : Visibility.Collapsed;
         _source.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         _scroller.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
-        // Formatting commands act on blocks; source is edited as text.
-        _toolbar.IsHitTestVisible = !on;
-        _toolbar.Opacity = on ? 0.4 : 1;
+        // The toolbar stays: in source its commands write Markdown (NoteEditor.SourceCommands).
         if (on)
         {
             SetSourceText(FullSource ? Document.Serialize() : Document.Body);
@@ -179,10 +178,10 @@ public sealed partial class NoteEditor
     private void OnSourceChanged()
     {
         if (_settingSource || !_sourceMode || _session is not { } session) return;
-        // TextBox lines end in CR; the note keeps its own line ending.
-        var text = _source.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        if (Document.Newline != "\n") text = text.Replace("\n", Document.Newline, StringComparison.Ordinal);
+        // TextBox lines end in CR. Only the edited stretch is mapped back, so
+        // untouched lines keep their own endings (the Mac saves view.string).
         var current = FullSource ? Document.Serialize() : Document.Body;
+        var text = SourceText.Apply(current, _source.Text, Document.Newline);
         if (string.Equals(text, current, StringComparison.Ordinal)) return;
         if (!_sourceRecorded)
         {
@@ -208,8 +207,6 @@ public sealed partial class NoteEditor
         _sourceBanner.Visibility = Visibility.Collapsed;
         _source.Visibility = Visibility.Collapsed;
         _scroller.Visibility = Visibility.Visible;
-        _toolbar.IsHitTestVisible = true;
-        _toolbar.Opacity = 1;
         UpdateModeLabels();
         SourceModeChanged?.Invoke(this, false);
     }

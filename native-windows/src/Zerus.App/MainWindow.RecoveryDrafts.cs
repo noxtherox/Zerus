@@ -27,7 +27,7 @@ public sealed partial class MainWindow
             {
                 if (session.IsExternal || !session.HasUnsavedChanges) continue;
                 if (!string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(session.Root)), canonical, StringComparison.OrdinalIgnoreCase)) continue;
-                drafts.TryAdd(session.RelativePath, new VaultRecoveryDraft(session.RelativePath, System.Text.Encoding.UTF8.GetBytes(session.Document.Serialize())));
+                drafts.TryAdd(session.RelativePath, new VaultRecoveryDraft(session.RelativePath, System.Text.Encoding.UTF8.GetBytes(session.Content)));
             }
         }
         return drafts.Values.OrderBy(draft => draft.Path, StringComparer.Ordinal).ToList();

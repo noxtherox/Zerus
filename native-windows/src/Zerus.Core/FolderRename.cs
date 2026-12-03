@@ -318,7 +318,7 @@ public static partial class FolderOperations
     {
         ArgumentNullException.ThrowIfNull(plan);
         var effective = NoteOperations.DefaultNoteFolder(root);
-        VaultTransaction.Apply(root, plan.Changes, () =>
+        VaultTransaction.ApplyRecordingHistory(root, plan.Changes, () =>
         {
             if (!Inspect(root, plan.Source).Same(plan.Tree) || VaultTransaction.Exists(VaultTransaction.Full(root, plan.Destination)))
             {

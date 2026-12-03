@@ -12,7 +12,7 @@ internal static class RetainedExport
     /// null when cancelled; throws <see cref="IOException"/> with a message to show.</summary>
     public static async Task<string?> ExportAsync(Microsoft.UI.WindowId window, NoteSession session, string vaultRoot)
     {
-        var content = session.Document.Serialize();
+        var content = session.Content;
         var title = Zerus.Core.NoteOperations.AppleTitle(session.RelativePath, content);
         string? path;
         if (App.Automation && Environment.GetEnvironmentVariable("ZERUS_TEST_SAVE_FILE") is { Length: > 0 } scripted)

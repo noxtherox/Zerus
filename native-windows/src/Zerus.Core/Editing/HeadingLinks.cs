@@ -24,7 +24,7 @@ public static class HeadingLinks
         for (var index = 0; index < document.Blocks.Count; index++)
         {
             var block = document.Blocks[index];
-            if (block.Kind == BlockKind.Heading)
+            if (block.HeadingLevel > 0)
             {
                 var title = BlockDocument.OneLine(string.Concat(InlineMarkdown.Parse(block.Text).Select(run => run.Text))).Trim();
                 var root = Slug(title) is { Length: > 0 } slug ? slug : "section";

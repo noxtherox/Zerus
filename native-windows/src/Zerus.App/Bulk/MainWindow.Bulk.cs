@@ -312,35 +312,14 @@ public sealed partial class MainWindow
 
     private async Task BulkFlagAsync(bool? pinned, bool? archived)
     {
-        if (_library is not { } library) return;
+        if (_library is null) return;
         var paths = BulkPaths();
         if (paths.Count == 0)
         {
             ShowStatus(InfoBarSeverity.Informational, "Select notes first", "Click notes to select them, or use Select all.");
             return;
         }
-        var mutation = new BulkMutation(pinned, archived);
-        using var busy = BeginBusy();
-        if (!await SaveForBulkAsync("Couldn't " + mutation.Label.ToLowerInvariant())) return;
-        try
-        {
-            var plan = await Task.Run(() =>
-            {
-                var snapshot = BulkSnapshot.Load(library.Root, Vault.Scan(library.Root, (_, _) => { }));
-                var prepared = snapshot.Plan(paths, mutation);
-                if (prepared.HasChanges) BulkActions.Apply(library.Root, prepared);
-                return prepared;
-            });
-            await AfterBulkChangeAsync(plan.ChangedNotes, Array.Empty<string>(), null, paths);
-            var changed = plan.ChangedNotes.Count;
-            var skipped = string.Join("\n", plan.Issues.Select(issue => issue.Path + ": " + issue.Reason));
-            ShowStatus(plan.Issues.Count == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning, mutation.Label,
-                BulkUi.Plural(changed, "note updated.", "notes updated.") + (changed > 0 ? " Undo it in Organization history." : string.Empty) + (skipped.Length > 0 ? "\nSkipped:\n" + skipped : string.Empty));
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or VaultException or System.Text.DecoderFallbackException)
-        {
-            ShowStatus(InfoBarSeverity.Error, "Couldn't " + mutation.Label.ToLowerInvariant(), error.Message);
-        }
+        await FlagNotesAsync(paths, pinned, archived, report: true);
     }
 
     // ---- Edit properties… (MacBulkEditor) ----
@@ -388,7 +367,8 @@ public sealed partial class MainWindow
         if (_library is not { } library) return;
         var browsed = FolderList.SelectedItem is FolderItem { Kind: CollectionKind.Folder, Path: { } path } ? path : null;
         var defaultFolder = NoteOperations.DefaultNoteFolder(library.Root);
-        var choice = await NewNoteDialog.ShowAsync(Content.XamlRoot, library.FolderPaths(), browsed ?? defaultFolder, defaultFolder);
+        var choice = await NewNoteDialog.ShowAsync(Content.XamlRoot, library.FolderPaths(), browsed ?? defaultFolder, defaultFolder,
+            library.FolderOrder, _tabs.CollapsedFolders, SidebarFolderIcon);
         if (choice is not { } chosen || !ReferenceEquals(_library, library)) return;
         if (!await SaveForBulkAsync("Couldn't create a note")) return;
         try

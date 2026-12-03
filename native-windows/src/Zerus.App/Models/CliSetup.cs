@@ -175,36 +175,42 @@ internal static class CliSetup
         : Environment.GetEnvironmentVariable("ZERUS_TEST_VAULTS_FILE") is { Length: > 0 } test ? test
         : Path.Combine(TestHome!, "vaults.json");
 
-    /// <summary>A reviewed registration and the registry bytes it was planned
-    /// from, so a registry changed meanwhile is never overwritten.</summary>
-    internal sealed record RegistrationReview(VaultRegistrationPlan Plan, string Root, byte[]? Before);
-
-    private static byte[]? ReadRegistryBytes(string path) => File.Exists(path) ? File.ReadAllBytes(path) : null;
+    /// <summary>A reviewed registration (MacCLIRegistrationReview): the plan
+    /// shown in the confirmation, the vault identity it records and the exact
+    /// vaults.json bytes it was planned from and will write.</summary>
+    internal sealed record RegistrationReview(VaultRegistrationPlan Plan, string Root, CliManifestChange Manifest, VaultRegistryWrite Registry);
 
     /// <summary>Works out what registering the vault changes (MacWorkspace.prepareCLIRegistration); writes nothing.</summary>
     public static RegistrationReview PrepareRegistration(string root, string name, bool makeDefault)
     {
         var path = RegistryPath;
-        var before = ReadRegistryBytes(path);
+        var before = VaultRegistryFile.Read(path);
         var registry = Registry.Load(path);
-        var plan = VaultRegistration.Plan(registry, path, root, Vault.ReadManifest(root)?.VaultId, name, makeDefault);
-        return new RegistrationReview(plan, root, before);
+        var manifest = CliMetadata.RegistrationManifest(root);
+        var plan = VaultRegistration.Plan(registry, path, root, manifest.Creates ? null : manifest.Id, name, makeDefault);
+        var write = VaultRegistryFile.Prepare(path, before, manifest.Id, plan.Name, plan.Root, makeDefault);
+        return new RegistrationReview(plan, root, manifest, write);
     }
 
-    /// <summary>Registers (or renames) the reviewed vault in vaults.json,
-    /// creating its <c>.zerus/vault.json</c> identity if needed.</summary>
+    /// <summary>Registers (or renames) the reviewed vault (MacWorkspace.commitCLIRegistration):
+    /// checks vaults.json is unchanged, writes the Mac-format <c>.zerus/vault.json</c>
+    /// identity in a journaled transaction (only when it was missing), then
+    /// rewrites vaults.json as the Mac does.</summary>
     public static void CommitRegistration(RegistrationReview review)
     {
-        var path = review.Plan.RegistryPath;
-        var current = ReadRegistryBytes(path);
-        var manifestId = Vault.ReadManifest(review.Root)?.VaultId;
-        if (!(current ?? []).AsSpan().SequenceEqual(review.Before ?? []) || (current is null) != (review.Before is null) || manifestId != review.Plan.VaultId)
+        var current = VaultRegistryFile.Read(review.Registry.Path);
+        if ((current is null) != (review.Registry.Before is null) || !(current ?? []).AsSpan().SequenceEqual(review.Registry.Before ?? []))
         {
             throw new RegistryException("The CLI vaults.json registry changed after review. Refresh and register again; nothing was replaced.");
         }
-        var manifest = Vault.LoadOrCreateManifest(review.Root);
-        var registry = Registry.Load(path);
-        VaultRegistration.Apply(registry, review.Plan, manifest.VaultId);
-        Registry.Save(path, registry);
+        CliMetadata.ApplyRegistrationManifest(review.Root, review.Manifest);
+        try
+        {
+            VaultRegistryFile.Apply(review.Registry);
+        }
+        catch (Exception error) when (error is RegistryException or IOException or UnauthorizedAccessException)
+        {
+            throw new RegistryException("The vault identity is ready, but CLI registration did not finish: " + error.Message + " Refresh and register again. Your notes were not changed.", error);
+        }
     }
 }

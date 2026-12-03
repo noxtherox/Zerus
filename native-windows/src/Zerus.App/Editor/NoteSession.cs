@@ -38,6 +38,7 @@ public sealed partial class NoteSession : IDisposable
         RelativePath = relativePath;
         AbsolutePath = absolutePath;
         _savedContent = content;
+        _savedEditor = content;
         _revision = Metadata.ContentRevision(content);
         Document = BlockDocument.Parse(content);
         _timer = dispatcher.CreateTimer();
@@ -66,7 +67,7 @@ public sealed partial class NoteSession : IDisposable
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public bool HasUnsavedChanges => !string.Equals(Document.Serialize(), _savedContent, StringComparison.Ordinal);
+    public bool HasUnsavedChanges => !string.Equals(Document.Serialize(), _savedEditor, StringComparison.Ordinal);
 
     /// <summary>Raised on the UI thread whenever <see cref="State"/> changes.</summary>
     public event EventHandler? StateChanged;
@@ -80,6 +81,7 @@ public sealed partial class NoteSession : IDisposable
         var absolute = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
         var content = await VaultFiles.ReadTextAsync(absolute).ConfigureAwait(true);
         var session = new NoteSession(root, relativePath, absolute, content, dispatcher);
+        session.AdoptSavedLinkView();
         await session.ResumeDraftAsync().ConfigureAwait(true);
         return session;
     }
@@ -87,6 +89,8 @@ public sealed partial class NoteSession : IDisposable
     /// <summary>Call after every edit to the document.</summary>
     public void MarkChanged()
     {
+        // A note in the Trash is read-only (MacWorkspaceView editable: !note.trashed).
+        if (ReadOnly) return;
         if (State == SaveState.Conflict)
         {
             // Retained text keeps its recovery draft current; a new edit also
@@ -110,17 +114,29 @@ public sealed partial class NoteSession : IDisposable
     public async Task SaveAsync()
     {
         _timer.Stop();
-        if (State == SaveState.Conflict)
+        if (State == SaveState.Conflict || ReadOnly)
         {
             return;
         }
         await _writeLock.WaitAsync().ConfigureAwait(true);
         try
         {
-            var content = Document.Serialize();
-            if (string.Equals(content, _savedContent, StringComparison.Ordinal))
+            var edited = Document.Serialize();
+            if (string.Equals(edited, _savedEditor, StringComparison.Ordinal))
             {
                 SetState(SaveState.Saved);
+                return;
+            }
+            string content;
+            try
+            {
+                content = DiskText(edited, strict: true);
+            }
+            catch (NoteOperationException error)
+            {
+                LastError = error.Message;
+                SetState(SaveState.Failed);
+                TrackDraft();
                 return;
             }
             SetState(SaveState.Saving);
@@ -143,6 +159,7 @@ public sealed partial class NoteSession : IDisposable
                     return revision;
                 }).ConfigureAwait(true);
                 _savedContent = content;
+                _savedEditor = edited;
                 LastError = null;
                 SetState(HasUnsavedChanges ? SaveState.Pending : SaveState.Saved);
                 TrackDraft();
@@ -181,8 +198,10 @@ public sealed partial class NoteSession : IDisposable
         var keepDraft = HasUnsavedChanges;
         var content = await VaultFiles.ReadTextAsync(AbsolutePath).ConfigureAwait(true);
         _savedContent = content;
+        _savedEditor = content;
         _revision = Metadata.ContentRevision(content);
         Document = BlockDocument.Parse(content);
+        if (!IsExternal) AdoptSavedLinkView();
         LastError = null;
         ClearRetained();
         SetState(SaveState.Saved);

@@ -94,7 +94,13 @@ public sealed partial class NoteEditor
     /// <summary>Runs a toolbar or menu command by its Mac action name.</summary>
     public void Command(string name)
     {
-        if (_session is null) return;
+        if (_session is null || (ReadOnly && name is not ("find" or "focus"))) return;
+        // Source mode: the commands write Markdown syntax into the text (MacMarkdown.action, source).
+        if (_sourceMode && name is not ("find" or "attach" or "focus"))
+        {
+            SourceCommand(name);
+            return;
+        }
         switch (name)
         {
             case "undo":
@@ -122,7 +128,11 @@ public sealed partial class NoteEditor
                 InsertMarkdown(MarkdownTable.Empty().Markdown, editTable: true);
                 return;
             case "codeblock":
-                if (AppSettings.Current.CodeBlocks) InsertMarkdown("```\n```");
+                // The Code block sheet with its Language field (MacBlockMenu "Insert code block").
+                if (AppSettings.Current.CodeBlocks) _ = InsertCodeAsync();
+                return;
+            case "exitCode":
+                ContinueAfter(null);
                 return;
         }
         // A table cell being edited takes inline formatting (MacRichTable).
@@ -162,9 +172,6 @@ public sealed partial class NoteEditor
                 break;
             case "indent" or "outdent":
                 if (block.IsListItem) Indent(row, name == "outdent", row.Caret);
-                break;
-            case "exitCode":
-                FocusNext(row);
                 break;
             case "codeToText":
                 if (block.Kind != BlockKind.Code)
@@ -314,20 +321,27 @@ public sealed partial class NoteEditor
 
     /// <summary>Adds the Zerus fragment (Markdown plus the local images it
     /// shows) so pasting into another note or vault brings the files along.</summary>
-    internal void AddFragment(DataPackage package, string markdown)
+    /// <returns>False when the copy is refused (a selected attachment's file
+    /// is missing, MacMarkdown copy): the clipboard must stay unchanged.</returns>
+    internal bool AddFragment(DataPackage package, string markdown)
     {
-        if (_session is not { } session) return;
+        if (_session is not { } session) return true;
         try
         {
             // Always the Zerus fragment (as the Mac writes its fragment type), so
             // pasting back into Zerus takes this Markdown, not the HTML below.
             var fragment = ClipboardFragment.Create(session.Root, session.RelativePath, markdown);
+            if (!fragment.IncludesLocalResources)
+            {
+                ReportProblem(ClipboardFragment.MissingAttachment);
+                return false;
+            }
             package.SetData(ClipboardFragment.Format, fragment.ToJson());
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             ReportProblem(error.Message);
-            return;
+            return true;
         }
         // Rich forms (MacClipboard item(_:rich:)): HTML and RTF with images, so
         // a paste into Word or Mail keeps the formatting; Zerus pastes the Markdown.
@@ -336,6 +350,7 @@ public sealed partial class NoteEditor
             package.SetHtmlFormat(HtmlFormatHelper.CreateHtmlFormat(rich.Html));
             package.SetRtf(rich.Rtf);
         }
+        return true;
     }
 
     /// <summary>
@@ -368,46 +383,7 @@ public sealed partial class NoteEditor
         try
         {
             var content = Clipboard.GetContent();
-            if (!matchStyle && content.Contains(ClipboardFragment.Format)
-                && await content.GetDataAsync(ClipboardFragment.Format) is string json
-                && ClipboardFragment.FromJson(json) is { } fragment)
-            {
-                markdown = await Task.Run(() => fragment.Import(session.Root, session.RelativePath), cancel);
-                cancel.ThrowIfCancellationRequested();
-            }
-            if (markdown is null && !matchStyle && content.Contains(StandardDataFormats.Html))
-            {
-                try
-                {
-                    var html = await content.GetHtmlFormatAsync();
-                    cancel.ThrowIfCancellationRequested();
-                    var paste = await Task.Run(() => HtmlClipboard.Convert(html), cancel);
-                    var fetched = await EditorClipboard.FetchImagesAsync(paste, cancel);
-                    cancel.ThrowIfCancellationRequested();
-                    markdown = await Task.Run(() => HtmlClipboard.ImportImages(session.Root, paste, fetched), cancel);
-                    cancel.ThrowIfCancellationRequested();
-                }
-                catch (HtmlClipboardException error)
-                {
-                    // Fall back to the plain text, and say why the formatting was dropped.
-                    ReportProblem(error.Message);
-                }
-            }
-            // RTF without HTML (WordPad, some mail apps): converted like the Mac's attributed-string paste.
-            if (markdown is null && !matchStyle && content.Contains(StandardDataFormats.Rtf))
-            {
-                try
-                {
-                    var rtf = await content.GetRtfAsync();
-                    cancel.ThrowIfCancellationRequested();
-                    markdown = await Task.Run(() => RtfClipboard.Convert(rtf), cancel);
-                    cancel.ThrowIfCancellationRequested();
-                }
-                catch (HtmlClipboardException error)
-                {
-                    ReportProblem(error.Message);
-                }
-            }
+            if (!matchStyle) markdown = await RichClipboardMarkdownAsync(content, session, source: false, cancel);
             if (markdown is null && content.Contains(StandardDataFormats.Text))
             {
                 var text = await content.GetTextAsync();
@@ -459,5 +435,61 @@ public sealed partial class NoteEditor
         // (a code block takes them as code).
         if (matchStyle && row.Block.Kind is not (BlockKind.Code or BlockKind.Table)) markdown = PlainPaste.Markdown(row.Block, start, markdown);
         Paste(row, start, length, markdown);
+    }
+
+    /// <summary>
+    /// The clipboard's formatted content as Markdown: a Zerus fragment (its
+    /// files copied into this vault), else HTML (images saved to assets/),
+    /// else RTF; null when there is none. Outside <paramref name="source"/>
+    /// a fragment whose attachments were not included is refused (MacMarkdown
+    /// paste), by throwing a <see cref="NoteOperationException"/>.
+    /// </summary>
+    private async Task<string?> RichClipboardMarkdownAsync(DataPackageView content, NoteSession session, bool source, CancellationToken cancel)
+    {
+        if (content.Contains(ClipboardFragment.Format)
+            && await content.GetDataAsync(ClipboardFragment.Format) is string json
+            && ClipboardFragment.FromJson(json) is { } fragment)
+        {
+            if (!source && !fragment.IncludesLocalResources) throw new NoteOperationException(ClipboardFragment.MissingResources);
+            var imported = await Task.Run(() => fragment.Import(session.Root, session.RelativePath), cancel);
+            cancel.ThrowIfCancellationRequested();
+            return imported;
+        }
+        if (content.Contains(StandardDataFormats.Html))
+        {
+            try
+            {
+                var html = await content.GetHtmlFormatAsync();
+                cancel.ThrowIfCancellationRequested();
+                var paste = await Task.Run(() => HtmlClipboard.Convert(html), cancel);
+                var fetched = await EditorClipboard.FetchImagesAsync(paste, cancel);
+                cancel.ThrowIfCancellationRequested();
+                var markdown = await Task.Run(() => HtmlClipboard.ImportImages(session.Root, paste, fetched), cancel);
+                cancel.ThrowIfCancellationRequested();
+                return markdown;
+            }
+            catch (HtmlClipboardException error)
+            {
+                // Fall back to the plain text, and say why the formatting was dropped.
+                ReportProblem(error.Message);
+            }
+        }
+        // RTF without HTML (WordPad, some mail apps): converted like the Mac's attributed-string paste.
+        if (content.Contains(StandardDataFormats.Rtf))
+        {
+            try
+            {
+                var rtf = await content.GetRtfAsync();
+                cancel.ThrowIfCancellationRequested();
+                var markdown = await Task.Run(() => RtfClipboard.Convert(rtf), cancel);
+                cancel.ThrowIfCancellationRequested();
+                return markdown;
+            }
+            catch (HtmlClipboardException error)
+            {
+                ReportProblem(error.Message);
+            }
+        }
+        return null;
     }
 }

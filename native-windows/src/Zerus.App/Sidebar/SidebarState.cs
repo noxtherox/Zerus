@@ -12,6 +12,10 @@ internal sealed class SidebarState
     public List<string> KeptFolders { get; set; } = [];
     public List<string> HideSubtypes { get; set; } = [];
 
+    /// <summary>Whether the inspector is shown for this vault
+    /// (MacNavigationState.inspector); null until first chosen.</summary>
+    public bool? Inspector { get; set; }
+
     private static readonly Dictionary<string, SidebarState> Loaded = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Raised after any window changes a vault's state (argument: vault root).</summary>
@@ -34,6 +38,10 @@ internal sealed class SidebarState
         DeviceStore.Write(FilePath(root), this, SidebarJsonContext.Default.SidebarState);
         Changed?.Invoke(this, root);
     }
+
+    /// <summary>Stores the state without asking other windows to rebuild
+    /// their sidebars (for settings that don't change the sidebar).</summary>
+    public void SaveQuietly(string root) => DeviceStore.Write(FilePath(root), this, SidebarJsonContext.Default.SidebarState);
 
     /// <summary>Follows a folder rename or move.</summary>
     public void Remap(string source, string destination)

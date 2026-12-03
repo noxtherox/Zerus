@@ -7,7 +7,7 @@ namespace Zerus.App;
 /// Settings › Version history (MacWorkspace <c>historyManagementSnapshot</c>
 /// and <c>checkHistoryManagement</c>): before a cleanup or clearing review
 /// is prepared, every main window on the vault saves its open notes (editor,
-/// kept tabs, Files/Links note panes); before and after preparing and
+/// kept tabs); before and after preparing and
 /// before applying, the review is refused while a note is unsaved, retained
 /// or conflicted, or a window is busy. This PC's recovery drafts (note,
 /// external note and task drafts) are captured for the review and must not
@@ -62,7 +62,7 @@ public sealed partial class MainWindow
         App.OpenWindows.OfType<MainWindow>().Where(window => window._library is { } library && SameVault(library.Root, root)).ToList();
 
     /// <summary>The window's open notes in <paramref name="root"/>: the
-    /// editor, kept tabs and the Files/Links note panes.</summary>
+    /// editor and kept tabs.</summary>
     private IEnumerable<NoteSession> HistoryManagementSessions(string root) =>
         OpenSessions().Concat(CliSetupSessions()).Where(session => !session.IsExternal && SameVault(session.Root, root));
 }

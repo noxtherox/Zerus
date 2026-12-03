@@ -86,10 +86,23 @@ public sealed class Block
 
     public bool IsListItem => Kind is BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task;
 
-    /// <summary>Heading level 1–6, otherwise 0.</summary>
-    public int HeadingLevel => Kind != BlockKind.Heading ? 0
+    /// <summary>Heading level 1–6, otherwise 0. A list item whose text is a
+    /// heading (<c>- ## x</c>, MacListContext.textBlock) has its heading's level.</summary>
+    public int HeadingLevel => Kind != BlockKind.Heading ? ItemHeadingLevel
         : Underline is { } underline ? (underline.TrimStart(' ').StartsWith('=') ? 1 : 2)
         : Prefix.TrimStart(' ').TakeWhile(c => c == '#').Count();
+
+    private int ItemHeadingLevel => IsListItem && MarkdownBlocks.ItemHeading().Match(Prefix) is { Success: true } heading ? heading.Groups[1].Length : 0;
+
+    /// <summary>A list item's prefix without its heading marker (<c>- ## </c> → <c>- </c>).</summary>
+    internal string ListPrefix => IsListItem && MarkdownBlocks.ItemHeading().Match(Prefix) is { Success: true } heading
+        ? Prefix[..(heading.Index + 1)]
+        : Prefix;
+
+    /// <summary>The heading marker ending a list item's prefix (<c>## </c>), else empty.</summary>
+    internal string ItemHeadingMarker => IsListItem && MarkdownBlocks.ItemHeading().Match(Prefix) is { Success: true } heading
+        ? Prefix[(heading.Index + 1)..]
+        : string.Empty;
 
     /// <summary>Leading indentation width in columns (tabs count as 4).</summary>
     public int Indent => IndentWidth(LeadingWhitespace(Prefix));
@@ -245,16 +258,22 @@ public static partial class MarkdownBlocks
     [GeneratedRegex(@"^( {0,3}#{1,6})(?:([ \t]+)|$)")]
     private static partial Regex HeadingPrefix();
 
-    [GeneratedRegex(@"^([ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+\[[ xX]\](?:[ \t]+|$))")]
+    // A list marker may be followed by an ATX heading marker (`- ## x`): the
+    // item's text is a heading (MacListContext.textBlock), its marker kept in the prefix.
+    [GeneratedRegex(@"^([ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+\[[ xX]\](?:[ \t]+(?:#{1,6}(?:[ \t]+|$))?|$))")]
     private static partial Regex TaskPrefix();
 
     [GeneratedRegex(@"\[([ xX])\]")]
     internal static partial Regex TaskBox();
 
-    [GeneratedRegex(@"^([ \t]*[-*+](?:[ \t]+|$))")]
+    /// <summary>The heading marker ending a list item's prefix (<c>- ## </c>).</summary>
+    [GeneratedRegex(@"[ \t](#{1,6})[ \t]*$")]
+    internal static partial Regex ItemHeading();
+
+    [GeneratedRegex(@"^([ \t]*[-*+](?:[ \t]+(?:#{1,6}(?:[ \t]+|$))?|$))")]
     private static partial Regex BulletPrefix();
 
-    [GeneratedRegex(@"^([ \t]*[0-9]{1,9}[.)](?:[ \t]+|$))")]
+    [GeneratedRegex(@"^([ \t]*[0-9]{1,9}[.)](?:[ \t]+(?:#{1,6}(?:[ \t]+|$))?|$))")]
     private static partial Regex OrderedPrefix();
 
     [GeneratedRegex(@"^( {0,3}(?:>[ \t]?)+)")]
@@ -431,7 +450,10 @@ public static partial class MarkdownBlocks
             return index;
         }
         var (kind, prefix, text) = ClassifyLine(rest);
-        if (kind is BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task)
+        // A dash line right under quoted text would be its setext underline: left as quoted text.
+        var underline = kind == BlockKind.Rule && blocks.Count > 0 && blocks[^1] is { Kind: BlockKind.Quote, Text.Length: > 0 } && SetextUnderline().IsMatch(rest);
+        // Lists, headings and rules inside a quote (MacBlockPrefix: the quotes, then a marker).
+        if (kind is BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task or BlockKind.Heading || (kind == BlockKind.Rule && !underline))
         {
             var (line, ending) = lines[start];
             blocks.Add(new Block(kind, prefix, text, ending, line + ending) { Quote = quote });

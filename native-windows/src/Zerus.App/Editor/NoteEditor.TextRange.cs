@@ -41,8 +41,9 @@ public sealed partial class NoteEditor
 
     /// <summary>The clipboard for the text range: its Markdown (plain, Zerus
     /// fragment, HTML and RTF), or for whole cells or rows of one table
-    /// (MacTableClipboard.selection) tab-separated cells plus the copied table.</summary>
-    private DataPackage RangePackage()
+    /// (MacTableClipboard.selection) tab-separated cells plus the copied table.
+    /// Null when the copy is refused (a selected attachment is missing).</summary>
+    private DataPackage? RangePackage()
     {
         var (start, end) = TextRange;
         var package = new DataPackage();
@@ -51,13 +52,11 @@ public sealed partial class NoteEditor
             && TableRange.Grid(table, start.Offset, end.Offset) is { } grid)
         {
             package.SetText(grid.Tsv);
-            AddFragment(package, grid.Table.Markdown);
-            return package;
+            return AddFragment(package, grid.Table.Markdown) ? package : null;
         }
         var markdown = Document.CopyText(start.Block, start.Offset, end.Block, end.Offset);
         package.SetText(markdown);
-        AddFragment(package, markdown);
-        return package;
+        return AddFragment(package, markdown) ? package : null;
     }
 
     /// <summary>Selects text from <paramref name="anchor"/> to
@@ -148,7 +147,9 @@ public sealed partial class NoteEditor
             case VirtualKey.C when ctrl:
             case VirtualKey.X when ctrl:
             {
-                Clipboard.SetContent(RangePackage());
+                // A refused copy leaves the clipboard and the text as they are.
+                if (RangePackage() is not { } package) return true;
+                Clipboard.SetContent(package);
                 if (e.Key == VirtualKey.X) DeleteTextRange();
                 return true;
             }

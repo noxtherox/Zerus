@@ -474,7 +474,7 @@ public static class SchemaMaintenance
         {
             throw new NoteOperationException("Notes were added, moved or renamed while this relation was being reviewed. Reload it to use the latest targets.");
         }
-        VaultTransaction.Apply(snapshot.Root, changes.Select(change => new FileChange(
+        VaultTransaction.ApplyRecordingHistory(snapshot.Root, changes.Select(change => new FileChange(
             change.Path,
             change.Before is null ? null : NoteEdit.Utf8.GetBytes(change.Before),
             change.After is null ? null : NoteEdit.Utf8.GetBytes(change.After))).ToList());

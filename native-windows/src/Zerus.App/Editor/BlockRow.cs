@@ -303,7 +303,7 @@ internal sealed partial class BlockRow : Grid
         };
         menu.Items.Add(expand);
         menu.Opening += (_, _) => expand.IsEnabled = host.Tag is NoteImage;
-        if (markup is not null && Block.IsEditable)
+        if (markup is not null && Block.IsEditable && !_editor.ReadOnly)
         {
             // Edit image… (MacImageEditView): address, description, title, size.
             var edit = new MenuFlyoutItem { Text = "Edit Image…" };
@@ -368,7 +368,7 @@ internal sealed partial class BlockRow : Grid
         // click); a read-only note opens the zoomable viewer (Expand Image) instead.
         async Task Open()
         {
-            if (markup is not null && Block.IsEditable && _editor.Session is not null)
+            if (markup is not null && Block.IsEditable && _editor.Session is not null && !_editor.ReadOnly)
             {
                 await _editor.EditImageAsync(this, start);
                 return;
@@ -387,7 +387,7 @@ internal sealed partial class BlockRow : Grid
     private void StyleText(FrameworkElement element)
     {
         var block = Block;
-        var (size, weight) = block.Kind == BlockKind.Heading
+        var (size, weight) = block.HeadingLevel > 0
             ? (block.HeadingLevel switch { 1 => 28.0, 2 => 22.0, 3 => 18.0, _ => 16.0 } * EditorStyle.Scale, FontWeights.SemiBold)
             : (BodySize, FontWeights.Normal);
         var family = block.Kind is BlockKind.Code or BlockKind.Table ? Mono : EditorStyle.Family;
@@ -553,6 +553,9 @@ internal sealed partial class BlockRow : Grid
     /// <summary>Follows a link clicked in a table cell (TableView).</summary>
     internal void FollowLink(string target, bool isWiki) => _editor.FollowLink(target, isWiki);
 
+    /// <summary>The note is read-only (in the Trash).</summary>
+    internal bool ReadOnly => _editor.ReadOnly;
+
     /// <summary>The table cell being edited in place, if any (TableView.Edit):
     /// formatting commands apply to it (MacRichTable renderTableCell).</summary>
     internal TextBox? CellEditor { get; set; }
@@ -592,7 +595,7 @@ internal sealed partial class BlockRow : Grid
     /// <summary>Shows the text box and places the caret (clamped).</summary>
     public void BeginEdit(int caret)
     {
-        if (!Block.IsEditable)
+        if (!Block.IsEditable || _editor.ReadOnly)
         {
             return;
         }
@@ -656,10 +659,32 @@ internal sealed partial class BlockRow : Grid
             case "link": InsertLink(); break;
             case "noteLink":
                 // The link picker: suggestions for the selection (MacMarkdown showNoteLinks).
-                if (_textBox is not null) _editor.Completion.ShowManual(_textBox);
+                if (_textBox is { } box)
+                {
+                    var start = box.SelectionStart;
+                    var length = box.SelectionLength;
+                    var text = Block.Text;
+                    var rect = box.GetRectFromCharacterIndex(Math.Max(0, Math.Min(start + length, box.Text.Length) - 1), trailingEdge: true);
+                    // The link replaces the selection, unless the block changed meanwhile.
+                    bool Unchanged() => Block.Text == text && _editor.IndexOf(this) >= 0;
+                    _editor.Completion.ShowManual(box.Control, rect, length > 0 ? box.SelectedText : string.Empty,
+                        link =>
+                        {
+                            if (Unchanged()) InsertAt(start, length, link);
+                        },
+                        () =>
+                        {
+                            if (!Unchanged()) return;
+                            BeginEdit(start);
+                            SelectRange(start, length);
+                        });
+                }
                 break;
         }
     }
+
+    /// <summary>Continue After Code or Table from this row (a table cell's Ctrl+Enter).</summary>
+    internal void ContinueAfter() => _editor.ContinueAfter(this);
 
     /// <summary>Replaces the selection with <paramref name="text"/>.</summary>
     internal void InsertAtSelection(string text)
@@ -737,7 +762,8 @@ internal sealed partial class BlockRow : Grid
         {
             return;
         }
-        _editor.Completion.Close();
+        // The link picker stays open: its search field took the focus.
+        _editor.Completion.CloseSuggestions();
         _textBox.TextChanged -= OnTextChanged;
         _textBox.Control.PreviewKeyDown -= OnPreviewKeyDown;
         _textBox.Control.LostFocus -= OnLostFocus;
@@ -1075,8 +1101,10 @@ internal sealed partial class BlockRow : Grid
                 _editor.Split(this, _textBox.SelectionStart);
                 break;
             case VirtualKey.Enter when multiline && ctrl:
+                // Continue After Code or Table (MacMarkdown exitCode).
                 e.Handled = true;
-                _editor.FocusNext(this);
+                if (Block.Kind == BlockKind.Code) _editor.ContinueAfter(this);
+                else _editor.FocusNext(this);
                 break;
             case VirtualKey.Back when noSelection && caret == 0 && !multiline:
             case VirtualKey.Back when noSelection && caret == 0 && multiline && length == 0:
@@ -1220,7 +1248,7 @@ internal sealed partial class BlockRow : Grid
             };
             menu.Items.Add(preview);
         }
-        if (Block.IsEditable && _editor.Session is not null)
+        if (Block.IsEditable && _editor.Session is not null && !_editor.ReadOnly)
         {
             var edit = new MenuFlyoutItem { Text = "Edit Link…" };
             edit.Click += async (_, _) => await _editor.EditLinkAsync(this, sourceOffset, 0);

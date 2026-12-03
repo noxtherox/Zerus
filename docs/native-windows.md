@@ -97,8 +97,8 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
 - At launch, reopens the last vault chosen in this app. Otherwise the welcome
   screen offers Open Vault…, New Vault…, this PC's recent vaults (icons,
   More › Change Icon…/Show in File Explorer/Remove from Recents, which never
-  touches the folder; the first five, then Show All) and the other vaults
-  known to the CLI (`%APPDATA%\zerus\vaults.json`, read only). The
+  touches the folder; the first five, then Show All; the 12 most recent are
+  kept) and the other vaults known to the CLI (`%APPDATA%\zerus\vaults.json`, read only). The
   registry's "default" can be stale, so it is never opened automatically.
 - New Vault… (welcome screen and the sidebar vault menu; macOS
   `createVault()`) asks for a name (default "Notes") and a location
@@ -106,6 +106,17 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
   `ZERUS_TEST_PICK_FOLDER`), creates only the empty folder
   (`Zerus.Core/RecentVaultList.Create`; an existing name is refused) and
   opens it.
+- A recent vault whose folder is missing stays listed as "Unavailable"
+  (UIA name "Reconnect <name>"); opening it offers **Reconnect this vault…**,
+  whose folder picker (`ZERUS_TEST_PICK_FOLDER` under automation) opens the
+  chosen folder, which replaces the missing entry and keeps its icon
+  (`Models/RecentVaults.Reconnect`).
+- Each window's size, position and maximized state are restored per window
+  slot from `windows.json` in the device folder (`ZERUS_DEVICE_DIR` under
+  automation; `MainWindow.Placement.cs`), only when the saved frame is still
+  on a display. The inspector's visibility is remembered per vault
+  (`inspector` in the device folder's `sidebar\<hash>.json`,
+  `MainWindow.InspectorState.cs`).
 - Per-device preferences live in `%LOCALAPPDATA%\Zerus\WinUI\settings.json`
   (appearance defaults to Light, like the Mac's `zerus.mac.appearance`; a
   saved choice is kept). Vault-wide choices live in the vault's `.zerus/`
@@ -119,7 +130,10 @@ commit. The Rust test names are kept verbatim in `RustParityTests.cs`.
 - **Outside changes** (other apps, iCloud/OneDrive sync, other devices): a
   `FileSystemWatcher` (debounced 500 ms), a 60 s poll and window activation
   all trigger `Vault.Reconcile`, which re-reads only notes whose modification
-  time changed and reports removed paths. The list and sidebar follow. The
+  time changed and reports removed paths. The list and sidebar follow;
+  folders and `.zerus/type-icons.json` folder icons changed outside the app
+  rebuild the sidebar, keeping the selection and folder state
+  (`MainWindow.SyncFolders.cs`), and note defaults are read on every use. The
   open note reloads when it has no unsaved edits; with unsaved edits it shows
   the conflict bar instead. If the open note is moved (same `zerus-id`) it
   stays open at its new path; if it is deleted or moved while it has unsaved
@@ -195,13 +209,27 @@ Trash menus. Bulk moves and bulk
 pin/archive/property changes (`Zerus.Core/Bulk`) write the Apple apps'
 `.zerus/mac-move-history/` receipts and `.zerus/native-bulk-history.json`, and
 Organization history undoes or redoes them after a review.
+Structural operations (single-note rename and move, bulk moves and
+pin/archive/property changes, folder renames, property-schema maintenance,
+CLI metadata and organization undo/redo) apply through
+`VaultTransaction.ApplyRecordingHistory`: the journaled Apple transaction
+plus the Mac's automatic history rule (`includingAutomaticHistory`). Every
+rewritten Markdown note whose text changed apart from `zerus-*` keys and
+that has a zerus-id gets a "desktop" version through `NoteHistory.RecordSave`.
+A moved or renamed note keeps its creation date (`NoteMoves`, the Mac's
+`retainMacMoveCreationDate`; a failure is reported as a warning), and atomic
+saves keep the replaced file's creation time.
 Unsaved note text is kept as a Mac-format recovery draft in the device
 folder's `Drafts` (`Zerus.Core/Recovery/NoteDrafts`) until it is saved; moves
 and folder renames refuse notes that still have one.
 
-**Saved links, Files hub and external notes:** the Links, Files and
-External Notes sidebar rows show `Zerus.App/Links/LinksView`, `FilesView` and
-`ExternalNotesView`, each with its own note editor. The PDF reader
+**Saved links, Files hub and external notes:** Links and Files are note
+collections in the main list (their `.zerus/links` and `.zerus/files` notes are
+read by `Zerus.Core/Links/ManagedNotes`, outside All notes and the folder tree);
+opening a saved link shows `Zerus.App/Links/SavedLinkBar` and a note with a
+linked document shows `Links/FileHubCard` above the main editor
+(`Links/MainWindow.DocumentPane.cs`). The External Notes row shows
+`ExternalNotesView` with its own note editor. The PDF reader
 (`Links/PdfReader.cs`) shows WebView2's PDF viewer with the Mac's find bar
 above it (Match case over PdfPig's page text, `Zerus.Core/Search/PdfFind`)
 and, for an encrypted PDF, the Mac's unlock panel; the unlocked pages are
@@ -414,7 +442,17 @@ in a window that was never activated; check state through UI Automation and
 the files on disk, or open views at startup for screenshots
 (`ZERUS_TEST_SEARCH=<query>` opens Search Everything; adding
 `ZERUS_TEST_SEARCH_OPEN=<target or title>`, such as `External`, then opens
-the first matching result through the click path; `Ask` picks the Ask row). Under automation the
+the first matching result through the click path; `Ask` picks the Ask row;
+`ZERUS_TEST_SEARCH_PREVIEW=<title>` instead clicks that result once, which
+previews it, and `<title>|again` clicks it twice, which opens it; `<title>|esc`
+and `<title>|esc2` then press Esc once (hides the preview) or twice (closes
+search); `ZERUS_TEST_SEARCH_OPEN_DELAY=<seconds>` waits before opening, so
+the note can be moved or deleted first to check that results follow their
+stable id or report "This result changed"). `ZERUS_TEST_EDITOR=follow|<target>`
+follows a wiki link and `followmd|<destination>` a Markdown link from the
+note the editor hook targets (`ZERUS_TEST_EDITOR_NOTE`, also External
+Notes); each outcome is appended to `ZERUS_TEST_EDITOR_REPORT` as
+`follow <target> → <action> <note path#heading or value>`. Under automation the
 app is multi-instance unless `ZERUS_SINGLE_INSTANCE_KEY` names a test-only
 instance key, and the file association writes only below
 `HKCU\<ZERUS_TEST_REGISTRY_ROOT>`, which must start with
@@ -430,7 +468,13 @@ one (any other state name, such as `NotInstalled`, forces that state), and
 agent-skill installs; the user PATH is never changed under automation.
 CLI vault registration (and its status) uses `ZERUS_TEST_VAULTS_FILE`, else
 `vaults.json` in that scratch CLI home, never the real
-`%APPDATA%\zerus\vaults.json`.
+`%APPDATA%\zerus\vaults.json`. Registration first writes `.zerus/vault.json`
+in the Mac format through a transaction (`CliMetadata.RegistrationManifest`),
+then rewrites the registry like the Mac (`Zerus.Core/VaultRegistryFile`:
+unknown keys kept, rows sorted by name, JSONSerialization bytes). CLI setup
+and Settings › CLI metadata changes first save the open note and refuse while
+an External Notes draft for a file in the vault is unsaved or unreadable
+(`Zerus.Core/Links/External/ExternalSetupGuard`, MacCLISetup).
 Inspector URL properties never launch a browser under automation; set
 `ZERUS_TEST_OPENED_URLS=<file>` to record each opened address there instead.
 `ZERUS_TEST_PROPERTY_MENU=<property name>` opens that inspector row's
@@ -449,7 +493,8 @@ close checks as the title bar's Close button.
 right-click menu and the vault menu at startup.
 Ctrl+N and Ctrl+, are window-wide accelerators on the content root (they work
 with the sidebar or note list hidden); `ZERUS_TEST_SIDEBAR=shortcut-new-note`
-and `=shortcut-settings` run the same handlers once the vault is shown.
+and `=shortcut-settings` run the same handlers once the vault is shown;
+`=new-note-sheet` opens the New Note… sheet (Ctrl+Alt+N).
 An unreadable `settings.json` (also the `ZERUS_SETTINGS_PATH` scratch file) is
 copied to `settings.json.unreadable-<yyyyMMdd-HHmmss>` beside it and reported
 in the main window; if it can't be copied (for example, locked), defaults are
@@ -470,6 +515,31 @@ after the review. Automatic checkpoint-limit pruning during saves reads the
 same drafts: images they name are kept, and an unreadable draft keeps every
 history image. `ZERUS_TEST_SAVE_DELAY=<seconds>` lengthens autosave so an
 edit stays unsaved.
+Editor actions: `ZERUS_TEST_EDITOR=<verb>|<args>` runs one action
+`ZERUS_TEST_EDITOR_DELAY` seconds (default 1.5) after the note named by
+`ZERUS_TEST_EDITOR_NOTE` (a vault path, optional) opens, and appends its
+results to `ZERUS_TEST_EDITOR_REPORT` (`Editor/NoteEditor.TestEdit.cs`,
+`Editor/NoteEditor.SourceHooks.cs`; CR and LF are written as ``/`
+`).
+Source mode, typed shortcuts and the pickers have their own verbs, none of
+which touch the clipboard: `source|<command>[,<command>…]|<needle>[|caret]`
+turns on source mode, selects the needle (or puts the caret after it) and
+runs toolbar commands by their Mac action names (`bold`, `h2`, `quote`,
+`checklist`, `rule`, `table`, `link`…), reporting the note's file text and
+the selection; `sourcetype|<needle>|<text>` types text after the needle in
+source (`
+` is a line break); `sourcefind|<query>[|<replacement>]` finds
+(and replaces all) in source; `typed|<needle>|<text>` types one character at
+a time after the needle in rich text (`^<needle>`: at the start of its
+block; `
+` is Enter), reporting the file, block kinds and caret;
+`continue|<needle>` is Ctrl+Enter (Continue After Code or Table) in the code
+block or table containing the needle; `notelink|<needle>[|source]` opens the
+note link picker for the selected needle and reports its search text,
+choices and empty state, also after searching for a missing title;
+`codesheet[|<needle>]` and `codesheet|source|<needle>` open the empty Code
+block sheet (fill Language and Code and invoke Save code through UI
+Automation) and report the note when it closes.
 Ctrl+S, Ctrl+Shift+F, F3 and Ctrl+P act on the shown document: the open
 external file in External Notes, the note pane in Links and Files, else the
 editor's note; Print is unavailable in External Notes, Tasks and folder

@@ -74,7 +74,8 @@ internal sealed partial class EditBox
         {
             e.Handled = true;
             if (SelectionLength == 0) return;
-            CopySource();
+            // A refused copy (a missing attachment) leaves the text as it is.
+            if (!CopySource()) return;
             var start = SelectionStart;
             if (HideMarkers)
             {
@@ -116,8 +117,9 @@ internal sealed partial class EditBox
     /// <summary>Hide Markdown syntax outside the caret's formatted stretch.</summary>
     public bool HideMarkers { get; set; }
 
-    /// <summary>Adds the Zerus fragment and rich forms to a copy (NoteEditor.AddFragment).</summary>
-    public Action<Windows.ApplicationModel.DataTransfer.DataPackage, string>? Enrich { get; set; }
+    /// <summary>Adds the Zerus fragment and rich forms to a copy
+    /// (NoteEditor.AddFragment); false refuses the copy.</summary>
+    public Func<Windows.ApplicationModel.DataTransfer.DataPackage, string, bool>? Enrich { get; set; }
 
     /// <summary>Spans for the current text, from the owning block.</summary>
     public Func<string, IReadOnlyList<EditSpan>>? Spans { get; set; }
@@ -339,9 +341,10 @@ internal sealed partial class EditBox
         return start < 0 ? (0, 0) : (start, end);
     }
 
-    internal void CopySource()
+    /// <returns>False when the copy was refused (the clipboard is unchanged).</returns>
+    internal bool CopySource()
     {
-        if (SelectionLength == 0) return;
+        if (SelectionLength == 0) return false;
         var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
         // Formatting or a link cut by the selection keeps its markers around the
         // selected part, as the Mac copies it (InlineMarkdown.Slice).
@@ -351,7 +354,7 @@ internal sealed partial class EditBox
             : SelectedText;
         markdown = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         package.SetText(markdown.Replace("\n", "\r\n", StringComparison.Ordinal));
-        if (HideMarkers) Enrich?.Invoke(package, markdown);
+        if (HideMarkers && Enrich is { } enrich && !enrich(package, markdown)) return false;
         try
         {
             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
@@ -360,6 +363,7 @@ internal sealed partial class EditBox
         {
             App.Log(error);
         }
+        return true;
     }
 
     /// <summary>Lets the block handle the paste; otherwise pastes plain text

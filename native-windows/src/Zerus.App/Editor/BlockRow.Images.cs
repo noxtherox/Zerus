@@ -62,6 +62,7 @@ internal sealed partial class BlockRow
         host.PointerExited += (_, _) => { if (!dragging) handle.Opacity = 0; };
         handle.PointerPressed += (_, e) =>
         {
+            if (_editor.ReadOnly) return;
             e.Handled = true;
             dragging = handle.CapturePointer(e.Pointer);
             startX = e.GetCurrentPoint(this).Position.X;

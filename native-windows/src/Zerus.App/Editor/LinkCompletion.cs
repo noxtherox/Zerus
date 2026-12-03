@@ -12,29 +12,60 @@ namespace Zerus.App.Editor;
 /// MacNoteLinkCompletion): up to eight matching notes plus "Create …" when
 /// no title matches exactly. Up/Down move, Enter or Tab insert a stable
 /// <c>[[zerus:id|Title]]</c> link, Esc closes. The text box keeps focus.
+/// The link picker (Note Link Suggestions) adds a "Find a note" field and
+/// says "No matching notes." when nothing matches.
 /// </summary>
 internal sealed class LinkCompletion
 {
     private readonly Popup _popup = new() { IsLightDismissEnabled = false, ShouldConstrainToRootBounds = false };
     private readonly StackPanel _list = new() { Spacing = 0 };
+    private readonly TextBox _search = new() { PlaceholderText = "Find a note", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 4), IsSpellCheckEnabled = false };
+    private readonly TextBlock _empty = new() { Text = "No matching notes.", FontSize = 12, Opacity = 0.65, Margin = new Thickness(8), Visibility = Visibility.Collapsed };
     private readonly List<(ScannedNote? Note, string Query)> _choices = [];
     private int _index;
     private EditBox? _box;
     private int _start;
-    // Manual picker (toolbar › Note Link Suggestions): the selection it replaces.
-    private int? _end;
-    private string? _baseline;
+    // The link picker (toolbar › Note Link Suggestions): inserts through its owner.
+    private Action<string>? _insert;
+    private Action? _dismissed;
+    private bool _choosing;
 
     public LinkCompletion()
     {
+        var title = new TextBlock { Text = "Link a note", FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Opacity = 0.65, Margin = new Thickness(6, 2, 6, 4) };
+        var hint = new TextBlock { Text = "↑↓ Choose · Enter Insert · Esc Dismiss", FontSize = 11, Opacity = 0.65, Margin = new Thickness(6, 4, 6, 2) };
+        var panel = new StackPanel();
+        panel.Children.Add(title);
+        panel.Children.Add(_search);
+        panel.Children.Add(_list);
+        panel.Children.Add(_empty);
+        panel.Children.Add(hint);
         _popup.Child = new Border
         {
-            Child = _list,
+            Child = panel,
             Padding = new Thickness(4),
             CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             MinWidth = 260,
             MaxWidth = 420,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_search, "Find a note");
+        _search.TextChanged += (_, _) =>
+        {
+            if (_insert is not null && _popup.IsOpen) Fill(_search.Text);
+        };
+        _search.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Enter or VirtualKey.Tab or VirtualKey.Escape && Key(e.Key)) e.Handled = true;
+        };
+        _popup.Closed += (_, _) =>
+        {
+            // Light dismiss of the picker gives the caret back to its owner.
+            if (_insert is null || _choosing) return;
+            var dismissed = _dismissed;
+            _insert = null;
+            _dismissed = null;
+            dismissed?.Invoke();
         };
     }
 
@@ -46,9 +77,15 @@ internal sealed class LinkCompletion
 
     public bool IsOpen => _popup.IsOpen;
 
+    /// <summary>The picker's search text and listed titles, for test reports.</summary>
+    internal string Describe() => (_insert is null ? "suggestions" : "picker query=" + _search.Text)
+        + " choices=" + string.Join("|", _choices.Select(choice => choice.Note is null ? "+" + choice.Query : NoteOperations.AppleTitle(choice.Note.Path, choice.Note.Content)))
+        + (_empty.Visibility == Visibility.Visible ? " empty=" + _empty.Text : string.Empty);
+
     /// <summary>Re-evaluates the trigger after the text changed.</summary>
     public void Update(EditBox box)
     {
+        if (_insert is not null) return;
         if (!Zerus.App.Models.AppSettings.Current.NoteLinkShortcuts || Notes is null || box.SelectionLength != 0)
         {
             Close();
@@ -63,32 +100,46 @@ internal sealed class LinkCompletion
         }
         _box = box;
         _start = trigger.Start;
-        _end = null;
-        _baseline = null;
-        Show(box, trigger.Query, caret);
+        _search.Visibility = Visibility.Collapsed;
+        Fill(trigger.Query);
+        if (_choices.Count == 0)
+        {
+            Close();
+            return;
+        }
+        var rect = box.GetRectFromCharacterIndex(Math.Max(0, Math.Min(caret, box.Text.Length) - 1), trailingEdge: true);
+        Open(box.Control, rect, manual: false);
     }
 
     /// <summary>
-    /// The link picker (MacMarkdown showNoteLinks(automatic: false)): suggestions
-    /// for the selected text, shown whether or not the "@"/"[[" shortcuts are on;
-    /// choosing replaces the selection with the note link.
+    /// The link picker (MacMarkdown showNoteLinks(automatic: false)): a "Find
+    /// a note" field starting with <paramref name="query"/> (the selected
+    /// text), shown whether or not the "@"/"[[" shortcuts are on. Choosing
+    /// passes the note link to <paramref name="insert"/>; dismissing calls
+    /// <paramref name="dismissed"/>.
     /// </summary>
-    public void ShowManual(EditBox box)
+    public void ShowManual(FrameworkElement anchor, Windows.Foundation.Rect caret, string query, Action<string> insert, Action? dismissed = null)
     {
         if (Notes is null) return;
-        _box = box;
-        _start = box.SelectionStart;
-        _end = box.SelectionStart + box.SelectionLength;
-        _baseline = box.Text;
-        var query = box.SelectionLength > 0 ? box.SelectedText.Replace('\r', ' ') : string.Empty;
-        Show(box, query, _end.Value);
+        Close();
+        _insert = insert;
+        _dismissed = dismissed;
+        _search.Visibility = Visibility.Visible;
+        _search.Text = query.Replace('\r', ' ').Replace('\n', ' ');
+        _search.Select(_search.Text.Length, 0);
+        Fill(_search.Text);
+        Open(anchor, caret, manual: true);
+        // UI tests run behind the user's windows; never take text focus there.
+        if (!App.Automation) _search.Focus(FocusState.Programmatic);
     }
 
-    private void Show(EditBox box, string rawQuery, int caret)
+    /// <summary>Test hook: types into the picker's search field.</summary>
+    internal void SearchForTest(string text) => _search.Text = text;
+
+    private void Fill(string rawQuery)
     {
-        var notes = Notes!();
         _choices.Clear();
-        foreach (var note in NoteOperations.LinkCandidates(notes, rawQuery))
+        foreach (var note in NoteOperations.LinkCandidates(Notes!(), rawQuery))
         {
             _choices.Add((note, rawQuery));
         }
@@ -98,16 +149,16 @@ internal sealed class LinkCompletion
         {
             _choices.Add((null, query));
         }
-        if (_choices.Count == 0)
-        {
-            Close();
-            return;
-        }
         _index = 0;
+        _empty.Visibility = _choices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         Render();
-        var rect = box.GetRectFromCharacterIndex(Math.Max(0, Math.Min(caret, box.Text.Length) - 1), trailingEdge: true);
-        var origin = box.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(rect.Left, rect.Bottom + 4));
-        _popup.XamlRoot = box.XamlRoot;
+    }
+
+    private void Open(FrameworkElement anchor, Windows.Foundation.Rect rect, bool manual)
+    {
+        var origin = anchor.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(rect.Left, rect.Bottom + 4));
+        _popup.IsLightDismissEnabled = manual;
+        _popup.XamlRoot = anchor.XamlRoot;
         _popup.HorizontalOffset = origin.X;
         _popup.VerticalOffset = origin.Y;
         _popup.IsOpen = true;
@@ -115,10 +166,17 @@ internal sealed class LinkCompletion
 
     public void Close()
     {
-        _popup.IsOpen = false;
         _box = null;
-        _end = null;
-        _baseline = null;
+        _insert = null;
+        _dismissed = null;
+        _popup.IsOpen = false;
+    }
+
+    /// <summary>Closes "@"/"[[" suggestions but not the link picker, whose
+    /// search field takes focus from the block (BlockRow.EndEdit).</summary>
+    public void CloseSuggestions()
+    {
+        if (_insert is null) Close();
     }
 
     /// <summary>Handles a key while open; returns true when consumed.</summary>
@@ -128,23 +186,37 @@ internal sealed class LinkCompletion
         switch (key)
         {
             case VirtualKey.Down:
+                if (_choices.Count == 0) return true;
                 _index = (_index + 1) % _choices.Count;
                 Render();
                 return true;
             case VirtualKey.Up:
+                if (_choices.Count == 0) return true;
                 _index = (_index - 1 + _choices.Count) % _choices.Count;
                 Render();
                 return true;
             case VirtualKey.Enter:
             case VirtualKey.Tab:
+                if (_choices.Count == 0)
+                {
+                    Dismiss();
+                    return true;
+                }
                 _ = ChooseAsync(_index);
                 return true;
             case VirtualKey.Escape:
-                Close();
+                Dismiss();
                 return true;
             default:
                 return false;
         }
+    }
+
+    private void Dismiss()
+    {
+        var dismissed = _dismissed;
+        Close();
+        dismissed?.Invoke();
     }
 
     private void Render()
@@ -186,29 +258,39 @@ internal sealed class LinkCompletion
 
     private async Task ChooseAsync(int index)
     {
-        if (_box is not { } box || index < 0 || index >= _choices.Count) return;
+        if (index < 0 || index >= _choices.Count) return;
+        var box = _box;
         var start = _start;
-        var end = _end;
-        var baseline = _baseline;
+        var insert = _insert;
+        var dismissed = _dismissed;
         var (note, query) = _choices[index];
-        Close();
+        _choosing = true;
+        try
+        {
+            Close();
+        }
+        finally
+        {
+            _choosing = false;
+        }
         if (note is null && Create is not null)
         {
             note = await Create(query);
         }
-        if (note is null) return;
-        if (end is { } manualEnd)
+        if (note is null)
         {
-            // The picker replaces the selection it was opened on, unless the text changed.
-            if (!string.Equals(box.Text, baseline, StringComparison.Ordinal) || manualEnd > box.Text.Length) return;
-            var inserted = NoteOperations.LinkMarkdown(note);
-            box.Text = box.Text.Remove(start, manualEnd - start).Insert(start, inserted);
-            box.Select(start + inserted.Length, 0);
+            dismissed?.Invoke();
             return;
         }
+        var link = NoteOperations.LinkMarkdown(note);
+        if (insert is not null)
+        {
+            insert(link);
+            return;
+        }
+        if (box is null) return;
         var caret = box.SelectionStart;
         if (start > box.Text.Length || caret < start) return;
-        var link = NoteOperations.LinkMarkdown(note);
         box.Text = box.Text.Remove(start, caret - start).Insert(start, link);
         box.Select(start + link.Length, 0);
     }

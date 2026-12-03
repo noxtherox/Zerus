@@ -8,7 +8,8 @@ namespace Zerus.App;
 
 /// <summary>
 /// Collection header extras (MacWorkspaceView): Empty Trash in the Trash
-/// header (<c>emptyTrashButton</c>, disabled while Trash is empty) and Hide
+/// header (<c>emptyTrashButton</c>, disabled while Trash is empty), Locations…
+/// in Files (<c>filesView</c>) and Hide
 /// subtype notes in the layout menu (<c>MacViewModeMenu</c>, folders only).
 /// </summary>
 public sealed partial class MainWindow
@@ -27,8 +28,9 @@ public sealed partial class MainWindow
             _emptyTrashButton = NewEmptyTrashButton();
             _listHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             _listHeader.Children.Add(_emptyTrashButton);
+            _listHeader.Children.Add(FileLocationsButton());
         }
-        while (_listHeader.Children.Count > 1) _listHeader.Children.RemoveAt(1);
+        while (_listHeader.Children.Count > 2) _listHeader.Children.RemoveAt(2);
         _listHeader.Children.Add(toolbar);
         return _listHeader;
     }
@@ -48,11 +50,13 @@ public sealed partial class MainWindow
         return button;
     }
 
-    private bool HasTrashedNotes() => _library?.All.Any(note => NoteOperations.IsTrashed(note.Path)) == true;
+    private bool HasTrashedNotes() => _library?.HasTrashed == true;
 
-    /// <summary>Shows Empty Trash only for Trash, enabled while it has notes.</summary>
+    /// <summary>Shows Empty Trash only for Trash, enabled while it has notes,
+    /// and Locations… only for Files (MacWorkspaceView <c>filesView</c>).</summary>
     private void UpdateEmptyTrash(FolderItem? item)
     {
+        FileLocationsButton().Visibility = item?.Kind == CollectionKind.Files ? Visibility.Visible : Visibility.Collapsed;
         if (_emptyTrashButton is not { } button) return;
         button.Visibility = item?.Kind == CollectionKind.Trash ? Visibility.Visible : Visibility.Collapsed;
         button.IsEnabled = HasTrashedNotes();

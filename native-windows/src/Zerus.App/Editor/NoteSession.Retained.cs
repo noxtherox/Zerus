@@ -69,7 +69,7 @@ public sealed partial class NoteSession
     {
         get
         {
-            if (DiskChange is null || _retainedExport is not { } export || export.Content != Document.Serialize()) return false;
+            if (DiskChange is null || _retainedExport is not { } export || export.Content != Content) return false;
             try
             {
                 return File.Exists(export.Path) && File.ReadAllText(export.Path) == export.Content;

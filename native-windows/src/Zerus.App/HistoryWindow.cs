@@ -39,8 +39,12 @@ internal sealed partial class HistoryWindow : Window
     private HistoryListing? _listing;
     private bool _annotating;
 
-    public HistoryWindow(string root, string notePath, string title, Func<string> currentRevision, Func<Task> restored)
+    /// <param name="automatic">Which saved versions to show first
+    /// (MacRecoveryRequest <c>history</c>): Automatic history, Revisions with
+    /// the current revision selected, or null for the kind that has versions.</param>
+    public HistoryWindow(string root, string notePath, string title, Func<string> currentRevision, Func<Task> restored, bool? automatic = null)
     {
+        _automatic = automatic;
         _root = root;
         _notePath = notePath;
         _currentRevision = currentRevision;

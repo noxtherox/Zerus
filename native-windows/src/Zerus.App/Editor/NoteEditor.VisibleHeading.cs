@@ -46,7 +46,7 @@ public sealed partial class NoteEditor
             var count = 0;
             for (var index = 0; index < Blocks.Count && index < _rows.Children.Count; index++)
             {
-                if (Blocks[index].Kind != BlockKind.Heading) continue;
+                if (Blocks[index].HeadingLevel == 0) continue;
                 if (RowAt(index) is not { } row) continue;
                 var top = row.TransformToVisual(_scroller).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
                 if (top > 48) break;

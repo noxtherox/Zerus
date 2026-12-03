@@ -57,6 +57,7 @@ public sealed partial class MainWindow
         library.HiddenShortcuts = SidebarItems.HiddenKinds(AppSettings.Current.HiddenSidebarItems);
         SidebarSearchButton.Visibility = SidebarItems.Hidden(AppSettings.Current.HiddenSidebarItems).Contains(SidebarItems.Search) ? Visibility.Collapsed : Visibility.Visible;
         ApplyWorkspaceLayout();
+        RestoreVaultInspector(library.Root);
     }
 
     private void SaveSidebarState()
@@ -329,7 +330,8 @@ public sealed partial class MainWindow
     /// runs a sidebar command at startup: <c>folder-menu</c>, <c>move-up</c>,
     /// <c>move-down</c>, <c>keep-open</c>, <c>hide-subtypes</c>,
     /// <c>folder-icon</c>, <c>vault-icon</c>, <c>manage-vaults</c>,
-    /// <c>search-menu</c> (the Search button's menu), <c>vault-menu</c>.
+    /// <c>search-menu</c> (the Search button's menu), <c>vault-menu</c>,
+    /// <c>new-note-sheet</c> (New Note…, Ctrl+Alt+N).
     /// </summary>
     private void RunTestSidebarAction()
     {
@@ -359,6 +361,7 @@ public sealed partial class MainWindow
                 // The handlers the window-wide Ctrl+N and Ctrl+, accelerators run (no synthetic keys in tests).
                 case "shortcut-new-note": _ = NewNoteAsync(); break;
                 case "shortcut-settings": OpenSettingsShortcut(); break;
+                case "new-note-sheet": _ = NewNoteSheetAsync(); break;
             }
         });
     }

@@ -346,7 +346,7 @@ internal sealed partial class SettingsWindow
     private static void BuildCliMetadata(StackPanel panel, string root)
     {
         Header(panel, "Prepare note metadata");
-        panel.Children.Add(Caption("Give notes stable IDs and update older reserved metadata. Review every changed note before applying. Note text and other properties stay in place. Invalid, duplicate or noncanonical IDs block preparation. Open drafts are saved first; conflicts and retained recovery drafts must be resolved."));
+        panel.Children.Add(Caption("Give notes stable IDs and update older reserved metadata. Review every changed note before applying. Note text and other properties stay in place. Invalid, duplicate or noncanonical IDs block preparation. Open drafts are saved first; conflicts, retained recovery drafts and unsaved External Notes drafts in this vault must be resolved."));
         var result = Caption(string.Empty);
         var review = new Button { Content = "Review metadata changes…" };
         review.Click += async (_, _) =>
@@ -372,7 +372,8 @@ internal sealed partial class SettingsWindow
                         result.Text = heldAgain;
                         return;
                     }
-                    await Task.Run(() => Zerus.Core.CliMetadata.Apply(prepared));
+                    var store = Links.ExternalNotesView.DeviceStore();
+                    await Task.Run(() => Zerus.Core.CliMetadata.Apply(prepared, () => Zerus.Core.Links.External.ExternalSetupGuard.CheckDrafts(store, root)));
                     result.Text = "CLI note metadata prepared.";
                     MetadataApplied?.Invoke(root);
                 }

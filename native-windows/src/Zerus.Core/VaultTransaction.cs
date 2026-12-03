@@ -25,8 +25,10 @@ internal sealed record FileChange(string Path, byte[]? Before, byte[]? After)
 /// <para>
 /// Differences: there is no <c>NSFileCoordinator</c> on Windows (every file
 /// is compared with its expected bytes immediately before it is written
-/// instead), the Apple apps' automatic note history and saved-link index are
-/// not added (callers refuse changes that would need the index). An
+/// instead), and the saved-link index is not added (callers refuse changes
+/// that would need it). Automatic note history is recorded by
+/// <see cref="ApplyRecordingHistory"/> right after the change commits rather
+/// than inside the same record (history is best-effort metadata). An
 /// interrupted change that conflicts with an outside edit raises
 /// <see cref="VaultRecoveryRequiredException"/> for the recovery review
 /// (<see cref="VaultRecovery"/>).
@@ -42,6 +44,43 @@ internal static class VaultTransaction
 
     public static void Apply(string root, IReadOnlyList<FileChange> changes, Action? validate = null) =>
         Apply(root, changes, validate, Guid.NewGuid());
+
+    /// <summary><see cref="Apply(string, IReadOnlyList{FileChange}, Action?)"/>
+    /// followed by <c>includingAutomaticHistory</c>: every rewritten Markdown
+    /// note (it existed before and after, outside <c>.zerus/history</c>) whose
+    /// text changed in more than its <c>zerus-*</c> keys gets an automatic
+    /// history version, exactly as a save of that note would
+    /// (<see cref="History.NoteHistory.RecordSave"/>). Created and removed
+    /// files get none, as on the Apple apps.</summary>
+    public static void ApplyRecordingHistory(string root, IReadOnlyList<FileChange> changes, Action? validate = null, string source = History.NoteHistory.DesktopSource)
+    {
+        Apply(root, changes, validate);
+        RecordHistory(root, changes, source);
+    }
+
+    /// <summary>The history half of <see cref="ApplyRecordingHistory"/>, for
+    /// changes that were just committed. Never throws for history problems:
+    /// the change itself already succeeded.</summary>
+    internal static void RecordHistory(string root, IEnumerable<FileChange> changes, string source = History.NoteHistory.DesktopSource)
+    {
+        foreach (var change in changes)
+        {
+            if (!change.Writes || change.Before is null || change.After is null
+                || !change.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) || change.Path.StartsWith(".zerus/history/", StringComparison.Ordinal)
+                || History.HistoryFiles.Decode(change.Before) is not { } before || History.HistoryFiles.Decode(change.After) is not { } after)
+            {
+                continue;
+            }
+            try
+            {
+                History.NoteHistory.RecordSave(root, change.Path, before, after, source);
+            }
+            catch (History.HistoryException)
+            {
+                // The note changed again right after this change; its own save records it.
+            }
+        }
+    }
 
     internal static void Apply(string root, IReadOnlyList<FileChange> changes, Action? validate, Guid journalId)
     {
@@ -266,9 +305,12 @@ internal static class VaultTransaction
         WriteAtomic(full, data);
     }
 
-    /// <summary>Writes through a flushed temporary sibling and an atomic replace.</summary>
+    /// <summary>Writes through a flushed temporary sibling and an atomic
+    /// replace. Replacing a file keeps its creation date
+    /// (<c>MacAtomicFileWrite</c>), without relying on NTFS tunnelling.</summary>
     public static void WriteAtomic(string full, byte[] data)
     {
+        var created = CreationTime(full);
         var temporary = Path.Combine(Path.GetDirectoryName(full)!, $".zerus-write-{Environment.ProcessId}-{Guid.CreateVersion7():D}");
         try
         {
@@ -283,6 +325,40 @@ internal static class VaultTransaction
         {
             TryDelete(temporary);
             throw;
+        }
+        RestoreCreationTime(full, created);
+    }
+
+    /// <summary>The creation date of an existing file, or null.</summary>
+    internal static DateTime? CreationTime(string full)
+    {
+        try
+        {
+            return File.Exists(full) ? File.GetCreationTimeUtc(full) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Gives a replaced file back its original creation date
+    /// (best-effort: the new contents are already saved).</summary>
+    internal static void RestoreCreationTime(string full, DateTime? created)
+    {
+        if (created is not { } date)
+        {
+            return;
+        }
+        try
+        {
+            if (File.GetCreationTimeUtc(full) != date)
+            {
+                File.SetCreationTimeUtc(full, date);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
         }
     }
 

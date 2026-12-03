@@ -34,8 +34,56 @@ public sealed class ClipboardFragment
     public static string VaultId(string root) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(root)))));
 
+    /// <summary>NativeClipboardFragment.includesLocalResources: every local
+    /// file the Markdown shows was read, and every resource is one it shows.
+    /// A copy whose attachment is missing has a resource without bytes.</summary>
+    public bool IncludesLocalResources
+    {
+        get
+        {
+            var references = Resources.Select(resource => resource.Reference).ToHashSet(StringComparer.Ordinal);
+            return LocalReferences(Markdown, includeNoteFiles: false).All(references.Contains)
+                && references.IsSubsetOf(LocalReferences(Markdown, includeNoteFiles: true))
+                && Resources.All(resource => resource.Bytes is not null);
+        }
+    }
+
+    /// <summary>The Mac's refusal to copy or cut a selection whose attachment is missing.</summary>
+    public const string MissingAttachment = "A selected attachment is unavailable. The selection and clipboard are unchanged. Locate its file or select only the text before copying.";
+
+    /// <summary>The Mac's refusal to paste such a copy outside Markdown source.</summary>
+    public const string MissingResources = "Copied local resources were not included. Paste into Markdown source to retain those references, or copy their files too.";
+
+    /// <summary>MarkdownResources.localReferences: destinations of links and
+    /// images (HTML only for images) that are relative paths without a
+    /// scheme; note files only with <paramref name="includeNoteFiles"/> or as images.</summary>
+    internal static HashSet<string> LocalReferences(string markdown, bool includeNoteFiles)
+    {
+        var references = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var link in MoveMarkdown.Links(markdown))
+        {
+            if (link.Kind == MoveLinkKind.Wiki || (link.Kind == MoveLinkKind.Html && !link.Image)) continue;
+            if (IsLocal(link.Value, link.Image, includeNoteFiles)) references.Add(link.Value);
+        }
+        return references;
+    }
+
+    private static bool IsLocal(string reference, bool image, bool includeNoteFiles)
+    {
+        var cut = reference.IndexOfAny(['?', '#']);
+        var path = cut >= 0 ? reference[..cut] : reference;
+        var colon = path.IndexOf(':', StringComparison.Ordinal);
+        var slash = path.IndexOf('/', StringComparison.Ordinal);
+        if (colon > 0 && (slash < 0 || colon < slash) && char.IsAsciiLetter(path[0]) && path[..colon].All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '-' or '.')) return false;
+        if (path.Length == 0 || path.StartsWith('/')) return false;
+        var extension = System.IO.Path.GetExtension(path).ToLowerInvariant();
+        return image || includeNoteFiles || extension is not (".md" or ".markdown");
+    }
+
     /// <summary>Local, non-note files referenced by <paramref name="markdown"/>
-    /// (relative to <paramref name="notePath"/>), read now.</summary>
+    /// (relative to <paramref name="notePath"/>), read now. A file that can't
+    /// be found is kept as a resource without bytes, so the copy can be
+    /// refused (<see cref="IncludesLocalResources"/>).</summary>
     public static ClipboardFragment Create(string root, string notePath, string markdown)
     {
         if (Encoding.UTF8.GetByteCount(markdown) > Limit) throw new IOException("Copy a selection smaller than 50 MB.");
@@ -45,9 +93,20 @@ public sealed class ClipboardFragment
         var fullRoot = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(root));
         foreach (var link in MoveMarkdown.Links(markdown))
         {
-            if (link.Kind == MoveLinkKind.Wiki || !seen.Add(link.Value)) continue;
+            if (link.Kind == MoveLinkKind.Wiki || (link.Kind == MoveLinkKind.Html && !link.Image) || !seen.Add(link.Value)) continue;
             var location = VaultFiles.ResourceCandidates(link.Value, notePath, root).FirstOrDefault(File.Exists);
-            if (location is null || System.IO.Path.GetExtension(location).ToLowerInvariant() is ".md" or ".markdown") continue;
+            if (location is null)
+            {
+                // A missing local file (NativeClipboard: a resource without bytes).
+                if (IsLocal(link.Value, link.Image, includeNoteFiles: false))
+                {
+                    var name = link.Value.Split('?', '#')[0];
+                    name = name[(name.LastIndexOf('/') + 1)..];
+                    resources.Add(new Resource(link.Value, null, name.Length == 0 ? "Attachment" : name, null));
+                }
+                continue;
+            }
+            if (System.IO.Path.GetExtension(location).ToLowerInvariant() is ".md" or ".markdown") continue;
             var bytes = File.ReadAllBytes(location);
             size += bytes.Length;
             if (size > Limit) throw new IOException("Copy a selection with less than 50 MB of attachments.");

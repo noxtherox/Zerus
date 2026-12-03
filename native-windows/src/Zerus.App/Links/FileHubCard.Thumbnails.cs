@@ -12,7 +12,7 @@ namespace Zerus.App.Links;
 /// with Open externally). Windows' shell thumbnails come from the file's own
 /// thumbnail handler; nothing is cached on disk.
 /// </summary>
-internal sealed partial class FilesView
+internal sealed partial class FileHubCard
 {
     /// <summary>The file's shell icon (36×36), with a glyph until it loads or when unavailable.</summary>
     private static Grid HeaderIcon(string? path, string name)

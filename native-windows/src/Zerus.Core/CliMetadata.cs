@@ -105,8 +105,10 @@ public static class CliMetadata
     }
 
     /// <summary>Applies a review with no issues. Refuses when notes were added
-    /// or removed, or any reviewed file changed since.</summary>
-    public static void Apply(CliMetadataReview review)
+    /// or removed, or any reviewed file changed since. <paramref name="validate"/>
+    /// runs after every file was checked and before anything is written
+    /// (<c>applyCLIMetadata</c>'s retained-draft checks).</summary>
+    public static void Apply(CliMetadataReview review, Action? validate = null)
     {
         if (!review.CanApply)
         {
@@ -120,7 +122,7 @@ public static class CliMetadata
         }
         try
         {
-            VaultTransaction.Apply(review.Root, review.Files);
+            VaultTransaction.ApplyRecordingHistory(review.Root, review.Files, validate);
         }
         catch (NoteOperationException error) when (error.Message.Contains(OutsideChange, StringComparison.Ordinal))
         {
@@ -144,10 +146,19 @@ public static class CliMetadata
         return null;
     }
 
-    /// <summary>MacCLI <c>cliVaultManifest(prepared: true)</c>: the identity
-    /// with <c>metadataVersion</c> 1 and <c>idsRequired</c> true, written like
-    /// Foundation (pretty, sorted keys). An already prepared file is kept.</summary>
     private static (byte[]? Before, byte[] After) PreparedManifest(string root)
+    {
+        var (_, before, after) = Manifest(root, prepared: true);
+        return (before, after);
+    }
+
+    /// <summary>MacCLI <c>cliVaultManifest(prepared:)</c>: the vault identity
+    /// in <c>.zerus/vault.json</c>, written like Foundation (pretty, sorted
+    /// keys, <c>" : "</c>). A missing file gets a random UUID with
+    /// <c>metadataVersion</c> 0 and <c>idsRequired</c> false; <paramref name="prepared"/>
+    /// sets them to 1 and true. An existing file that needs no change is kept
+    /// byte for byte, as are its unknown keys when it does.</summary>
+    internal static (Guid Id, byte[]? Before, byte[] After) Manifest(string root, bool prepared)
     {
         var full = VaultTransaction.Full(root, ManifestPath);
         var before = File.Exists(full) ? File.ReadAllBytes(full) : null;
@@ -158,6 +169,8 @@ public static class CliMetadata
             {
                 ["version"] = new AppleJsonNumber("1"),
                 ["vaultId"] = Guid.NewGuid().ToString("D"),
+                ["metadataVersion"] = new AppleJsonNumber("0"),
+                ["idsRequired"] = false,
             };
         }
         else
@@ -170,27 +183,54 @@ public static class CliMetadata
             {
                 throw new NoteOperationException("The vault identity is unreadable. It was kept unchanged.");
             }
-            var version = (manifest.GetValueOrDefault("version") as AppleJsonNumber)?.Raw;
-            var metadata = (manifest.GetValueOrDefault("metadataVersion") as AppleJsonNumber)?.Raw;
-            if (version != "1" || manifest.GetValueOrDefault("vaultId") is not string id || !Guid.TryParse(id, out _)
-                || metadata is not ("0" or "1") || manifest.GetValueOrDefault("idsRequired") is not bool required)
-            {
-                throw new NoteOperationException("The vault identity uses an unsupported format. It was kept unchanged.");
-            }
-            if (metadata == "1" && required)
-            {
-                return (before, before);
-            }
         }
-        manifest["metadataVersion"] = new AppleJsonNumber("1");
-        manifest["idsRequired"] = true;
+        var version = (manifest.GetValueOrDefault("version") as AppleJsonNumber)?.Raw;
+        var metadata = (manifest.GetValueOrDefault("metadataVersion") as AppleJsonNumber)?.Raw;
+        if (version != "1" || manifest.GetValueOrDefault("vaultId") is not string text || !Guid.TryParseExact(text, "D", out var id)
+            || metadata is not ("0" or "1") || manifest.GetValueOrDefault("idsRequired") is not bool required)
+        {
+            throw new NoteOperationException("The vault identity uses an unsupported format. It was kept unchanged.");
+        }
+        if (before is not null && (!prepared || (metadata == "1" && required)))
+        {
+            return (id, before, before);
+        }
+        if (prepared)
+        {
+            manifest["metadataVersion"] = new AppleJsonNumber("1");
+            manifest["idsRequired"] = true;
+        }
         try
         {
-            return (before, NoteEdit.Utf8.GetBytes(AppleJson.Write(manifest, pretty: true)));
+            return (id, before, NoteEdit.Utf8.GetBytes(AppleJson.Write(manifest, pretty: true, emptyContainers: true, fractions: false)));
         }
         catch (AppleJsonUnsupportedException)
         {
             throw new NoteOperationException("The vault identity uses an unsupported format. It was kept unchanged.");
         }
     }
+
+    /// <summary><c>MacWorkspace.prepareCLIRegistration</c>'s
+    /// <c>cliVaultManifest()</c>: the vault identity registration records,
+    /// with the exact <c>.zerus/vault.json</c> bytes it was read from (null
+    /// when missing) and will leave (a new Mac-format identity when missing).</summary>
+    public static CliManifestChange RegistrationManifest(string root)
+    {
+        var (id, before, after) = Manifest(root, prepared: false);
+        return new CliManifestChange(id, before, after);
+    }
+
+    /// <summary><c>commitCLIRegistration</c>: applies the reviewed identity as
+    /// a journaled transaction; refuses when the file changed since review.</summary>
+    public static void ApplyRegistrationManifest(string root, CliManifestChange manifest)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        VaultTransaction.Apply(root, [new FileChange(ManifestPath, manifest.Before, manifest.After)]);
+    }
+}
+
+/// <summary>A reviewed <c>.zerus/vault.json</c> identity (<c>MacCLIVaultManifest</c>).</summary>
+public sealed record CliManifestChange(Guid Id, byte[]? Before, byte[] After)
+{
+    public bool Creates => Before is null;
 }

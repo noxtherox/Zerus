@@ -385,8 +385,10 @@ public sealed class BlockDocument
     /// <summary>Replaces a block's text. A paragraph whose text now starts with
     /// a Markdown block marker (<c># </c>, <c>- </c>, <c>1. </c>, <c>&gt; </c>,
     /// <c>[ ] </c> …) becomes that block. Returns true when the kind changed,
-    /// in which case the caret offset shifts by <paramref name="caretShift"/>.</summary>
-    public bool SetText(int index, string text, out int caretShift)
+    /// in which case the caret offset shifts by <paramref name="caretShift"/>.
+    /// With the <paramref name="caret"/> of a keystroke, a marker typed at the
+    /// start of a heading restyles it (MacMarkdown applyTypedShortcut).</summary>
+    public bool SetText(int index, string text, out int caretShift, int? caret = null)
     {
         var block = _blocks[index];
         caretShift = 0;
@@ -421,8 +423,9 @@ public sealed class BlockDocument
             block.Reshape(text.Length == 0 && block.Prefix.Trim().Length == 0 ? BlockKind.Paragraph : BlockKind.Paragraph, block.Prefix, text);
             return false;
         }
+        // A list or heading marker typed in a quote: a list item or heading inside it.
         if (block.Kind == BlockKind.Quote
-            && MarkdownBlocks.ClassifyLine(text) is { Kind: BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task } inner
+            && MarkdownBlocks.ClassifyLine(text) is { Kind: BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task or BlockKind.Heading } inner
             && inner.Prefix[^1] is ' ' or '\t')
         {
             caretShift = -inner.Prefix.Length;
@@ -430,7 +433,20 @@ public sealed class BlockDocument
             Renumber(index);
             return true;
         }
-        if (block.Kind == BlockKind.Bullet && TaskShortcut(text) is { } length)
+        // A list or heading marker typed at the start of an ATX heading replaces
+        // its heading marker (MacMarkdown applyTypedShortcut: current.heading).
+        if (caret is { } at && block.Kind == BlockKind.Heading && block.Underline is null
+            && MarkdownBlocks.ClassifyLine(text) is { Kind: BlockKind.Heading or BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task } typed
+            && typed.Prefix.Length == at && typed.Prefix[^1] is ' ' or '\t'
+            && (typed.Text.Length == 0 || text.Length == block.Text.Length + 1))
+        {
+            caretShift = -typed.Prefix.Length;
+            block.Reshape(typed.Kind, typed.Prefix, typed.Text, quote: block.Quote);
+            Renumber(index);
+            return true;
+        }
+        // "[ ] " at the start of a bullet or numbered item makes it a task.
+        if (block.Kind is BlockKind.Bullet or BlockKind.Ordered && block.ItemHeadingMarker.Length == 0 && TaskShortcut(text) is { } length)
         {
             caretShift = -length;
             block.Reshape(BlockKind.Task, block.Prefix + text[..length], text[length..]);
@@ -458,6 +474,99 @@ public sealed class BlockDocument
         if (!block.Text.Contains('\n')) block.InnerNewline = Newline;
         block.SetText(left + "  \n" + block.Text[(start + length)..]);
         return new CaretTarget(index, left.Length + 3);
+    }
+
+    /// <summary>
+    /// MacMarkdown applyTypedShortcut's horizontal rule: <c>---</c>, <c>***</c>
+    /// or <c>___</c> then a space, typed at the end of an otherwise empty
+    /// paragraph or quoted line. <see cref="RuleShortcut"/> applies it.
+    /// </summary>
+    public bool IsRuleShortcut(int index, string text, int caret)
+    {
+        var block = _blocks[index];
+        return (block is { Kind: BlockKind.Paragraph, Prefix.Length: 0 } || block is { Kind: BlockKind.Quote, Quote.Length: 0 })
+            && caret == text.Length && text is "--- " or "*** " or "___ ";
+    }
+
+    /// <summary>Turns the line into a rule (in its quote) followed by an empty
+    /// line to type into, as the Mac writes it: <c>---</c>, a newline, and the
+    /// line's own ending. Returns the caret on the empty line.</summary>
+    public CaretTarget RuleShortcut(int index, string text)
+    {
+        var block = _blocks[index];
+        var quote = block.Kind == BlockKind.Quote ? block.Prefix : string.Empty;
+        var ending = block.Ending;
+        _blocks[index] = new Block(BlockKind.Rule, text.TrimEnd(' '), string.Empty, Newline, null) { Quote = quote };
+        // Inside a quote the empty line stays quoted, unless it is the end of the note.
+        _blocks.Insert(index + 1, quote.Length > 0 && ending.Length > 0
+            ? new Block(BlockKind.Quote, quote, string.Empty, ending, null)
+            : new Block(BlockKind.Paragraph, string.Empty, string.Empty, ending, null));
+        EnsureTrailingParagraph();
+        return new CaretTarget(index + 1, 0);
+    }
+
+    /// <summary>
+    /// Ctrl+Enter, "Continue after code or table" (MacMarkdown exitCode and
+    /// continueAfterCard): an unterminated code fence is closed first; then the
+    /// caret goes to the line after the block, and an empty paragraph is
+    /// inserted when the next block is code, a table, a list item or a rule
+    /// (no prose to land in). A blank line after the block takes the caret
+    /// unchanged when only such blocks follow it. Null for other blocks.
+    /// </summary>
+    public CaretTarget? ContinueAfter(int index)
+    {
+        if (index < 0 || index >= _blocks.Count || _blocks[index].Kind is not (BlockKind.Code or BlockKind.Table)) return null;
+        CloseFence(index);
+        var block = _blocks[index];
+        EnsureTrailingParagraph();
+        var next = index + 1;
+        static bool Card(Block candidate) => candidate.Kind is BlockKind.Code or BlockKind.Table or BlockKind.Rule || candidate.IsListItem;
+        if (next >= _blocks.Count || Card(_blocks[next]))
+        {
+            _blocks.Insert(next, block.Quote.Length > 0
+                ? new Block(BlockKind.Quote, block.Quote, string.Empty, Newline, null)
+                : new Block(BlockKind.Paragraph, string.Empty, string.Empty, Newline, null));
+            return new CaretTarget(next, 0);
+        }
+        if (_blocks[next].Kind == BlockKind.Blank)
+        {
+            var after = next;
+            while (after < _blocks.Count && _blocks[after].Kind == BlockKind.Blank) after++;
+            if (after < _blocks.Count && !Card(_blocks[after])) return new CaretTarget(after, 0);
+            // The blank line becomes an empty paragraph with the same bytes.
+            var blank = _blocks[next];
+            _blocks[next] = new Block(BlockKind.Paragraph, blank.Prefix, string.Empty, blank.Ending, blank.Original);
+        }
+        return new CaretTarget(next, 0);
+    }
+
+    /// <summary>Whether <see cref="ContinueAfter"/> changes the note's text (an
+    /// undo step) rather than only moving the caret.</summary>
+    public bool ContinueAfterEdits(int index)
+    {
+        if (index < 0 || index >= _blocks.Count || _blocks[index].Kind is not (BlockKind.Code or BlockKind.Table)) return false;
+        var block = _blocks[index];
+        if (block is { Kind: BlockKind.Code, CodeIndent: null, ClosingFence: null } || block.Ending.Length == 0 || index + 1 >= _blocks.Count) return true;
+        var next = _blocks[index + 1];
+        return next.Kind is BlockKind.Code or BlockKind.Table or BlockKind.Rule || next.IsListItem;
+    }
+
+    /// <summary>Closes an unterminated fenced code block with a fence like its
+    /// opening one (MacCodeBlock replacing(closing: true)).</summary>
+    private void CloseFence(int index)
+    {
+        var block = _blocks[index];
+        if (block.Kind != BlockKind.Code || block.CodeIndent is not null || block.ClosingFence is not null) return;
+        var line = block.Prefix.TrimEnd('\r', '\n');
+        var indent = Block.LeadingWhitespace(line);
+        var marks = line[indent.Length..];
+        if (marks.Length == 0) return;
+        var fence = marks[..marks.TakeWhile(c => c == marks[0]).Count()];
+        var openingEnding = block.Prefix[line.Length..];
+        if (openingEnding.Length == 0) openingEnding = block.Ending.Length > 0 ? block.Ending : Newline;
+        var closed = Block.Code(line, openingEnding, block.Text, indent + fence, block.Ending, block.InnerNewline, null, block.ContentIndent);
+        closed.Quote = block.Quote;
+        _blocks[index] = closed;
     }
 
     private static int? TaskShortcut(string text) =>
@@ -524,6 +633,19 @@ public sealed class BlockDocument
             return new CaretTarget(index + 1, 0);
         }
 
+        // A heading inside a quote continues the quote (MacBlockPrefix.next: its quotes).
+        if (block.Kind == BlockKind.Heading && block.Quote.Length > 0 && block.Underline is null)
+        {
+            if (caret == 0 && block.Text.Length > 0)
+            {
+                Insert(index, null, block.Quote, string.Empty, BlockKind.Quote, Newline);
+                return new CaretTarget(index + 1, 0);
+            }
+            block.SetText(left);
+            Insert(index + 1, block, block.Quote, right, BlockKind.Quote);
+            return new CaretTarget(index + 1, 0);
+        }
+
         if (block.Kind is BlockKind.Code or BlockKind.Table)
         {
             return new CaretTarget(index, caret);
@@ -581,6 +703,18 @@ public sealed class BlockDocument
         if (block.IsListItem && block.Quote.Length > 0)
         {
             block.Reshape(BlockKind.Quote, block.Quote, block.Text, quote: string.Empty);
+            RenumberAfter(index);
+            return new CaretTarget(index, 0);
+        }
+        // A quoted heading becomes quoted text; an item's heading stays a heading.
+        if (block.Kind == BlockKind.Heading && block.Quote.Length > 0)
+        {
+            block.Reshape(BlockKind.Quote, block.Quote, block.Text, quote: string.Empty);
+            return new CaretTarget(index, 0);
+        }
+        if (block.IsListItem && block.ItemHeadingMarker is { Length: > 0 } heading)
+        {
+            block.Reshape(BlockKind.Heading, heading, block.Text);
             RenumberAfter(index);
             return new CaretTarget(index, 0);
         }
@@ -1195,7 +1329,8 @@ public sealed class BlockDocument
 
     private static string NextListPrefix(Block block)
     {
-        var prefix = block.Prefix;
+        // The next item is ordinary text, not a heading (MacBlockPrefix.next).
+        var prefix = block.ListPrefix;
         if (block.Kind == BlockKind.Task)
         {
             prefix = MarkdownBlocks.TaskBox().Replace(prefix, "[ ]", 1);

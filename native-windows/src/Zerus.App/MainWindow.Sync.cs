@@ -17,6 +17,7 @@ public sealed partial class MainWindow
         _watcher?.Dispose();
         _watcher = new VaultWatcher(library.Root, DispatcherQueue);
         _watcher.Changed += async (_, _) => await ReconcileAsync();
+        _watcher.Changed += async (_, _) => await RefreshOutsideFoldersAsync();
         // The poll (and other changes) also re-check views, for drives that drop events.
         _watcher.Changed += (_, _) => SharedViewsChanged();
         _watcher.ViewsChanged += (_, _) => SharedViewsChanged();
@@ -41,9 +42,11 @@ public sealed partial class MainWindow
                 _reconcileAgain = false;
                 var known = library.Snapshot();
                 VaultChanges changes;
+                List<ScannedNote> managed;
                 try
                 {
-                    changes = await Task.Run(() => Vault.Reconcile(library.Root, known));
+                    // Saved links and file notes under .zerus/ are re-read too.
+                    (changes, managed) = await Task.Run(() => (Vault.Reconcile(library.Root, known), library.ScanManaged()));
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or VaultException)
                 {
@@ -59,10 +62,12 @@ public sealed partial class MainWindow
                 {
                     App.Log(new IOException($"Couldn't read note {path} after it changed", error));
                 }
+                var managedChanged = library.ReloadManaged(managed);
                 if (!changes.IsEmpty)
                 {
                     await ApplyOutsideChangesAsync(library, changes);
                 }
+                if (managedChanged && ReferenceEquals(library, _library)) ManagedNotesChanged();
             }
             while (_reconcileAgain && ReferenceEquals(library, _library));
         }

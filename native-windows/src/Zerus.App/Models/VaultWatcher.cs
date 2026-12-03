@@ -87,13 +87,30 @@ internal sealed partial class VaultWatcher : IDisposable
             });
             return;
         }
-        if (name.StartsWith(".zerus", StringComparison.OrdinalIgnoreCase)
+        // Folder icons are shared settings the sidebar shows (MacWorkspace.adoptFolderIcons).
+        if (IsFolderIcons(name) || (e is RenamedEventArgs moved && IsFolderIcons(moved.OldName ?? string.Empty)))
+        {
+            Signal();
+            return;
+        }
+        if ((name.StartsWith(".zerus", StringComparison.OrdinalIgnoreCase) && !IsManagedNote(name) && !(e is RenamedEventArgs from && IsManagedNote(from.OldName ?? string.Empty)))
             || Path.GetFileName(name).StartsWith(".zerus-write-", StringComparison.Ordinal))
         {
             return;
         }
         Signal();
     }
+
+    /// <summary>Saved links and file notes (<c>.zerus/links</c>, <c>.zerus/files</c>) are listed in Links and Files.</summary>
+    private static bool IsManagedNote(string name)
+    {
+        var path = name.Replace('/', '\\');
+        return (path.StartsWith(@".zerus\links\", StringComparison.OrdinalIgnoreCase) || path.StartsWith(@".zerus\files\", StringComparison.OrdinalIgnoreCase))
+            && path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsFolderIcons(string name) =>
+        name.Replace('/', '\\').Equals(@".zerus\type-icons.json", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSharedView(string name) =>
         name.Replace('/', '\\').ToLowerInvariant() is ".zerus\\views.json" or ".zerus\\saved-views.json";

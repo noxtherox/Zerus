@@ -34,7 +34,7 @@ public sealed partial class NoteSession
         }
         if (HasUnsavedChanges)
         {
-            NoteDraftQueue.Checkpoint(Root, RelativePath, _savedContent, NoteDrafts.BodyOf(RelativePath, Document.Serialize()));
+            NoteDraftQueue.Checkpoint(Root, RelativePath, _savedContent, NoteDrafts.BodyOf(RelativePath, DiskText(Document.Serialize(), strict: false)));
         }
     }
 
@@ -73,7 +73,7 @@ public sealed partial class NoteSession
             _adoptedDrafts = Array.Empty<NoteDraftRecord>();
             return;
         }
-        Document = BlockDocument.Parse(NoteDrafts.ReplacingBody(path, current, body));
+        Document = BlockDocument.Parse(EditorText(NoteDrafts.ReplacingBody(path, current, body)));
         var when = recovery.Adopted.Count > 0 ? recovery.Adopted[0].Modified.ToLocalTime() : DateTimeOffset.Now;
         RecoveryNotice = $"Unsaved text kept on this PC on {Models.DateDisplay.DayTime(when)} was restored and will be saved.";
         MarkChanged();

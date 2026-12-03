@@ -68,7 +68,8 @@ internal sealed partial class ExternalNotesView : UserControl
         _editor.ChooseImageProject = ChooseProjectAsync;
         _editor.LinkInvoked += async (_, link) =>
         {
-            if (!link.IsWiki) await LinkUi.OpenInBrowserAsync(link.Target);
+            if (FollowLink is { } follow) await follow(link.Target, link.IsWiki, _editor);
+            else if (!link.IsWiki) await LinkUi.OpenInBrowserAsync(link.Target);
         };
 
         var header = new Grid { ColumnSpacing = 6, RowSpacing = 8 };

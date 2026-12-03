@@ -4,7 +4,7 @@ namespace Zerus.App.Links;
 
 /// <summary>"Open in &lt;default app&gt;" and the Open With submenu
 /// (macOS <c>MacFileHubPane.fileMenu</c>), filled when the menu opens.</summary>
-internal sealed partial class FilesView
+internal sealed partial class FileHubCard
 {
     private static string OpenLabel(string path)
     {
@@ -39,14 +39,14 @@ internal sealed partial class FilesView
             {
                 apps.Items.Add(LinkUi.MenuItem(handler.Name, string.Empty, () =>
                 {
-                    _issue.Text = OpenWith.Open(path, handler.Id) ? string.Empty : $"{handler.Name} couldn't open this document.";
+                    _host.Report(OpenWith.Open(path, handler.Id) ? null : $"{handler.Name} couldn't open this document.");
                 }));
             }
             if (handlers.Count > 0) apps.Items.Add(new MenuFlyoutSeparator());
             apps.Items.Add(LinkUi.MenuItem("Choose another app…", string.Empty, () =>
             {
                 if (App.Automation) return; // The system chooser is modal; UI tests stop at the list.
-                OpenWith.ChooseOther(Microsoft.UI.Win32Interop.GetWindowFromWindowId(_window), path);
+                OpenWith.ChooseOther(Microsoft.UI.Win32Interop.GetWindowFromWindowId(_host.Window), path);
             }));
         };
     }

@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
             presenter.PreferredMinimumWidth = (int)(900 * scale);
             presenter.PreferredMinimumHeight = (int)(560 * scale);
         }
+        InitializePlacement();
 
         Closed += (_, _) =>
         {
@@ -446,6 +447,7 @@ public sealed partial class MainWindow : Window
         RevealPendingHeading();
         TrackOpenedNote(note.Path);
         RefreshInspector();
+        _ = ShowDocumentPaneAsync();
         UpdateSaveStatus();
         if (session.RecoveryNotice is { } recovered) ShowStatus(session.RecoveryNeedsReview ? InfoBarSeverity.Warning : InfoBarSeverity.Informational, session.RecoveryNeedsReview ? "Retained drafts" : "Unsaved text restored", recovered);
     }
@@ -561,44 +563,9 @@ public sealed partial class MainWindow : Window
         RefreshNotes(selectPath: null, fallbackIndex: NoteList.SelectedIndex);
     }
 
-    private async void Editor_LinkInvoked(object? sender, (string Target, bool IsWiki) link)
-    {
-        if (!link.IsWiki && TryPreviewLinkedDocument(link.Target)) return;
-        if (!link.IsWiki && Uri.TryCreate(link.Target, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto")
-        {
-            await Windows.System.Launcher.LaunchUriAsync(uri);
-            return;
-        }
-        if (FollowHeading(link.Target, link.IsWiki)) return;
-        var target = link.IsWiki ? link.Target : Uri.UnescapeDataString(link.Target);
-        if (_library?.FindLinkTarget(target) is not { } note)
-        {
-            // MacWorkspace.openLink: a plain title that names no note offers to
-            // create it (MacMissingNoteLinkView); anything else only reports.
-            if (!target.StartsWith("zerus:", StringComparison.Ordinal) && target.IndexOfAny(['/', '\\', '#']) < 0
-                && NoteOperations.CleanTitle(target) is not null && _library is not null)
-            {
-                await OfferMissingNoteAsync(target);
-                return;
-            }
-            ShowStatus(InfoBarSeverity.Informational, "Note not found", $"No note matches “{target}”.");
-            return;
-        }
-        if (note.Path == _session?.RelativePath)
-        {
-            RevealPendingHeading();
-            return;
-        }
-        SearchBox.Text = string.Empty;
-        FolderList.SelectedIndex = 0;
-        RefreshNotes();
-        if (NoteList.ItemsSource is BindableItems items
-            && items.OfType<NoteItem>().FirstOrDefault(item => item.Note.Path == note.Path) is { } match)
-        {
-            NoteList.SelectedItem = match;
-            NoteList.ScrollIntoView(match);
-        }
-    }
+    // MacWorkspace.follow for the main editor: MainWindow.LinkFollow.cs.
+    private async void Editor_LinkInvoked(object? sender, (string Target, bool IsWiki) link) =>
+        await FollowLinkAsync(link.Target, link.IsWiki, Editor, _session?.RelativePath, _session?.Document.Serialize());
 
     // AppWindow_Closing (save, refuse or close) is in MainWindow.WindowClose.cs.
 

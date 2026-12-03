@@ -25,6 +25,8 @@ public sealed partial class MainWindow
     /// </summary>
     private string? _testSearchOpen = App.Automation ? Environment.GetEnvironmentVariable("ZERUS_TEST_SEARCH_OPEN") : null;
 
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _testSearchOpenTimer;
+
     private void OpenTestSearchResult()
     {
         if (_testSearchOpen is not { Length: > 0 } wanted) return;
@@ -35,6 +37,17 @@ public sealed partial class MainWindow
                     || string.Equals(hit.Item.Title, wanted, StringComparison.OrdinalIgnoreCase))));
         if (row is null) return;
         _testSearchOpen = null;
+        // ZERUS_TEST_SEARCH_OPEN_DELAY=<seconds> opens the row later, so a test can change the vault first.
+        if (double.TryParse(Environment.GetEnvironmentVariable("ZERUS_TEST_SEARCH_OPEN_DELAY"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var delay) && delay > 0)
+        {
+            // Kept in a field: an unreferenced timer can be collected before it fires.
+            var timer = _testSearchOpenTimer = DispatcherQueue.CreateTimer();
+            timer.Interval = TimeSpan.FromSeconds(delay);
+            timer.IsRepeating = false;
+            timer.Tick += (_, _) => OpenSearchRow(row);
+            timer.Start();
+            return;
+        }
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () => OpenSearchRow(row));
     }
 

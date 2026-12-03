@@ -8,7 +8,8 @@ namespace Zerus.App.Editor;
 /// The code sheet (MacBlockEditors MacCodeEditor): one "Code block" sheet
 /// with the language (an editable list of the highlighted languages) and the
 /// code, Copy code, and Save code, which replaces both as one undo step. The
-/// code can also be edited in place in the block.
+/// code can also be edited in place in the block. Insert code block opens the
+/// same sheet empty (MacBlockMenu "Insert code block").
 /// </summary>
 public sealed partial class NoteEditor
 {
@@ -43,8 +44,69 @@ public sealed partial class NoteEditor
         var index = IndexOf(row);
         if (index < 0 || Blocks[index].Kind != BlockKind.Code || _session is not { } session || XamlRoot is null) return;
         row.EndEdit();
-        var block = Blocks[index];
-        var original = block.Source;
+        var original = Blocks[index].Source;
+        var saved = false;
+        await ShowCodeSheetAsync(CodeLanguageAt(index), Blocks[index].Text, (name, text) =>
+        {
+            var at = IndexOf(row);
+            if (at < 0 || !ReferenceEquals(session, _session) || Blocks[at].Kind != BlockKind.Code || Blocks[at].Source != original)
+            {
+                return "The code block changed. Close this sheet and open it again.";
+            }
+            if (text == Blocks[at].Text && name == CodeLanguageAt(at)) return null;
+            Record(ChangeKind.Structure, new CaretTarget(at, 0));
+            if (!Document.ReplaceCode(at, text, name)) return "This code block couldn't be saved with that language.";
+            saved = true;
+            return null;
+        });
+        if (!saved || !ReferenceEquals(session, _session)) return;
+        session.MarkChanged();
+        // The block is replaced (a new fence or indented code made fenced).
+        Sync();
+    }
+
+    /// <summary>Insert code block (MacBlockMenu, MacCodeRequest without a
+    /// range): the empty sheet; Save code inserts a fenced block with the
+    /// language after the caret's block, or in source at the selection.</summary>
+    private async Task InsertCodeAsync()
+    {
+        if (_session is not { } session || XamlRoot is null) return;
+        var source = _sourceMode;
+        var index = CommandIndex();
+        var caret = _lastCaret;
+        var box = source ? SourceBox : null;
+        var (start, length) = source ? (_source.SelectionStart, _source.SelectionLength) : (0, 0);
+        string? inserted = null;
+        await ShowCodeSheetAsync(string.Empty, string.Empty, (name, text) =>
+        {
+            if (!ReferenceEquals(session, _session) || source != _sourceMode || (source && SourceBox != box))
+            {
+                return "The note changed. Copy your code, close this sheet and insert the block again.";
+            }
+            if (!Models.AppSettings.Current.CodeBlocks)
+            {
+                return "Code block creation was turned off. Your code stays here; copy it or enable code blocks and try again.";
+            }
+            inserted = CodeFence.Markdown(text, name);
+            return null;
+        });
+        if (inserted is null || !ReferenceEquals(session, _session)) return;
+        if (source)
+        {
+            ApplySourceEdit(SourceText.InsertBlock(box!, start, length, inserted, SourceText.CardRanges(Document, FullSource)));
+            return;
+        }
+        if (caret is { } remembered) _lastCaret = remembered;
+        if (Blocks.Count == 0) return;
+        index = Math.Clamp(index, 0, Blocks.Count - 1);
+        Record(ChangeKind.Structure, new CaretTarget(index, 0));
+        AfterStructuralEdit(Document.InsertBlocks(index, inserted));
+    }
+
+    /// <summary>Shows the sheet; <paramref name="save"/> gets the language and
+    /// code and returns a problem to show (the sheet stays open) or null.</summary>
+    private async Task ShowCodeSheetAsync(string languageText, string codeText, Func<string, string, string?> save)
+    {
         // An AutoSuggestBox, not an editable ComboBox: the list suggests the
         // highlighted languages without replacing what is typed ("js" stays "js").
         var language = new AutoSuggestBox
@@ -53,7 +115,7 @@ public sealed partial class NoteEditor
             PlaceholderText = "Language (optional)",
             Width = 260,
             HorizontalAlignment = HorizontalAlignment.Left,
-            Text = CodeLanguageAt(index),
+            Text = languageText,
         };
         language.TextChanged += (sender, args) =>
         {
@@ -76,7 +138,7 @@ public sealed partial class NoteEditor
             // Before Text: a single-line TextBox keeps only the first line.
             AcceptsReturn = true,
             // TextBox lines end in CR.
-            Text = block.Text.Replace('\n', '\r'),
+            Text = codeText.Replace('\n', '\r'),
             TextWrapping = TextWrapping.NoWrap,
             IsSpellCheckEnabled = false,
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"),
@@ -111,43 +173,33 @@ public sealed partial class NoteEditor
             args.Cancel = true;
             CopyCode(code.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'));
         };
-        var saved = false;
         dialog.PrimaryButtonClick += (_, args) =>
         {
-            var at = IndexOf(row);
-            if (at < 0 || !ReferenceEquals(session, _session) || Blocks[at].Kind != BlockKind.Code || Blocks[at].Source != original)
-            {
-                args.Cancel = true;
-                issue.Text = "The code block changed. Close this sheet and open it again.";
-                issue.Visibility = Visibility.Visible;
-                return;
-            }
             var name = (language.Text ?? string.Empty).Trim();
+            string? problem = null;
             if (name.Contains('`', StringComparison.Ordinal) || name.IndexOfAny(['\r', '\n']) >= 0)
             {
-                args.Cancel = true;
-                issue.Text = "A language can't contain backticks or line breaks.";
-                issue.Visibility = Visibility.Visible;
-                return;
+                problem = "A language can't contain backticks or line breaks.";
             }
-            var text = code.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-            if (text == Blocks[at].Text && name == CodeLanguageAt(at)) return;
-            Record(ChangeKind.Structure, new CaretTarget(at, 0));
-            if (!Document.ReplaceCode(at, text, name))
-            {
-                args.Cancel = true;
-                issue.Text = "This code block couldn't be saved with that language.";
-                issue.Visibility = Visibility.Visible;
-                return;
-            }
-            saved = true;
+            problem ??= save(name, code.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'));
+            if (problem is null) return;
+            args.Cancel = true;
+            issue.Text = problem;
+            issue.Visibility = Visibility.Visible;
         };
-        await dialog.ShowAsync();
-        if (!saved || !ReferenceEquals(session, _session)) return;
-        session.MarkChanged();
-        // The block is replaced (a new fence or indented code made fenced).
-        Sync();
+        _codeSheet = dialog;
+        try
+        {
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            _codeSheet = null;
+        }
     }
+
+    // The open code sheet, for the automation hooks (NoteEditor.SourceHooks).
+    private ContentDialog? _codeSheet;
 
     private static void CopyCode(string code)
     {

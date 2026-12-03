@@ -128,14 +128,6 @@ public sealed partial class MainWindow
                 Path.GetFileNameWithoutExtension(file), NoteOperations.DefaultNoteFolder(root), locations, locationIssue);
         });
         LinkVaultChanged();
-        if (FolderList.ItemsSource is BindableItems folders && folders.OfType<FolderItem>().Any(item => item.Kind == CollectionKind.Files))
-        {
-            await ShowInLinkViewAsync(CollectionKind.Files, path);
-        }
-        else
-        {
-            ShowSpecialView(CollectionKind.Files);
-            if (SpecialHost.Content is FilesView files) await files.ShowAsync(path);
-        }
+        await ShowInLinkViewAsync(CollectionKind.Files, path);
     }
 }

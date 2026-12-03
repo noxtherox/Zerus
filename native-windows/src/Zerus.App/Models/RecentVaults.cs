@@ -15,7 +15,8 @@ namespace Zerus.App.Models;
 /// </summary>
 internal static class RecentVaults
 {
-    private const int Limit = 20;
+    /// <summary>MacWorkspace keeps the 12 most recent vaults.</summary>
+    private const int Limit = 12;
     private static RecentVaultsState? _state;
 
     /// <summary>Raised after the list or an icon changes (any window).</summary>
@@ -43,8 +44,41 @@ internal static class RecentVaults
             || candidate.StartsWith(temporary + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Recent vaults, most recent first (only folders that still exist).</summary>
-    public static List<string> Stored() => State.Recents.Where(path => !IsTemporary(path) && Directory.Exists(path)).ToList();
+    /// <summary>Recent vaults, most recent first. Like the Mac, a folder
+    /// that is missing (moved, renamed or on a disconnected drive) stays
+    /// listed so it can be reconnected; see <see cref="Available"/>.</summary>
+    public static List<string> Stored() => State.Recents.Where(path => !IsTemporary(path)).Take(Limit).ToList();
+
+    /// <summary>Whether the recent vault's folder is reachable now.</summary>
+    public static bool Available(string path)
+    {
+        try
+        {
+            return Directory.Exists(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>"Reconnect this vault…": the folder chosen for a missing
+    /// recent vault replaces it and keeps its icon. The chosen vault was just
+    /// opened, so it stays the most recent.</summary>
+    public static void Reconnect(string missing, string replacement)
+    {
+        var icon = Zerus.Core.RecentVaultList.Forget(State.Recents, State.Icons, missing);
+        Zerus.Core.RecentVaultList.Touch(State.Recents, replacement, Limit);
+        if (icon is not null && !State.Icons.ContainsKey(Zerus.Core.RecentVaultList.IconKey(replacement)))
+        {
+            State.Icons[Zerus.Core.RecentVaultList.IconKey(replacement)] = icon;
+        }
+        else
+        {
+            DeleteImage(icon, null);
+        }
+        Save();
+    }
 
     /// <summary>Moves <paramref name="path"/> to the front when a vault opens.</summary>
     public static void Touch(string path)

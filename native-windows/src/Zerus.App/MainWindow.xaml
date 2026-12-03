@@ -351,7 +351,7 @@
                 <TextBlock x:Name="SearchSummary" Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" />
                 <ListView x:Name="SearchResults" Grid.Row="3" SelectionMode="Single" SelectionChanged="SearchResults_SelectionChanged"
                           IsItemClickEnabled="True" ItemClick="SearchResults_ItemClick" />
-                <ScrollViewer Grid.Row="3" Grid.Column="1" Padding="12" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <ScrollViewer x:Name="SearchPreviewPane" Grid.Row="3" Grid.Column="1" Padding="12" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                     <StackPanel Spacing="8">
                         <TextBlock x:Name="SearchPreviewPath" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
                         <TextBlock x:Name="SearchPreviewTitle" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />

@@ -92,12 +92,13 @@ public sealed class WindowsCoreTests : IDisposable
     }
 
     [Fact]
-    public void manifest_round_trips_with_rust_field_names()
+    public void manifest_round_trips_in_the_mac_format()
     {
+        // Written like the Mac's cliVaultManifest (JSONSerialization, pretty, sorted keys).
         var manifest = Vault.LoadOrCreateManifest(_root);
         var json = File.ReadAllText(Path.Combine(_root, ".zerus", "vault.json"));
-        Assert.Contains("\"vaultId\": \"" + manifest.VaultId.ToString("D") + "\"", json, StringComparison.Ordinal);
-        Assert.Contains("\"idsRequired\": false", json, StringComparison.Ordinal);
+        Assert.Equal("{\n  \"idsRequired\" : false,\n  \"metadataVersion\" : 0,\n  \"vaultId\" : \"" + manifest.VaultId.ToString("D") + "\",\n  \"version\" : 1\n}", json);
+        Assert.Equal(4, manifest.VaultId.Version);
         Assert.Equal(manifest.VaultId, Vault.LoadOrCreateManifest(_root).VaultId);
     }
 

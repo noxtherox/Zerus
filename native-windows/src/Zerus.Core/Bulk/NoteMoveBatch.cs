@@ -380,7 +380,7 @@ public static class NoteMoveBatch
                     hashes: hashes,
                     created: created);
                 var nextBytes = next.Encode();
-                VaultTransaction.Apply(root, [.. changes, new FileChange(next.Path, recordBytes, nextBytes)]);
+                VaultTransaction.ApplyRecordingHistory(root, [.. changes, new FileChange(next.Path, recordBytes, nextBytes)]);
                 foreach (var change in changes.Where(change => Markdown(change.Path) && change.After is not null && change.Writes))
                 {
                     var original = change.Path == move.Destination ? move.Source : change.Path;
@@ -540,7 +540,7 @@ public static class NoteMoveBatch
     public static void ApplyHistory(NoteMoveHistoryReview review, Func<string, bool>? hasDraft = null)
     {
         var paths = review.Changes.Where(change => Markdown(change.Path) && change.Writes).Select(change => change.Path).ToList();
-        VaultTransaction.Apply(review.Root, review.Changes, () =>
+        VaultTransaction.ApplyRecordingHistory(review.Root, review.Changes, () =>
         {
             if (paths.FirstOrDefault(item => hasDraft?.Invoke(item) == true) is { } drafted)
             {

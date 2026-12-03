@@ -67,7 +67,7 @@ internal static class TableView
                         }
                         Edit(owner, grid, table, r, c);
                     };
-                    cell.ContextFlyout = Menu(owner, table, r, c);
+                    if (!owner.ReadOnly) cell.ContextFlyout = Menu(owner, table, r, c);
                 }
             }
         }
@@ -164,6 +164,7 @@ internal static class TableView
     /// <summary>Edits one cell in place with its Markdown source.</summary>
     private static void Edit(BlockRow owner, Grid grid, MarkdownTable table, int row, int column)
     {
+        if (owner.ReadOnly) return;
         if (grid.Children.OfType<Border>().FirstOrDefault(cell => Grid.GetRow(cell) == row && Grid.GetColumn(cell) == column) is not { } host) return;
         var box = new TextBox
         {
@@ -222,6 +223,8 @@ internal static class TableView
                 case VirtualKey.Enter:
                     e.Handled = true;
                     Finish(true, -1, -1);
+                    // Ctrl+Enter: Continue After Code or Table (MacMarkdown exitCode).
+                    if (BlockRow.IsDown(VirtualKey.Control)) owner.ContinueAfter();
                     break;
                 case VirtualKey.Escape:
                     e.Handled = true;

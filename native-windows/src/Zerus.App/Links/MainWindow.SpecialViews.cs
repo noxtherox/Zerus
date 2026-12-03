@@ -9,19 +9,20 @@ using Zerus.Core.Search;
 namespace Zerus.App;
 
 /// <summary>
-/// Saved links, the Files hub and external notes in the main window: the
-/// views behind the sidebar rows, Link Document… in the note menu, HTML and
-/// PDF links opening in a preview window, and Search Everything over saved
-/// links, file notes and other vault files.
+/// Saved links, file notes and external notes in the main window: the
+/// External Notes view behind its sidebar row, the Links and Files
+/// collections, Link Document… in the note menu, and Search Everything over
+/// saved links, file notes and other vault files.
 /// </summary>
 public sealed partial class MainWindow
 {
-    private FrameworkElement CreateLinkView(CollectionKind kind, VaultLibrary library) => kind switch
+    /// <summary>The External Notes view (Links and Files are note collections).</summary>
+    private FrameworkElement CreateExternalView()
     {
-        CollectionKind.Links => new LinksView(library.Root, AppWindow.Id, LinkVaultChanged),
-        CollectionKind.Files => new FilesView(library.Root, AppWindow.Id, LinkVaultChanged, library.FolderPaths),
-        _ => new ExternalNotesView(AppWindow.Id, () => _library?.Root, () => _library?.FolderPaths() ?? [], OpenVaultNoteFromView, LinkVaultChanged) { OpenVault = OpenRecentVaultAsync },
-    };
+        FrameworkElement view = new ExternalNotesView(AppWindow.Id, () => _library?.Root, () => _library?.FolderPaths() ?? [], OpenVaultNoteFromView, LinkVaultChanged) { OpenVault = OpenRecentVaultAsync };
+        WireLinkFollowing(view);
+        return view;
+    }
 
     /// <summary>A view changed vault files (saved link, file note, import):
     /// the watcher picks up visible notes; search must re-index.</summary>
@@ -54,20 +55,32 @@ public sealed partial class MainWindow
         RefreshNotes(selectPath: path);
     }
 
-    /// <summary>Selects the Links / Files sidebar row and shows <paramref name="path"/> there.</summary>
+    /// <summary>Opens a saved link or file note in the Links / Files
+    /// collection (its folder when filed, All notes when that row is hidden).</summary>
     private async Task ShowInLinkViewAsync(CollectionKind kind, string path)
     {
-        if (FolderList.ItemsSource is not BindableItems folders || folders.OfType<FolderItem>().FirstOrDefault(item => item.Kind == kind) is not { } row) return;
-        FolderList.SelectedItem = row;
-        switch (SpecialHost.Content)
+        if (_library is not { } library) return;
+        library.ReloadManaged();
+        if (library.Find(path) is null)
         {
-            case LinksView links:
-                await links.ShowAsync(path);
-                break;
-            case FilesView files:
-                await files.ShowAsync(path);
-                break;
+            try
+            {
+                library.Replace(await Task.Run(() => Vault.ReadNote(library.Root, path)));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+            {
+                ShowStatus(InfoBarSeverity.Error, "Couldn't open this note", error.Message);
+                return;
+            }
         }
+        SearchBox.Text = string.Empty;
+        var listed = FolderList.ItemsSource is BindableItems folders && folders.OfType<FolderItem>().Any(item => item.Kind == kind);
+        var note = library.Find(path)!;
+        // Files lists filed file notes too; Links only unfiled saved links.
+        var member = !NoteOperations.IsTrashed(path) && (kind == CollectionKind.Files || Zerus.Core.Links.ManagedNotes.Contains(path));
+        RefreshSidebar(listed && member ? kind.ToString() : NoteCollectionKey(note));
+        await SelectAndOpenAsync(path);
+        if (_session?.RelativePath != path) ActivateNotePath(path);
     }
 
     // ---- Note menu: Link Document… ----
@@ -108,7 +121,7 @@ public sealed partial class MainWindow
         if (saved is null || !ReferenceEquals(library, _library)) return;
         NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, note.Path)));
         RefreshNotes(selectPath: (NoteList.SelectedItem as NoteItem)?.Note.Path);
-        ShowStatus(InfoBarSeverity.Success, "Document linked", "Open Files in the sidebar to preview it beside this note.");
+        ShowStatus(InfoBarSeverity.Success, "Document linked", "Its preview is shown above the note.");
     }
 
     private async Task LinkDocumentAsync(NoteSession session)
@@ -138,23 +151,11 @@ public sealed partial class MainWindow
         Editor.Reload();
         UpdateSaveStatus();
         NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
-        ShowStatus(InfoBarSeverity.Success, "Document linked", "Open Files in the sidebar to preview it beside this note.");
+        await ShowDocumentPaneAsync();
+        ShowStatus(InfoBarSeverity.Success, "Document linked", "Its preview is shown above the note.");
     }
 
-    // ---- HTML and PDF links ----
-
-    /// <summary>A relative link to an HTML or PDF file in the vault opens the
-    /// preview window (MacWebPreview / MacPDFReader) instead of a note.</summary>
-    private bool TryPreviewLinkedDocument(string target)
-    {
-        if (_library is not { } library || _session is not { } session) return false;
-        var clean = target.Split('#')[0].Split('?')[0];
-        var extension = Path.GetExtension(clean).ToLowerInvariant();
-        if (extension is not (".html" or ".htm" or ".pdf") || clean.Contains("://", StringComparison.Ordinal)) return false;
-        if (VaultFiles.ResourceCandidates(target, session.RelativePath, library.Root).FirstOrDefault(File.Exists) is not { } full) return false;
-        PreviewWindow.Show(full, Path.GetRelativePath(library.Root, full).Replace(Path.DirectorySeparatorChar, '/'));
-        return true;
-    }
+    // HTML, PDF and other vault-file links: MainWindow.LinkFollow.cs.
 
     // ---- Search Everything ----
 
@@ -297,9 +298,8 @@ public sealed partial class MainWindow
         return files;
     }
 
-    /// <summary>Opens a saved link or file note in its view, and a vault file
-    /// in the preview window when it can be previewed. Returns false for
-    /// other results.</summary>
+    /// <summary>Opens a saved link or file note in its collection, and a
+    /// vault file in the preview window. Returns false for other results.</summary>
     private bool TryOpenLinkHit(SearchHit hit)
     {
         if (_library is not { } library) return false;
@@ -312,9 +312,9 @@ public sealed partial class MainWindow
                 LinkUi.Fire(ShowInLinkViewAsync(CollectionKind.Files, hit.Item.TargetId));
                 return true;
             case SearchTarget.File:
-                var full = LinkUi.Full(library.Root, hit.Item.TargetId);
-                if (!DocumentPreview.CanPreview(full)) return false;
-                PreviewWindow.Show(full, hit.Item.TargetId);
+                // Any file previews (MacSearchView openedFile): the reader, a
+                // Windows preview handler, or a card with Open externally.
+                PreviewWindow.Show(LinkUi.Full(library.Root, hit.Item.TargetId), hit.Item.TargetId);
                 return true;
             default:
                 return false;

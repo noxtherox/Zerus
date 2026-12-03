@@ -30,9 +30,9 @@ public sealed record MovePlan(string Source, string Destination, IReadOnlyList<V
 /// write byte-for-byte like Foundation (see <see cref="AppleJson"/>), and
 /// links whose treatment depends on swift-markdown parsing details (see
 /// <see cref="MoveMarkdown"/>). Like the Apple <c>includingSavedLinkIndex</c>,
-/// a plan that writes a saved link includes <c>.zerus/links.json</c>. The
-/// Apple apps also record automatic note history and the move journal in the
-/// same transaction; this port writes neither (history is optional metadata).
+/// a plan that writes a saved link includes <c>.zerus/links.json</c>.
+/// <see cref="Apply"/> writes the plan as one journaled transaction and
+/// records automatic history for every rewritten note, as the Apple apps do.
 /// </para>
 /// </summary>
 public static partial class NoteMoves
@@ -95,13 +95,16 @@ public static partial class NoteMoves
     }
 
     /// <summary>
-    /// Applies a plan after checking every <see cref="VaultFileChange.Before"/>
-    /// against the disk. The destination is created first, then other notes
-    /// are rewritten (each refusing a file that changed since it was read),
-    /// and the source is deleted last after checking it again. A failure
-    /// part-way can leave a duplicate of the moved note but never loses one.
+    /// Applies a plan as one journaled <see cref="VaultTransaction"/>
+    /// (<c>applyRelationMaintenance</c> → <c>applyTransaction</c> on the Mac):
+    /// every <see cref="VaultFileChange.Before"/> is checked against the disk
+    /// before anything is written, an interruption is rolled back from
+    /// <c>.zerus/native-transactions</c>, and rewritten notes get automatic
+    /// history. A moved or renamed note keeps its original creation date
+    /// (<c>retainMacMoveCreationDate</c>). Returns warnings about creation
+    /// dates that could not be kept; the move itself succeeded.
     /// </summary>
-    public static void Apply(string root, MovePlan plan)
+    public static IReadOnlyList<string> Apply(string root, MovePlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
         foreach (var change in plan.Changes)
@@ -119,26 +122,49 @@ public static partial class NoteMoves
                 throw new NoteOperationException($"{change.Path} changed outside Zerus. No files were changed; prepare the change again.");
             }
         }
-        foreach (var change in plan.Changes.Where(change => change.Before is null && change.After is not null))
+        var created = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        foreach (var change in plan.Changes.Where(change => change.Before is not null && Markdown(change.Path)))
         {
-            var full = Full(root, change.Path);
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            using var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            stream.Write(NoteEdit.Utf8.GetBytes(change.After!));
-        }
-        // Equal texts (the saved-link index as a read dependency) are only checked.
-        foreach (var change in plan.Changes.Where(change => change.Before is not null && change.After is not null && change.Before != change.After))
-        {
-            NoteEdit.AtomicWrite(Full(root, change.Path), change.After!, Metadata.ContentRevision(change.Before!));
-        }
-        foreach (var change in plan.Changes.Where(change => change.Before is not null && change.After is null))
-        {
-            var full = Full(root, change.Path);
-            if (VaultFiles.ReadText(full) != change.Before)
+            if (VaultTransaction.CreationTime(Full(root, change.Path)) is { } date)
             {
-                throw new NoteOperationException($"{change.Path} changed while it was being moved. Both copies are kept; delete the one you don’t need.");
+                created[change.Path] = date;
             }
-            File.Delete(full);
+        }
+        var changes = plan.Changes.Select(change => new FileChange(change.Path, Bytes(change.Before), Bytes(change.After))).ToList();
+        VaultTransaction.ApplyRecordingHistory(root, changes);
+        var warnings = new List<string>();
+        foreach (var change in changes.Where(change => change.Before is null && change.After is not null && Markdown(change.Path)))
+        {
+            var original = change.Path == plan.Destination ? plan.Source : change.Path;
+            if (created.TryGetValue(original, out var date) && RetainCreation(root, change.Path, change.After!, date) is { } warning)
+            {
+                warnings.Add(warning);
+            }
+        }
+        return warnings;
+    }
+
+    private static bool Markdown(string path) => path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+
+    private static byte[]? Bytes(string? text) => text is null ? null : NoteEdit.Utf8.GetBytes(text);
+
+    /// <summary><c>retainMacMoveCreationDate</c>: gives the moved file its
+    /// original creation date unless it changed after the move.</summary>
+    private static string? RetainCreation(string root, string path, byte[] expected, DateTime created)
+    {
+        try
+        {
+            var full = Full(root, path);
+            if (!VaultTransaction.Same(VaultTransaction.Existing(full), expected))
+            {
+                throw new NoteOperationException("The moved file changed before its original creation date could be restored.");
+            }
+            File.SetCreationTimeUtc(full, created);
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or ArgumentException)
+        {
+            return "The note moved, but its creation date could not be retained: " + error.Message;
         }
     }
 

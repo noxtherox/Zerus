@@ -98,9 +98,11 @@ public sealed partial class MainWindow
         else menu.ShowAt(FolderList.ContainerFromItem(item) as FrameworkElement ?? FolderList);
     }
 
-    /// <summary>The sidebar "+" (macOS: create a folder), inside the selected folder if any.</summary>
-    private async void NewFolder_Click(object sender, RoutedEventArgs e) =>
-        await NewFolderAsync(FolderList.SelectedItem is FolderItem { Kind: CollectionKind.Folder, Path: { } path } ? path : null);
+    /// <summary>The sidebar "+" (MacWorkspaceView <c>ask(.folder)</c> →
+    /// <c>createFolder</c>): the name is a path from the vault root, whatever
+    /// is selected; the new folder then opens. New Folder Inside… in a
+    /// folder's menu nests it there instead.</summary>
+    private async void NewFolder_Click(object sender, RoutedEventArgs e) => await NewFolderAsync(null);
 
     /// <summary>Link completion's "Create …": a note with that title in the
     /// open note's folder (or the default folder), or the existing one.</summary>
@@ -128,10 +130,10 @@ public sealed partial class MainWindow
     /// (MacMissingNoteLinkView): "Create linked note?" in the current note's
     /// folder (else the default note folder), then opens it. Problems stay in
     /// the dialog.</summary>
-    private async Task OfferMissingNoteAsync(string title)
+    private async Task OfferMissingNoteAsync(string title, string? from)
     {
         if (_library is not { } library || Content.XamlRoot is null) return;
-        var folder = _session?.RelativePath is { } open && open.Contains('/', StringComparison.Ordinal) ? open[..open.LastIndexOf('/')] : string.Empty;
+        var folder = from is { } open && open.Contains('/', StringComparison.Ordinal) ? open[..open.LastIndexOf('/')] : string.Empty;
         var shown = folder.Length == 0 || folder.StartsWith('.') ? NoteOperations.DefaultNoteFolder(library.Root) : folder;
         var issue = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Zerus.App.Editor.BlockRow.Brush("SystemFillColorCriticalBrush"), Visibility = Visibility.Collapsed, IsTextSelectionEnabled = true };
         var panel = new StackPanel { Spacing = 10, MaxWidth = 420 };
@@ -179,9 +181,9 @@ public sealed partial class MainWindow
         await dialog.ShowAsync();
         if (created is null || !ReferenceEquals(library, _library)) return;
         RefreshSidebar(selectKey: null);
-        SearchBox.Text = string.Empty;
-        FolderList.SelectedIndex = 0;
-        await SelectAndOpenAsync(created);
+        // Opens in the collection that lists it (MacWorkspace.openNote), not All notes.
+        ActivateNotePath(created);
+        for (var wait = 0; wait < 150 && _session?.RelativePath != created; wait++) await Task.Delay(20);
         if (_session?.RelativePath != created)
         {
             ShowStatus(InfoBarSeverity.Warning, "The new note is kept", "Save or recover the current note before opening it.");

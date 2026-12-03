@@ -179,6 +179,8 @@ public static class NoteEdit
             ?? throw new IOException("note has no parent");
         Directory.CreateDirectory(parent);
         var temporary = Path.Combine(parent, $".zerus-write-{Environment.ProcessId}-{Guid.CreateVersion7():D}");
+        // MacAtomicFileWrite: a replaced note keeps its creation date.
+        var created = VaultTransaction.CreationTime(path);
         try
         {
             File.WriteAllBytes(temporary, Utf8.GetBytes(content));
@@ -189,6 +191,7 @@ public static class NoteEdit
             TryDelete(temporary);
             throw;
         }
+        VaultTransaction.RestoreCreationTime(path, created);
         return Metadata.ContentRevision(content);
     }
 

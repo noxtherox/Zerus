@@ -119,8 +119,9 @@ public sealed partial class FolderItem(string label, string? path, int depth, in
     /// <summary>Empty for rows without a count (negative <c>count</c>).</summary>
     public string Count { get; } = count < 0 ? string.Empty : count.ToString(CultureInfo.CurrentCulture);
 
-    /// <summary>Rows that replace the list and editor with a view of their own.</summary>
-    public bool IsStandalone => Kind is CollectionKind.Tasks or CollectionKind.Links or CollectionKind.Files or CollectionKind.External;
+    /// <summary>Rows that replace the list and editor with a view of their own.
+    /// Links and Files are note collections (MacWorkspaceView collectionView).</summary>
+    public bool IsStandalone => Kind is CollectionKind.Tasks or CollectionKind.External;
 
     /// <summary>Kept open in the sidebar (shown even under a collapsed parent).</summary>
     public bool IsKept { get; set; }
@@ -194,21 +195,51 @@ public sealed class VaultLibrary
     /// <summary>Swaps in a note's newly saved revision (same path), or adds it.</summary>
     public void Replace(ScannedNote note)
     {
-        var index = _all.FindIndex(existing => existing.Path == note.Path);
+        var list = Zerus.Core.Links.ManagedNotes.Contains(note.Path) ? Managed : _all;
+        var index = list.FindIndex(existing => existing.Path == note.Path);
         if (index >= 0)
         {
-            _all[index] = note;
+            list[index] = note;
         }
         else
         {
-            _all.Add(note);
+            list.Add(note);
         }
     }
 
     /// <summary>Records that a note moved (Trash/restore) or was deleted.</summary>
-    public void Remove(string path) => _all.RemoveAll(note => note.Path == path);
+    public void Remove(string path) => (Zerus.Core.Links.ManagedNotes.Contains(path) ? Managed : _all).RemoveAll(note => note.Path == path);
 
-    public ScannedNote? Find(string path) => _all.Find(note => note.Path == path);
+    public ScannedNote? Find(string path) => Zerus.Core.Links.ManagedNotes.Contains(path) ? Managed.Find(note => note.Path == path) : _all.Find(note => note.Path == path);
+
+    private List<ScannedNote>? _managed;
+
+    /// <summary>Saved links and file notes under <c>.zerus/</c> (and their
+    /// Trash copies), which <see cref="Vault.Scan"/> skips. The Links, Files,
+    /// Pinned, Archive and Trash collections list them like the Mac's
+    /// inventory; <see cref="All"/>, All notes and the folder tree don't.
+    /// Read on first use and by <see cref="ReloadManaged"/>.</summary>
+    private List<ScannedNote> Managed => _managed ??= ScanManaged();
+
+    /// <summary>Reads the managed notes from disk (safe off the UI thread).</summary>
+    public List<ScannedNote> ScanManaged() => Zerus.Core.Links.ManagedNotes.Scan(Root, (path, error) => App.Log(new IOException($"Couldn't read note {path}", error)));
+
+    /// <summary>Re-reads the managed notes (or takes <paramref name="scanned"/>
+    /// from <see cref="ScanManaged"/>); true when any changed.</summary>
+    public bool ReloadManaged(List<ScannedNote>? scanned = null)
+    {
+        var before = _managed;
+        _managed = scanned;
+        var after = Managed;
+        return before is null || before.Count != after.Count
+            || !before.Select(note => (note.Path, note.Revision)).Order().SequenceEqual(after.Select(note => (note.Path, note.Revision)).Order());
+    }
+
+    /// <summary>Every note a collection can list: <see cref="All"/> plus the managed notes.</summary>
+    private IEnumerable<ScannedNote> Inventory => _all.Concat(Managed);
+
+    /// <summary>Whether Trash holds any note (Empty Trash).</summary>
+    public bool HasTrashed => Inventory.Any(note => NoteOperations.IsTrashed(note.Path));
 
     private List<string> _diskFolders = [];
 
@@ -286,22 +317,17 @@ public sealed class VaultLibrary
         return visible;
     }
 
-    /// <summary>Resolves a [[wiki link]] target: a vault-relative path (with or
-    /// without ".md"), a file name, or a note title; case-insensitive.</summary>
-    public ScannedNote? FindLinkTarget(string target)
-    {
-        target = target.Split('#')[0].Trim().Replace('\\', '/');
-        if (target.Length == 0) return null;
-        // A stable link (NoteReference "zerus:<id>") names the note's id.
-        if (target.StartsWith("zerus:", StringComparison.Ordinal))
-        {
-            return Guid.TryParse(target[6..], out var id) ? Notes.FirstOrDefault(note => note.Id == id) : null;
-        }
-        var withExtension = target.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? target : target + ".md";
-        return Notes.FirstOrDefault(note => note.Path.Equals(withExtension, StringComparison.OrdinalIgnoreCase))
-            ?? Notes.FirstOrDefault(note => note.Path.EndsWith("/" + withExtension, StringComparison.OrdinalIgnoreCase))
-            ?? Notes.FirstOrDefault(note => note.Title.Equals(target, StringComparison.OrdinalIgnoreCase));
-    }
+    /// <summary>Resolves a [[wiki link]] target like following it
+    /// (NoteReference.targets): a stable id, a vault-relative path (with or
+    /// without ".md") or a note title, case-insensitive, over every note
+    /// outside the Trash (archived notes included). Null when none or more
+    /// than one note matches.</summary>
+    public ScannedNote? FindLinkTarget(string target) => Zerus.Core.Links.NoteLinkResolver.Unique(target, LinkCandidates);
+
+    /// <summary>The notes a link can name (the Mac's whole inventory, managed
+    /// saved links and file notes included; Trash is skipped by the resolver).</summary>
+    public IReadOnlyList<ScannedNote> LinkCandidates => Inventory.ToList();
+
     public IReadOnlyList<string> Unreadable { get; }
 
     /// <summary>Why the first unreadable note failed, for the status message.</summary>
@@ -370,10 +396,12 @@ public sealed class VaultLibrary
             CollectionKind.Pinned => (Zerus.Core.Collections.CollectionMembership.Pinned, false),
             CollectionKind.Archive => (Zerus.Core.Collections.CollectionMembership.Archive, false),
             CollectionKind.Trash => (Zerus.Core.Collections.CollectionMembership.Trash, false),
+            CollectionKind.Links => (Zerus.Core.Collections.CollectionMembership.Links, false),
+            CollectionKind.Files => (Zerus.Core.Collections.CollectionMembership.Files, false),
             CollectionKind.Folder when folder.Path is { } path => (path, true),
             _ => (Zerus.Core.Collections.CollectionMembership.AllNotes, false),
         };
-        return Zerus.Core.Collections.CollectionMembership.Select(_all, destination, isFolder, filters, query.Trim(), hideSubtypes: isFolder && HideSubtypes.Contains(destination), created: note => Created(note));
+        return Zerus.Core.Collections.CollectionMembership.Select(Inventory.ToList(), destination, isFolder, filters, query.Trim(), hideSubtypes: isFolder && HideSubtypes.Contains(destination), created: note => Created(note));
     }
 
     private readonly Dictionary<string, (long Updated, long Created)> _created = new(StringComparer.Ordinal);
@@ -430,17 +458,8 @@ public sealed class VaultLibrary
     private List<FolderItem> BuildFolderItems()
     {
         var notes = Notes.ToList();
-        var counts = new SortedDictionary<string, int>(StringComparer.CurrentCultureIgnoreCase);
-        foreach (var note in notes)
-        {
-            var folder = note.Folder;
-            while (folder.Length > 0)
-            {
-                counts[folder] = counts.GetValueOrDefault(folder) + 1;
-                var slash = folder.LastIndexOf('/');
-                folder = slash < 0 ? string.Empty : folder[..slash];
-            }
-        }
+        // Archived notes count in their folders (MacWorkspace.noteCount).
+        var counts = new SortedDictionary<string, int>(Zerus.Core.Collections.FolderCounts.Count(_all), StringComparer.CurrentCultureIgnoreCase);
         // Folders without notes are listed too, as on macOS.
         foreach (var folder in _diskFolders)
         {
@@ -474,16 +493,12 @@ public sealed class VaultLibrary
             var label = path[(path.LastIndexOf('/') + 1)..];
             items.Add(new FolderItem(label, path, depth, count, FolderItem.FolderGlyph));
         }
-        var archived = _all.Count(note => note.Archived && !NoteOperations.IsTrashed(note.Path));
-        if (archived > 0)
-        {
-            items.Add(new FolderItem("Archive", null, 0, archived, FolderItem.ArchiveGlyph, CollectionKind.Archive));
-        }
-        var trashed = _all.Count(note => NoteOperations.IsTrashed(note.Path));
-        if (trashed > 0)
-        {
-            items.Add(new FolderItem("Trash", null, 0, trashed, FolderItem.TrashGlyph, CollectionKind.Trash));
-        }
+        // Archive and Trash are always listed (MacWorkspaceView sidebar), so
+        // the Trash menu's Deleted Folders and Revisions stay reachable.
+        var archived = Inventory.Count(note => note.Archived && !NoteOperations.IsTrashed(note.Path));
+        items.Add(new FolderItem("Archive", null, 0, archived, FolderItem.ArchiveGlyph, CollectionKind.Archive));
+        var trashed = Inventory.Count(note => NoteOperations.IsTrashed(note.Path));
+        items.Add(new FolderItem("Trash", null, 0, trashed, FolderItem.TrashGlyph, CollectionKind.Trash));
         return items;
     }
 }

@@ -155,7 +155,7 @@ public static class BulkActions
         {
             throw new NoteOperationException("The vault changed. Review the change again.");
         }
-        VaultTransaction.Apply(root, plan.Changes);
+        VaultTransaction.ApplyRecordingHistory(root, plan.Changes);
     }
 
     /// <summary>The label Organization history shows for a field.</summary>

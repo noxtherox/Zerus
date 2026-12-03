@@ -99,4 +99,20 @@ public static partial class InspectorData
         var current = entries.Find(entry => entry.Current);
         return new InspectorRevisions(current?.Number, current?.Date, entries.Count, issue);
     }
+
+    /// <summary>Why the note's automatic history can't be read (the Mac's
+    /// <c>historyIssue</c>: a failed <c>historySnapshot</c>), else null. A note
+    /// without a <c>zerus-id</c> simply has no history, which is no issue.</summary>
+    public static string? HistoryIssue(string root, string notePath)
+    {
+        try
+        {
+            _ = HistoryFiles.State(root, notePath);
+            return null;
+        }
+        catch (Exception error) when (error is HistoryException or IOException or UnauthorizedAccessException)
+        {
+            return error.Message;
+        }
+    }
 }

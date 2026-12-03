@@ -11,18 +11,19 @@ public static partial class NoteOperations
     /// <summary>
     /// MacWorkspace.duplicate: a new note named "&lt;title&gt; copy" in the same
     /// folder, holding a fresh <c>zerus-id</c> header and the original's body
-    /// (its other properties are not copied). Returns the new path.
+    /// (its other properties are not copied). Returns the new path. A trashed
+    /// note's copy goes to the note's original folder (NoteDocument.folder is
+    /// its path without <c>.trash/</c>), outside the Trash.
     /// </summary>
     public static string DuplicateNote(string root, string path)
     {
         var note = new AppleNote(path, VaultFiles.ReadText(Full(root, path)));
-        if (note.Trashed)
-        {
-            throw new NoteOperationException("Restore the note before duplicating it.");
-        }
         var title = CleanTitle(note.Title + " copy") ?? throw new NoteOperationException("Use a title of up to 250 characters without line breaks.");
-        var slash = path.LastIndexOf('/');
-        var folder = slash >= 0 ? path[..slash] : string.Empty;
+        var logical = note.Trashed && path.StartsWith(".trash/", StringComparison.Ordinal) ? path[7..] : path;
+        var slash = logical.LastIndexOf('/');
+        var folder = slash >= 0 ? logical[..slash] : string.Empty;
+        // The original folder may have been removed since the note was trashed.
+        if (folder.Length > 0) Directory.CreateDirectory(Full(root, folder));
         var fileName = SuggestedFileName(title);
         var start = folder.Length == 0 ? fileName + ".md" : $"{folder}/{fileName}.md";
         for (var attempt = 0; attempt < 20; attempt++)

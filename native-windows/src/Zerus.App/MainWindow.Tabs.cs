@@ -673,7 +673,9 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Shows a note: selects it in the current list, or switches to
-    /// the collection that lists it (All notes, Archive or Trash).</summary>
+    /// the collection that lists it (MacWorkspace.openNote: Trash, its
+    /// folder, All notes for a root note; Archive for an archived one, the
+    /// only list that shows it here).</summary>
     private void ActivateNotePath(string path)
     {
         if (_library?.Find(path) is not { } note)
@@ -681,7 +683,8 @@ public sealed partial class MainWindow
             _recordNext = true;
             return;
         }
-        if (NoteList.ItemsSource is BindableItems items && items.OfType<NoteItem>().FirstOrDefault(item => item.Note.Path == path) is { } listed)
+        var listing = ShownSpecialView is null && TasksHost.Visibility != Visibility.Visible;
+        if (listing && NoteList.ItemsSource is BindableItems items && items.OfType<NoteItem>().FirstOrDefault(item => item.Note.Path == path) is { } listed)
         {
             if (NoteList.SelectedItem == listed)
             {
@@ -692,10 +695,15 @@ public sealed partial class MainWindow
             NoteList.ScrollIntoView(listed);
             return;
         }
-        var collection = NoteOperations.IsTrashed(note.Path) ? "Trash" : note.Archived ? "Archive" : "All";
         SearchBox.Text = string.Empty;
-        RefreshSidebar(collection);
+        RefreshSidebar(NoteCollectionKey(note));
         RefreshNotes(selectPath: path);
+        if ((NoteList.SelectedItem as NoteItem)?.Note.Path != path && !NoteOperations.IsTrashed(path) && !note.Archived)
+        {
+            // A folder row that is hidden or leaves out subfolder notes: All notes lists it.
+            RefreshSidebar("All");
+            RefreshNotes(selectPath: path);
+        }
     }
 
     /// <summary>After a note moved (rename, move, Trash, outside change), keep its tabs.</summary>
