@@ -79,6 +79,7 @@ internal sealed partial class BlockRow : Grid
         {
             StyleEditBox();
             SyncTextBox();
+            Realign();
         }
     }
 
@@ -173,6 +174,14 @@ internal sealed partial class BlockRow : Grid
             return;
         }
 
+        BuildDisplay();
+        AttachDisplay();
+    }
+
+    /// <summary>Fills the display with the block's formatted text in its current style.</summary>
+    private void BuildDisplay()
+    {
+        var block = Block;
         _display.Blocks.Clear();
         _displayRuns.Clear();
         StyleText(_display);
@@ -231,24 +240,21 @@ internal sealed partial class BlockRow : Grid
             }
         }
         _display.Blocks.Add(paragraph);
+    }
+
+    /// <summary>Shows the built display (with the block's pictures under it).</summary>
+    private void AttachDisplay()
+    {
+        var block = Block;
         // Detach the display from its previous host. Parent is null once that
         // host has left the live tree (editing swapped in the text box), yet
         // the element is still its child, so the image stack is tracked and
         // emptied explicitly; re-adding it otherwise crashes the app.
         _imageStack?.Children.Clear();
         _imageStack = null;
-        if (_display.Parent is Panel previous)
-        {
-            previous.Children.Remove(_display);
-        }
-        else if (_display.Parent is Border holder)
-        {
-            holder.Child = null;
-        }
-        if (ReferenceEquals(_content.Child, _display))
-        {
-            _content.Child = null;
-        }
+        // Editing ended while the display covered or measured the text box.
+        _display.Width = double.NaN;
+        DetachDisplay();
 
         // Language label, top right of code blocks (MacCodeBlock).
         var language = block.Kind == BlockKind.Code ? CodeHighlight.FenceLanguage(block.Prefix) : string.Empty;
@@ -268,16 +274,51 @@ internal sealed partial class BlockRow : Grid
         {
             stack.Children.Add(_display);
         }
+        // Pictures already shown are kept (loading them again would leave a
+        // gap for a moment each time editing the block ends).
+        var previous = _previews;
+        _previews = [];
         foreach (var run in images)
         {
-            stack.Children.Add(ImagePreview(run));
+            var key = PreviewKey(run);
+            if (!previous.Remove(key, out var preview) || preview.Tag is not NoteImage) preview = ImagePreview(run);
+            _previews[key] = preview;
+            stack.Children.Add(preview);
         }
         _imageStack = stack;
         _content.Child = stack;
     }
 
+    /// <summary>Takes the display out of whatever holds it.</summary>
+    private void DetachDisplay()
+    {
+        if (_display.Parent is Panel previous)
+        {
+            previous.Children.Remove(_display);
+        }
+        else if (_display.Parent is Border holder)
+        {
+            holder.Child = null;
+        }
+        if (ReferenceEquals(_content.Child, _display))
+        {
+            _content.Child = null;
+        }
+    }
+
     /// <summary>The stack holding the display above its image previews, if any.</summary>
     private StackPanel? _imageStack;
+
+    /// <summary>The image previews shown, by what they show (PreviewKey).</summary>
+    private Dictionary<(string Target, string Caption, int Start, ImageMarkup? Markup), Border> _previews = [];
+
+    private (string Target, string Caption, int Start, ImageMarkup? Markup) PreviewKey(InlineRun run)
+    {
+        var start = run.SourceOffsets.Length > 0 ? run.SourceOffsets[0] : -1;
+        var markup = ImageMarkup.Find(Block.Text).FirstOrDefault(found => found.Start == start).Image;
+        // An image's menu depends on whether the note can be edited.
+        return (run.Target!, run.Text + (_editor.ReadOnly ? "\u0001" : string.Empty), start, markup);
+    }
 
     private Border ImagePreview(InlineRun run)
     {
@@ -301,6 +342,7 @@ internal sealed partial class BlockRow : Grid
             reload.Click += (_, _) =>
             {
                 RemoteImages.Forget(reference);
+                _previews.Clear();
                 Refresh();
             };
             menu.Items.Add(reload);
@@ -480,6 +522,7 @@ internal sealed partial class BlockRow : Grid
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        _startedByPress = false;
         if (_textBox is null && IsDown(VirtualKey.Shift) && _editor.ExtendSelectionTo(this, SourceOffsetAt(e)))
         {
             e.Handled = true;
@@ -523,6 +566,8 @@ internal sealed partial class BlockRow : Grid
         }
         e.Handled = true;
         BeginEdit(caret);
+        // The text box never saw this press: a drag selects through NoteEditor (SelectInBox).
+        _startedByPress = _textBox is not null;
     }
 
     /// <summary>Hovering a note link shows its preview (MacNotePreview).</summary>
@@ -628,28 +673,53 @@ internal sealed partial class BlockRow : Grid
             _textBox.Control.Resources["TextControlThemePadding"] = new Thickness(0);
             // The theme's 32px minimum would make a one-line block taller while edited.
             _textBox.Control.Resources["TextControlThemeMinHeight"] = 0.0;
-            AlignWithDisplay(_textBox);
+            // Where the displayed text sits, read while it is still laid out.
+            (double Baseline, double Height, double Width)? shown =
+                _display.Parent is not null && _display.ActualHeight > 0 && (_display.Parent is StackPanel || ReferenceEquals(_content.Child, _display))
+                    ? (_display.BaselineOffset, _display.ActualHeight, _display.ActualWidth)
+                    : null;
             _textBox.Load(Block.Text);
             StyleEditBox();
             _textBox.TextChanged += OnTextChanged;
+            // A line more or less: the display's lines round differently, so its height is read again.
+            var edited = _textBox;
+            _textBox.HeightChanged += (_, _) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () =>
+            {
+                if (_textBox == edited) Realign(now: true);
+            });
             _textBox.Control.PreviewKeyDown += OnPreviewKeyDown;
+            _textBox.Control.AddHandler(UIElement.KeyDownEvent, KeepLineKeys, handledEventsToo: true);
             _textBox.Control.LostFocus += OnLostFocus;
             _textBox.Paste += OnPaste;
             _textBox.SelectionChanged += OnSelectionChanged;
             _textBox.SelectionChanged += (_, _) => _editor.RememberSelection(_textBox?.SelectedText ?? string.Empty);
             AddLinkCommands(_textBox);
-            // In the displayed text's place: a block's pictures stay under it.
+            // In the displayed text's place, in a host that can also lay the
+            // display out beside it (CoverWhileLoading, Realign); a block's
+            // pictures stay under it.
+            var host = new Grid();
             if (_display.Parent is StackPanel stack)
             {
-                stack.Children[stack.Children.IndexOf(_display)] = _textBox.Control;
+                stack.Children[stack.Children.IndexOf(_display)] = host;
             }
             else if (_content.Child is StackPanel pictures)
             {
-                pictures.Children.Insert(0, _textBox.Control);
+                pictures.Children.Insert(0, host);
             }
             else
             {
-                _content.Child = _textBox.Control;
+                _content.Child = host;
+            }
+            host.Children.Add(_textBox.Control);
+            if (shown is { } metrics)
+            {
+                AlignWithDisplay(_textBox, metrics.Baseline, metrics.Height);
+                CoverWhileLoading(_textBox, host, metrics.Width);
+            }
+            else
+            {
+                // Never laid out (a new block): measure the display beside the box.
+                Realign();
             }
         }
         var target = Math.Clamp(caret, 0, _textBox.Text.Length);
@@ -663,44 +733,232 @@ internal sealed partial class BlockRow : Grid
     /// RichEdit puts a line's extra height above its text and XAML below it,
     /// and they read the font's metrics differently, so the same text would
     /// sit a pixel or two lower in the text box. The box is drawn moved so
-    /// its first baseline is the displayed one and keeps the displayed
-    /// block's height, measured once laid out while the text is still the
-    /// displayed text.
+    /// its first baseline is the displayed one (<paramref name="baseline"/>)
+    /// and takes the displayed text's <paramref name="height"/> in the layout,
+    /// so neither the text nor the blocks below move when editing starts or
+    /// the block's style changes. Settled over the first layout passes, while
+    /// the box restyles, until the text is edited.
     /// </summary>
-    private void AlignWithDisplay(EditBox box)
+    private void AlignWithDisplay(EditBox box, double baseline, double height)
     {
-        if (_display.Parent is null || _display.ActualHeight <= 0) return;
-        var baseline = _display.BaselineOffset;
-        var rowHeight = ActualHeight;
+        var version = ++_alignVersion;
         var text = Block.Text;
         var passes = 0;
+        // The display's slot in the layout: its height rounded up to whole device pixels.
+        if (XamlRoot?.RasterizationScale is > 0 and var scale) height = Math.Ceiling(height * scale - 0.01) / scale;
         void Measure(object? sender, object e)
         {
-            if (_textBox != box || Block.Text != text || ++passes > 30)
+            if (_textBox != box || version != _alignVersion || Block.Text != text || ++passes > 30)
             {
                 box.Control.LayoutUpdated -= Measure;
                 return;
             }
             if (box.Control.ActualHeight <= 0) return;
             var top = box.FirstBaseline() - baseline;
-            // The row keeps its displayed height (compared after layout
-            // rounding, so the blocks below stay put too).
-            var taller = ActualHeight - rowHeight;
+            // Compared after layout rounding, so the blocks below stay put too.
+            var taller = box.Control.ActualHeight - height;
             if (Math.Abs(top) > 12 || Math.Abs(taller) > 12) return;
             // Drawn higher without moving the layout (a fractional margin would be rounded).
             if (box.Control.RenderTransform is not TranslateTransform shift) box.Control.RenderTransform = shift = new TranslateTransform();
             if (Math.Abs(shift.Y + top) > 0.05) shift.Y = -top;
-            if (Math.Abs(taller) > 0.01) box.Control.Margin = new Thickness(0, 0, 0, box.Control.Margin.Bottom - taller);
+            if (Math.Abs(box.Control.Margin.Bottom + taller) > 0.01) box.Control.Margin = new Thickness(0, 0, 0, -taller);
         }
         box.Control.LayoutUpdated += Measure;
+    }
+
+    private int _alignVersion;
+
+    /// <summary>
+    /// Aligns the text box again for the block's current style (a paragraph
+    /// typed into a heading, Backspace into a paragraph, a new block): the
+    /// display is built in that style and laid out unseen beside the box, at
+    /// its width, to read where its text would sit.
+    /// </summary>
+    private void Realign(bool now = false)
+    {
+        if (_textBox is not { } box || box.Control.Parent is not Grid host) return;
+        ++_alignVersion;
+        var measurer = new Canvas { IsHitTestVisible = false, Opacity = 0 };
+        if (now && box.Control.ActualWidth > 0)
+        {
+            // Measured at once, so the correction is drawn with the change.
+            BuildDisplay();
+            DetachDisplay();
+            _display.Width = box.Control.ActualWidth;
+            measurer.Children.Add(_display);
+            host.Children.Add(measurer);
+            measurer.UpdateLayout();
+            var (shownBaseline, shownHeight) = (_display.BaselineOffset, _display.ActualHeight);
+            measurer.Children.Clear();
+            _display.Width = double.NaN;
+            host.Children.Remove(measurer);
+            if (shownHeight > 0) AlignWithDisplay(box, shownBaseline, shownHeight);
+            return;
+        }
+        var passes = 0;
+        void Done()
+        {
+            box.Control.LayoutUpdated -= Measured;
+            if (ReferenceEquals(_display.Parent, measurer))
+            {
+                measurer.Children.Clear();
+                _display.Width = double.NaN;
+            }
+            host.Children.Remove(measurer);
+        }
+        void Measured(object? sender, object e)
+        {
+            if (_textBox != box || ++passes > 30)
+            {
+                Done();
+                return;
+            }
+            if (box.Control.ActualWidth <= 0) return;
+            if (measurer.Parent is null)
+            {
+                BuildDisplay();
+                DetachDisplay();
+                _display.Width = box.Control.ActualWidth;
+                measurer.Children.Add(_display);
+                host.Children.Add(measurer);
+                return;
+            }
+            if (!ReferenceEquals(_display.Parent, measurer))
+            {
+                Done();
+                return;
+            }
+            if (_display.ActualHeight <= 0) return;
+            var baseline = _display.BaselineOffset;
+            var height = _display.ActualHeight;
+            Done();
+            AlignWithDisplay(box, baseline, height);
+        }
+        box.Control.LayoutUpdated += Measured;
+    }
+
+    /// <summary>
+    /// A new text box draws its text unformatted until it has loaded, taken
+    /// the focus and restyled (EditBox.RestyleSoon), so it starts hidden, with
+    /// the displayed text drawn over it (on a canvas, at its laid-out
+    /// <paramref name="width"/>, so only the box sizes the row), and shows
+    /// once styled and aligned.
+    /// </summary>
+    private void CoverWhileLoading(EditBox box, Grid host, double width)
+    {
+        var cover = new Canvas { IsHitTestVisible = false };
+        DetachDisplay();
+        _display.Width = width;
+        cover.Children.Add(_display);
+        box.Control.Opacity = 0;
+        host.Children.Add(cover);
+
+        var loaded = false;
+        var focused = false;
+        var timer = DispatcherQueue.CreateTimer();
+        void Reveal()
+        {
+            timer.Stop();
+            box.Restyled -= OnRestyled;
+            box.Control.Loaded -= OnLoaded;
+            box.Control.GotFocus -= OnGotFocus;
+            if (_textBox != box) return;
+            // Settle the alignment (AlignWithDisplay) before the swap is drawn.
+            box.Control.UpdateLayout();
+            if (ReferenceEquals(_display.Parent, cover))
+            {
+                cover.Children.Clear();
+                _display.Width = double.NaN;
+            }
+            host.Children.Remove(cover);
+            box.Control.Opacity = 1;
+        }
+        void OnLoaded(object sender, RoutedEventArgs e) => loaded = true;
+        // GotFocus is raised after the focus moved (asynchronously); the
+        // focused visual state re-applies the font, so wait for the event.
+        void OnGotFocus(object sender, RoutedEventArgs e) => focused = true;
+        void OnRestyled(object? sender, EventArgs e)
+        {
+            // Loading and focusing both reset the formatting; wait for the restyle after them.
+            if (loaded && focused) Reveal();
+        }
+        box.Control.Loaded += OnLoaded;
+        box.Control.GotFocus += OnGotFocus;
+        box.Restyled += OnRestyled;
+        // Never left hidden (an IME composition holds the restyle back).
+        timer.Interval = TimeSpan.FromMilliseconds(250);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) => Reveal();
+        timer.Start();
     }
 
     public void SelectAllText() => _textBox?.SelectAll();
 
     /// <summary>Test hook: the text box's font size and RichEdit's (points), and the box's height.</summary>
     internal string EditMetricsForTest => _textBox is { } box
-        ? $"font {box.Control.FontSize} rich {box.Control.Document.GetRange(0, 1).CharacterFormat.Size} {box.Control.Document.GetRange(0, 1).CharacterFormat.Name} family {box.Control.FontFamily.Source} box {box.Control.ActualHeight} margin {box.Control.Margin.Top},{box.Control.Margin.Bottom} shift {(box.Control.RenderTransform as TranslateTransform)?.Y} display {_display.ActualHeight}"
+        ? $"font {box.Control.FontSize} rich {box.Control.Document.GetRange(0, 1).CharacterFormat.Size} {box.Control.Document.GetRange(0, 1).CharacterFormat.Name} family {box.Control.FontFamily.Source} box {box.Control.ActualHeight} margin {box.Control.Margin.Top},{box.Control.Margin.Bottom} shift {(box.Control.RenderTransform as TranslateTransform)?.Y} display {_display.ActualHeight} opacity {box.Control.Opacity}"
         : string.Empty;
+
+    /// <summary>Test hook: the tops of the text's lines (row coordinates), from
+    /// the text box while editing, else from the display.</summary>
+    internal string LineTopsForTest()
+    {
+        var tops = new List<double>();
+        for (var offset = 0; offset <= Block.Text.Length; offset++)
+        {
+            if (OffsetRect(offset, this) is not { } rect) continue;
+            if (tops.Count == 0 || rect.Top > tops[^1] + 2) tops.Add(rect.Top);
+        }
+        return string.Join(" ", tops.Select(top => top.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    internal void RealignForTest(bool now) => Realign(now);
+
+    private bool _startedByPress;
+
+    /// <summary>Whether the last pointer press started editing (and is
+    /// cleared): the text box missed that press, so it cannot drag-select.</summary>
+    internal bool TakeStartedByPress()
+    {
+        var started = _startedByPress;
+        _startedByPress = false;
+        return started;
+    }
+
+    /// <summary>Selects from source offset <paramref name="anchor"/> to the
+    /// text at a point (in <paramref name="relativeTo"/>'s coordinates), as the
+    /// text box's own drag would.</summary>
+    internal void SelectInBox(int anchor, Windows.Foundation.Point point, UIElement relativeTo)
+    {
+        if (_textBox is not { } box) return;
+        var local = relativeTo.TransformToVisual(box.Control).TransformPoint(point);
+        box.SelectAnchored(anchor, Math.Clamp(box.SourceAtPoint(local), 0, box.Text.Length));
+    }
+
+    /// <summary>Test hook: what one rendered frame shows of the row (NoteEditor "frames").</summary>
+    internal string FrameForTest(UIElement relativeTo)
+    {
+        var top = TransformToVisual(relativeTo).TransformPoint(default).Y;
+        string kind;
+        double baseline;
+        if (_textBox is { } box && box.Control.Opacity > 0 && box.Control.Parent is not null)
+        {
+            kind = (box.IsStyledForTest ? "b" : "!") + string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"[{box.ExtentForTest} pt{box.Control.Document.GetRange(0, 1).CharacterFormat.Size:0.00}/{box.Control.Document.GetDefaultCharacterFormat().Size:0.00} h{box.Control.ActualHeight:0.0} m{box.Control.Margin.Bottom:0.0} s{(box.Control.RenderTransform as TranslateTransform)?.Y ?? 0:0.0} f{box.Control.FontSize:0}]");
+            baseline = box.Control.TransformToVisual(this).TransformPoint(default).Y + box.FirstBaseline();
+        }
+        else if (_display.Parent is not null && _display.ActualHeight > 0)
+        {
+            kind = "d";
+            baseline = _display.TransformToVisual(this).TransformPoint(default).Y + _display.BaselineOffset;
+        }
+        else
+        {
+            kind = "-";
+            baseline = 0;
+        }
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{kind}{baseline:0.0}@{top:0.0}+{ActualHeight:0.0}");
+    }
 
     /// <summary>Test hook: one key typed into the text box ("&lt;" Backspace, "~" Ctrl+B).</summary>
     internal void TypeForTest(char key)
@@ -817,7 +1075,7 @@ internal sealed partial class BlockRow : Grid
     /// <summary>The text as displayed (formatting removed), or null for
     /// blocks without searchable text (tables, rules, blanks).</summary>
     public string? DisplayText =>
-        _content.Child == _display || (_display.Parent is not null && IsWithin(_display, _content))
+        _textBox is null && (_content.Child == _display || (_display.Parent is not null && IsWithin(_display, _content)))
             ? string.Concat(_runs.Select(run => run.Text))
             : null;
 
@@ -859,6 +1117,7 @@ internal sealed partial class BlockRow : Grid
         _editor.Completion.CloseSuggestions();
         _textBox.TextChanged -= OnTextChanged;
         _textBox.Control.PreviewKeyDown -= OnPreviewKeyDown;
+        _textBox.Control.RemoveHandler(UIElement.KeyDownEvent, KeepLineKeys);
         _textBox.Control.LostFocus -= OnLostFocus;
         _textBox.Paste -= OnPaste;
         _textBox.SelectionChanged -= OnSelectionChanged;
@@ -1106,19 +1365,26 @@ internal sealed partial class BlockRow : Grid
         var kindChanged = _editor.TextEdited(this, _textBox.Text, caret, out var shift);
         if (kindChanged)
         {
-            // Measured for the old style (AlignWithDisplay).
-            _textBox.Control.Margin = new Thickness(0);
-            _textBox.Control.RenderTransform = null;
             ApplyLayout();
             SyncTextBox();
             StyleEditBox();
             _textBox.Select(Math.Clamp(caret + shift, 0, _textBox.Text.Length), 0);
+            // Aligned for the old style until measured for the new one.
+            Realign();
         }
         if (Block.Kind is not (BlockKind.Code or BlockKind.Table))
         {
             _editor.Completion.Update(_textBox);
         }
     }
+
+    /// <summary>RichEdit moves the caret on Home and End but does not always mark
+    /// them handled (seen right after editing starts), and the note's scroller
+    /// then jumps to its top or bottom. They stay with the block, as on the Mac.</summary>
+    private static readonly KeyEventHandler KeepLineKeys = (_, e) =>
+    {
+        if (e.Key is VirtualKey.Home or VirtualKey.End && !IsDown(VirtualKey.Control)) e.Handled = true;
+    };
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
@@ -1215,11 +1481,11 @@ internal sealed partial class BlockRow : Grid
                 break;
             case VirtualKey.Up when noSelection && OnFirstLine():
                 e.Handled = true;
-                _editor.FocusPrevious(this);
+                _editor.MoveLine(this, -1);
                 break;
             case VirtualKey.Down when noSelection && OnLastLine():
                 e.Handled = true;
-                _editor.FocusNext(this);
+                _editor.MoveLine(this, 1);
                 break;
             case VirtualKey.Left when noSelection && caret == 0 && !shift:
                 e.Handled = true;

@@ -302,7 +302,14 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   labels); clicking one edits it in place like the Mac's text view
   (`EditBox`, a RichEditBox holding the formatted text without its Markdown
   syntax, laid out exactly like the idle block so nothing moves; edits map
-  back onto the Markdown through `Zerus.Core/Editing/InlineEditing`). Tasks have real checkboxes, tables
+  back onto the Markdown through `Zerus.Core/Editing/InlineEditing`). The
+  switch is never drawn half done: a new text box stays hidden under the idle
+  text until it is styled and aligned to its baseline and height, a block's
+  style change while typed (`# `, Backspace into a paragraph) realigns it
+  against the idle text laid out unseen in the new style, the box takes a
+  new height at once (RichEditBox would ease into it over ~16 frames) and
+  resizes its text when the font size changes, and image previews are kept
+  rather than reloaded when editing ends. Tasks have real checkboxes, tables
   render as a grid, and code blocks use a monospace box. Indented (4-space)
   code after a blank line, heading or rule is a code block too
   (`Block.CodeIndent`); inside lists it stays list text.
@@ -334,7 +341,12 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   (Ctrl+Enter leaves it) when Settings › Editor › Code blocks is on (off by
   default, like the Mac). Ctrl+B/Ctrl+I/Ctrl+U/Ctrl+E wrap the selection
   (Ctrl+E: inline code); Ctrl+Shift+Enter toggles a checklist item. Arrow
-  keys move between blocks at the edges.
+  keys move between blocks at the edges; Up/Down keep the caret's x (the
+  goal column) like lines of one text view; Home/End stay in the block and
+  never scroll the note (RichEdit doesn't always mark them handled). A drag
+  that starts in a block not yet being edited selects within it, and keeps
+  extending into the next blocks after the text box closes (only the rows'
+  own capture loss ends a drag).
 - **Undo:** Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z cover the whole note, including
   Enter, joins, paste and delete. Typing in one block merges into one step
   until a 1.5 s pause. Undo re-parses the earlier text, so it restores exact
@@ -435,8 +447,11 @@ recover the other's work.
 
 ## UI testing
 
-Never send synthetic keyboard or mouse input to test the app: the user may be
-typing. Launch it with `ZERUS_AUTOMATION=1` (window shown without
+Synthetic keyboard or mouse input (computer use, `SendInput`) shares the
+desktop with the user, who may be typing or clicking at the same time. Before
+sending any, ask the user when it may run and wait for that window; never
+start it unannounced. Prefer the hands-off route where it covers the check:
+launch the app with `ZERUS_AUTOMATION=1` (window shown without
 activation, no programmatic text focus, settings not saved unless
 `ZERUS_SETTINGS_PATH` points at a scratch file) on a scratch vault, drive it
 with UI Automation patterns (Invoke, Selection, Toggle, Value), and capture
@@ -555,6 +570,24 @@ choices and empty state, also after searching for a missing title;
 `codesheet[|<needle>]` and `codesheet|source|<needle>` open the empty Code
 block sheet (fill Language and Code and invoke Save code through UI
 Automation) and report the note when it closes.
+`frames|<needle>|<step>,<step>…` checks for flicker: from the block
+containing the needle it runs `edit` (caret after the needle), `home`,
+`split`, `back`, `up`, `down`, `end`, `undo`, `redo`, `type:<text>`,
+`lines` (reports the tops of the block's lines in the text box or the
+display), `realign`/`realignnow`, or `scroll:<pixels>` (the block straddles
+the bottom edge by that much) and
+reports the scroll offset and every rendered frame whose rows changed: per
+row `d` (idle text), `b` (text box, with its extent, size, margin and
+shift) or `!` (a text box drawn without its formatting), then its first
+baseline, top and height. Nothing may move between frames except what the
+step changes.
+`watch|<seconds>` is for tests driven by real input (asked for first, see
+above): it reports each row's bounds in window DIPs and the rasterization
+scale, so a script can aim clicks, then logs the same frames plus each key,
+press, scroller view change and bring-into-view request, with millisecond
+times, without driving anything. Make the input process per-monitor DPI
+aware, map absolute moves to the monitor the window is on, and check that
+the point is over the test window before every press.
 Ctrl+S, Ctrl+Shift+F, F3 and Ctrl+P act on the shown document: the open
 external file in External Notes, the note pane in Links and Files, else the
 editor's note; Print is unavailable in External Notes, Tasks and folder

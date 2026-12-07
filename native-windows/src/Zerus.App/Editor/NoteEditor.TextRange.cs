@@ -25,6 +25,8 @@ public sealed partial class NoteEditor
 
     private (TextEnd Anchor, TextEnd Focus)? _text;
     private TextEnd? _drag;
+    // The drag began with the press that started editing its block (BlockRow.TakeStartedByPress).
+    private bool _dragInBox;
     // Shift+Up/Down keep their horizontal position across lines and blocks (in _rows coordinates).
     private double? _goalX;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _scrollTimer;
@@ -248,7 +250,12 @@ public sealed partial class NoteEditor
         _rows.AddHandler(PointerPressedEvent, new PointerEventHandler(OnRowsPointerPressed), handledEventsToo: true);
         _rows.AddHandler(PointerMovedEvent, new PointerEventHandler(OnRowsPointerMoved), handledEventsToo: true);
         _rows.AddHandler(PointerReleasedEvent, new PointerEventHandler(OnRowsPointerReleased), handledEventsToo: true);
-        _rows.PointerCaptureLost += (_, _) => EndDrag();
+        // Only the rows' own capture: the text box's capture is lost when a drag
+        // leaves its block and the box closes, and the drag goes on from there.
+        _rows.PointerCaptureLost += (_, e) =>
+        {
+            if (ReferenceEquals(e.OriginalSource, _rows)) EndDrag();
+        };
     }
 
     private void OnRowsPointerPressed(object sender, PointerRoutedEventArgs e)
@@ -260,6 +267,7 @@ public sealed partial class NoteEditor
         if (EditingRow is { } row && IsBoxEnd(IndexOf(row)))
         {
             _drag = new TextEnd(IndexOf(row), row.Caret);
+            _dragInBox = row.TakeStartedByPress();
         }
     }
 
@@ -288,7 +296,12 @@ public sealed partial class NoteEditor
         if (_drag is not { } anchor) return false;
         var index = RowIndexAt(point.Y);
         if (index < 0) return false;
-        if (index == anchor.Block && _text is null) return false; // the text box selects within its block
+        if (index == anchor.Block && _text is null)
+        {
+            // The text box selects within its block, unless the press only started editing it.
+            if (_dragInBox) RowAt(index)!.SelectInBox(anchor.Offset, point, _rows);
+            return false;
+        }
         var row = RowAt(index)!;
         var offset = row.OffsetAtPoint(point, _rows, strict: false) ?? (index > anchor.Block ? Document.RangeLength(index) : 0);
         var focus = new TextEnd(index, offset);
@@ -306,6 +319,7 @@ public sealed partial class NoteEditor
     private void EndDrag()
     {
         _drag = null;
+        _dragInBox = false;
         StopAutoscroll();
     }
 

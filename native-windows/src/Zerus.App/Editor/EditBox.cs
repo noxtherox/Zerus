@@ -55,19 +55,28 @@ internal sealed partial class EditBox
             MinHeight = 0,
             Background = null,
         };
+        // The box grows with its text; its own scrolling only nudged the text
+        // a pixel when the caret was placed (and kept the wheel from the note).
+        ScrollViewer.SetVerticalScrollMode(Control, ScrollMode.Disabled);
+        ScrollViewer.SetVerticalScrollBarVisibility(Control, ScrollBarVisibility.Disabled);
         // The editor's document keeps undo; Ctrl+Z never reaches the control.
         Control.Document.UndoLimit = 0;
         Control.Document.SetText(TextSetOptions.None, string.Empty);
         Control.Document.GetText(TextGetOptions.None, out var empty);
         _paragraphMark = empty.EndsWith('\r');
         Control.TextChanged += OnTextChanged;
+        // A new width wraps the text again (FitHeight).
+        Control.SizeChanged += (_, e) =>
+        {
+            if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 0.01) FitHeightSoon();
+        };
         // Loading and focus re-apply the control's colour and font to all of
         // the text; draw the formatting again afterwards.
         Control.Loaded += (_, _) => RestyleSoon();
         Control.GotFocus += (_, _) => RestyleSoon();
-        Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.ForegroundProperty, (_, _) => RestyleSoon());
-        Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.FontFamilyProperty, (_, _) => RestyleSoon());
-        Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.FontSizeProperty, (_, _) => RestyleSoon());
+        Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.ForegroundProperty, (_, _) => RestyleAfterLayout());
+        Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.FontFamilyProperty, (_, _) => RestyleAfterLayout());
+        Control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.FontSizeProperty, (_, _) => RestyleAfterLayout());
         Control.SelectionChanged += (sender, e) =>
         {
             // Typing moves the caret before TextChanged reports the text; the
@@ -216,6 +225,22 @@ internal sealed partial class EditBox
         Control.Document.Selection.SetRange(from, to);
     }
 
+    /// <summary>Selects from source <paramref name="anchor"/> to <paramref name="active"/>,
+    /// which keeps the moving end (a drag backwards selects from its end).</summary>
+    public void SelectAnchored(int anchor, int active)
+    {
+        anchor = Math.Clamp(anchor, 0, _source.Length);
+        active = Math.Clamp(active, 0, _source.Length);
+        if (active >= anchor)
+        {
+            Select(anchor, active - anchor);
+            return;
+        }
+        var from = _shown.CaretToDisplay(active);
+        var to = Math.Max(from, _shown.SelectionEndToDisplay(anchor));
+        Control.Document.Selection.SetRange(to, from);
+    }
+
     public void SelectAll() => Control.Document.Selection.SetRange(0, _display.Length);
 
     public bool Focus(FocusState state) => Control.Focus(state);
@@ -338,8 +363,49 @@ internal sealed partial class EditBox
         return (Math.Clamp(selection.StartPosition, 0, length), Math.Clamp(selection.EndPosition, 0, length));
     }
 
+    /// <summary>
+    /// Sizes the control to its laid-out text. Left to itself the control
+    /// eases into a new height over a quarter of a second (a line wrapping, a
+    /// heading's size), sliding the blocks below and clipping the new line
+    /// meanwhile; the Mac's text view takes its new height at once. The
+    /// document knows the final extent as soon as the text changes.
+    /// </summary>
+    private void FitHeight()
+    {
+        if (Control.ActualWidth <= 0 || Control.XamlRoot is null) return;
+        var document = Control.Document;
+        document.GetRange(0, _display.Length + (_paragraphMark ? 1 : 0)).GetRect(PointOptions.ClientCoordinates, out var extent, out _);
+        if (extent.Height <= 0) return;
+        var padding = Control.Padding.Top + Control.Padding.Bottom + Control.BorderThickness.Top + Control.BorderThickness.Bottom;
+        // Rounded up to whole device pixels, as the control's own layout rounds its height.
+        var scale = Control.XamlRoot.RasterizationScale;
+        var height = Math.Ceiling((extent.Bottom + padding) * scale - 0.01) / scale;
+        if (!double.IsNaN(Control.Height) && Math.Abs(Control.Height - height) <= 0.01) return;
+        var first = double.IsNaN(Control.Height);
+        Control.Height = height;
+        if (!first) HeightChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>The text took more or fewer lines (typing, a new width).</summary>
+    public event EventHandler? HeightChanged;
+
+    private bool _fitPending;
+
+    private void FitHeightSoon()
+    {
+        if (_fitPending) return;
+        _fitPending = true;
+        Control.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () =>
+        {
+            _fitPending = false;
+            FitHeight();
+        });
+    }
+
     private void OnTextChanged(object sender, RoutedEventArgs e)
     {
+        // Text an input method is composing changes the height too.
+        FitHeight();
         if (_updating) return;
         var now = DocumentText();
         // Formatting also raises TextChanged; only text changes count. An
@@ -403,6 +469,26 @@ internal sealed partial class EditBox
         SelectionChanged?.Invoke(Control, new RoutedEventArgs());
     }
 
+    private bool _restyleAfterLayout;
+
+    /// <summary>The control hands a new font or colour to its text during its
+    /// next layout pass, resetting the formatting; drawn again right after
+    /// that pass, before the frame is shown (a heading typed with "# " showed
+    /// one frame in the paragraph's face). RestyleSoon is the fallback.</summary>
+    private void RestyleAfterLayout()
+    {
+        RestyleSoon();
+        if (_restyleAfterLayout) return;
+        _restyleAfterLayout = true;
+        void Once(object? sender, object e)
+        {
+            Control.LayoutUpdated -= Once;
+            _restyleAfterLayout = false;
+            Restyle();
+        }
+        Control.LayoutUpdated += Once;
+    }
+
     private bool _restylePending;
 
     private void RestyleSoon()
@@ -451,6 +537,10 @@ internal sealed partial class EditBox
             // the text size; RichEdit needs the face named.
             format.Name = family == FontFamily.XamlAutoFontFamily.Source ? AutoFace(Control.FontSize) : family;
             format.Hidden = FormatEffect.Off;
+            // A new font size reaches the document's default format but not text
+            // already in it (a paragraph becoming a heading while typed).
+            var size = document.GetDefaultCharacterFormat().Size;
+            if (size > 0) format.Size = size;
             ApplyParagraph(all);
             if (length == 0) return;
             if (!_rich)
@@ -476,10 +566,49 @@ internal sealed partial class EditBox
         {
             document.ApplyDisplayUpdates();
             _updating = false;
+            FitHeight();
+            Restyled?.Invoke(this, EventArgs.Empty);
         }
     }
 
-    private static string AutoFace(double size) => size >= 20 ? "Segoe UI Variable Display" : size <= 11 ? "Segoe UI Variable Small" : "Segoe UI Variable Text";
+    /// <summary>Test hook: whether the control draws the text as <see cref="Restyle"/>
+    /// formats it (face of the first character, weight of the first bold one).</summary>
+    internal bool IsStyledForTest
+    {
+        get
+        {
+            if (_display.Length == 0) return true;
+            var family = Control.FontFamily.Source.Split(',')[0].Trim();
+            var face = family == FontFamily.XamlAutoFontFamily.Source ? AutoFace(Control.FontSize) : family;
+            var first = Control.Document.GetRange(0, 1).CharacterFormat;
+            if (_rich && _shown.Styles[0].HasFlag(InlineStyle.Code)) face = "Cascadia Mono";
+            if (!string.Equals(first.Name, face, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!_rich) return true;
+            for (var index = 0; index < _display.Length; index++)
+            {
+                if (!_shown.Styles[index].HasFlag(InlineStyle.Bold)) continue;
+                return Control.Document.GetRange(index, index + 1).CharacterFormat.Weight == FontWeights.SemiBold.Weight;
+            }
+            return true;
+        }
+    }
+
+    /// <summary>Test hook: the laid-out text's extent (whole range, and the end's bottom).</summary>
+    internal string ExtentForTest
+    {
+        get
+        {
+            var length = _display.Length + (_paragraphMark ? 1 : 0);
+            Control.Document.GetRange(0, length).GetRect(PointOptions.ClientCoordinates, out var all, out _);
+            Control.Document.GetRange(_display.Length, _display.Length).GetRect(PointOptions.ClientCoordinates, out var end, out _);
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"all{all.Top:0.0}-{all.Bottom:0.0} end{end.Bottom:0.0}");
+        }
+    }
+
+    /// <summary>The formatting was drawn again over the whole text.</summary>
+    public event EventHandler? Restyled;
+
+    internal static string AutoFace(double size) => size >= 20 ? "Segoe UI Variable Display" : size <= 11 ? "Segoe UI Variable Small" : "Segoe UI Variable Text";
 
     /// <summary>A run's formatting, as BlockRow.StyledRun displays it.</summary>
     private void StyleRange(ITextCharacterFormat character, InlineStyle style)
@@ -497,10 +626,15 @@ internal sealed partial class EditBox
     /// displayed block's, so the text doesn't move when editing starts.</summary>
     private void ApplyParagraph(ITextRange all)
     {
-        // RichEdit measures in points; the factor is read from the control's
-        // own font size so it holds at every scale.
-        var points = Control.FontSize > 0 && all.CharacterFormat.Size > 0 ? all.CharacterFormat.Size / Control.FontSize : 0.75;
+        // RichEdit measures in points (3/4 of a pixel). The font size also
+        // carries Windows' text size setting, but the displayed block's line
+        // height and indent don't, so these use the plain factor (the text's
+        // size/FontSize ratio made each line half a pixel taller than shown).
+        const double points = 0.75;
         var paragraph = all.ParagraphFormat;
+        // RichEdit places lines at whole logical pixels, the display at exact
+        // multiples of the line height: the exact height keeps every line
+        // within half a pixel of the display's instead of drifting.
         if (LineHeight > 0) paragraph.SetLineSpacing(LineSpacingRule.AtLeast, (float)(LineHeight * points));
         paragraph.Alignment = Justified ? ParagraphAlignment.Justify : ParagraphAlignment.Left;
         paragraph.SetIndents((float)(FirstLineIndent * points), 0, 0);

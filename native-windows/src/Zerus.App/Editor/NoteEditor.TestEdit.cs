@@ -140,6 +140,125 @@ public sealed partial class NoteEditor
                 // A Markdown link destination (relative paths, #fragments, zerus-attachment:, tel:…).
                 FollowLink(target, isWiki: false);
                 break;
+            case ["frames", var needle, var steps] when RowWith(needle) is { } row:
+            {
+                // Runs steps (edit, split, next, prev, end, type:<text>) from the block
+                // containing the needle, reporting every rendered frame whose rows
+                // differ from the last: per row, which text shows (b box, d display,
+                // ! a box drawn without its formatting), its baseline, top and height.
+                var invariant = System.Globalization.CultureInfo.InvariantCulture;
+                string Rows() => "scroll " + _scroller.VerticalOffset.ToString("0.0", invariant) + " :: " + string.Join(" | ", _rows.Children.OfType<BlockRow>().Select(other =>
+                    other.FrameForTest(_rows).ToString(invariant)));
+                var last = Rows();
+                Report("start " + last);
+                var frames = 0;
+                void OnRendering(object? sender, object e)
+                {
+                    frames++;
+                    var now = Rows();
+                    if (now == last) return;
+                    last = now;
+                    Report("frame " + frames + " " + now);
+                }
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnRendering;
+                var current = row;
+                foreach (var step in steps.Split(','))
+                {
+                    Report("step " + step + " at frame " + frames);
+                    switch (step)
+                    {
+                        case "edit": current.BeginEdit(current.Block.Text.IndexOf(needle, StringComparison.Ordinal) + needle.Length); break;
+                        case "split": Split(current, current.Caret); break;
+                        case "next": FocusNext(current); break;
+                        case "prev": FocusPrevious(current); break;
+                        case "end": current.EndEdit(); break;
+                        case "back": MergeBackward(current); break;
+                        case "home": current.SelectRange(0, 0); break;
+                        case "up": MoveLine(current, -1); break;
+                        case "down": MoveLine(current, 1); break;
+                        case "lines": Report("lines " + (current.IsEditing ? "box " : "display ") + current.LineTopsForTest()); break;
+                        case "realign": current.RealignForTest(now: false); break;
+                        case "realignnow": current.RealignForTest(now: true); break;
+                        case "undo": Undo(current); break;
+                        case "redo": Redo(current); break;
+                        default:
+                            if (step.StartsWith("scroll:", StringComparison.Ordinal))
+                            {
+                                // Scrolls so the needle's block straddles the bottom edge by this many pixels.
+                                var straddle = double.Parse(step[7..], invariant);
+                                var top = current.TransformToVisual(_rows).TransformPoint(default).Y + _column.Padding.Top;
+                                _scroller.ChangeView(null, Math.Max(0, top + straddle - _scroller.ViewportHeight), null, disableAnimation: true);
+                            }
+                            else if (step.StartsWith("type:", StringComparison.Ordinal))
+                            {
+                                foreach (var key in step[5..])
+                                {
+                                    current.TypeForTest(key);
+                                    await Task.Delay(40);
+                                }
+                            }
+                            break;
+                    }
+                    current = EditingRow ?? current;
+                    await Task.Delay(500);
+                    if (current.IsEditing) Report("caret " + IndexOf(current) + ":" + current.Caret + " x " + (current.OffsetRect(current.Caret, _rows)?.X.ToString("0.0", invariant) ?? "-"));
+                }
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering;
+                Report("end " + Rows());
+                break;
+            }
+            case ["watch", var seconds]:
+            {
+                // For tests driven by real input: reports each row's bounds in window
+                // DIPs (and the rasterization scale), then logs changed frames like
+                // `frames` for the given seconds without driving anything.
+                var invariant = System.Globalization.CultureInfo.InvariantCulture;
+                var root = XamlRoot.Content;
+                Report("scale " + XamlRoot.RasterizationScale.ToString(invariant));
+                var index = 0;
+                foreach (var other in _rows.Children.OfType<BlockRow>())
+                {
+                    var box = other.TransformToVisual(root).TransformBounds(new Windows.Foundation.Rect(0, 0, other.ActualWidth, other.ActualHeight));
+                    Report(FormattableString.Invariant($"row {index++} {box.X:0.0} {box.Y:0.0} {box.Width:0.0} {box.Height:0.0} {other.Block.Text[..Math.Min(24, other.Block.Text.Length)]}"));
+                }
+                string Rows() => "scroll " + _scroller.VerticalOffset.ToString("0.0", invariant) + " :: " + string.Join(" | ", _rows.Children.OfType<BlockRow>().Select(other =>
+                    other.FrameForTest(_rows).ToString(invariant)));
+                var last = Rows();
+                Report("start " + last);
+                var frames = 0;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                void OnRendering(object? sender, object e)
+                {
+                    frames++;
+                    var now = Rows();
+                    if (now == last) return;
+                    last = now;
+                    Report("frame " + frames + " t" + clock.ElapsedMilliseconds + " " + now);
+                }
+                // Input as it arrives (handled or not), so frames line up with keys and clicks.
+                var onKey = new Microsoft.UI.Xaml.Input.KeyEventHandler((_, e) => Report("key " + e.Key + " t" + clock.ElapsedMilliseconds + " focus " + Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot)?.GetType().Name));
+                var onPress = new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) => Report("press t" + clock.ElapsedMilliseconds + " at " + e.GetCurrentPoint(root).Position.ToString(invariant)));
+                root.AddHandler(KeyDownEvent, onKey, handledEventsToo: true);
+                root.AddHandler(PointerPressedEvent, onPress, handledEventsToo: true);
+                _scroller.ViewChanging += OnViewChanging;
+                _rows.BringIntoViewRequested += OnBringIntoView;
+                void OnBringIntoView(Microsoft.UI.Xaml.UIElement sender, Microsoft.UI.Xaml.BringIntoViewRequestedEventArgs e) =>
+                    Report("bringintoview t" + clock.ElapsedMilliseconds + " target " + e.TargetElement?.GetType().Name + " rect " + e.TargetRect.ToString(invariant) + " anim " + e.AnimationDesired + " ratio " + e.VerticalAlignmentRatio.ToString(invariant));
+                void OnViewChanging(object? sender, Microsoft.UI.Xaml.Controls.ScrollViewerViewChangingEventArgs e)
+                {
+                    if (e.IsInertial) return;
+                    Report("viewchanging t" + clock.ElapsedMilliseconds + " to " + e.FinalView.VerticalOffset.ToString("0.0", invariant) + " focus " + Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot)?.GetType().Name);
+                }
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnRendering;
+                await Task.Delay(TimeSpan.FromSeconds(double.Parse(seconds, invariant)));
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering;
+                root.RemoveHandler(KeyDownEvent, onKey);
+                root.RemoveHandler(PointerPressedEvent, onPress);
+                _scroller.ViewChanging -= OnViewChanging;
+                _rows.BringIntoViewRequested -= OnBringIntoView;
+                Report("end " + Rows());
+                break;
+            }
             case ["edit", var needle] when RowWith(needle) is { } row:
                 // Starts editing at the needle (the text must not move).
                 row.BeginEdit(row.Block.Text.IndexOf(needle, StringComparison.Ordinal));

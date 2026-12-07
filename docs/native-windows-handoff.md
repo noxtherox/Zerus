@@ -365,8 +365,9 @@ behaviour around them, not only the constants.
 
 Use the automation guidance and hooks in `native-windows.md`. Use scratch
 vaults, a scratch `ZERUS_DEVICE_DIR` and `ZERUS_SETTINGS_PATH`, and
-`ZERUS_AUTOMATION=1`. Do not send synthetic keyboard/mouse input while the
-user may be working; use UI Automation patterns and the app's test hooks.
+`ZERUS_AUTOMATION=1`. Prefer UI Automation patterns and the app's test
+hooks; before sending synthetic keyboard/mouse input (computer use), ask the
+user when it may run, since it shares their desktop.
 
 The published build is under
 `artifacts/native-windows/publish/Zerus.App/release_win-x64/` on this machine;

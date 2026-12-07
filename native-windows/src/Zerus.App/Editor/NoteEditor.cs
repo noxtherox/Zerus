@@ -504,6 +504,35 @@ public sealed partial class NoteEditor : UserControl
         }
     }
 
+    /// <summary>Where the caret last moved to by Up/Down between blocks, and
+    /// the x it keeps (a text view's goal column) while it moves on from there.</summary>
+    private (BlockRow Row, int Caret, double X)? _caretGoal;
+
+    /// <summary>
+    /// Up or Down from a block's first or last line: the caret goes to the
+    /// nearest line of the next text block at the same x, as it moves between
+    /// lines of one text view (MacRichEditor), not to that block's start or end.
+    /// </summary>
+    internal void MoveLine(BlockRow row, int direction)
+    {
+        var index = IndexOf(row);
+        var next = index + direction;
+        while (next >= 0 && next < Blocks.Count && !Blocks[next].IsEditable) next += direction;
+        if (next < 0 || next >= Blocks.Count || RowAt(next) is not { } target) return;
+        var x = _caretGoal is { } goal && goal.Row == row && goal.Caret == row.Caret
+            ? goal.X
+            : row.OffsetRect(row.Caret, _rows)?.X;
+        var edge = direction < 0 ? int.MaxValue : 0;
+        int? offset = null;
+        if (x is { } at && target.Block.Kind != BlockKind.Table
+            && target.OffsetRect(direction < 0 ? target.Block.Text.Length : 0, _rows) is { } line)
+        {
+            offset = target.OffsetAtPoint(new Windows.Foundation.Point(at, line.Top + line.Height / 2), _rows, strict: false);
+        }
+        target.BeginEdit(offset ?? edge);
+        _caretGoal = x is { } kept && target.IsEditing ? (target, target.Caret, kept) : null;
+    }
+
     internal void FocusNext(BlockRow row)
     {
         for (var i = IndexOf(row) + 1; i < Blocks.Count; i++)
