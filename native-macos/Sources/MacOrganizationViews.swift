@@ -28,7 +28,7 @@ struct MacFolderReview: View {
             } else if let plan = trashPlan {
                 Text("\(plan.entry.record.tree.files.count) files will move into recoverable folder trash. Notes, attachments, empty folders and shared settings are kept together.")
                 Text("Restore the whole folder from Trash → Deleted folders & revisions.").macFont(.caption).foregroundStyle(.secondary)
-            } else { Text(request.action == .rename ? "Review the files and references affected before applying this rename." : "Review the complete folder before moving it. You can restore it later.").foregroundStyle(.secondary) }
+            } else { Text(request.action == .rename ? "Review the files and references affected before applying this rename." : "Checking the folder contents…").foregroundStyle(.secondary) }
             if let issue { Text(issue).macFont(.caption).foregroundStyle(.red) }
             HStack {
                 if busy { ProgressView().controlSize(.small) }
@@ -38,6 +38,7 @@ struct MacFolderReview: View {
                 } else { Button("Review changes") { Task { await prepare() } }.keyboardShortcut(.defaultAction).disabled(busy || request.action == .rename && destination == request.folder) }
             }
         }.padding(24).frame(width: 520).onAppear { destination = request.folder }
+        .task { if request.action == .trash { await prepare() } }
     }
     private func prepare() async {
         busy = true; defer { busy = false }; issue = nil

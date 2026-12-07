@@ -74,8 +74,7 @@ struct MacRelationEditor: View {
     @State private var unresolved = Set<String>()
     @State private var query = ""
     @State private var issue: String?
-    @State private var plan: NativeRelationPlan?
-    @State private var review = false
+    @State private var saving = false
     @Environment(\.dismiss) private var dismiss
     var definition: NativePropertyDefinition? { try? snapshot?.definition() }
     var body: some View {
@@ -92,22 +91,22 @@ struct MacRelationEditor: View {
             }
             if !unresolved.isEmpty { Text("Unresolved links are retained: " + unresolved.sorted().joined(separator: ", ")).macFont(.caption).foregroundStyle(.secondary) }
             if let issue { Text(issue).macFont(.caption).foregroundStyle(.red) }
-            HStack { Spacer(); Button("Cancel") { dismiss() }; Button("Review changes") {
-                do { plan = try snapshot?.plan(selected: selected, unresolved: unresolved); review = plan != nil }
-                catch { issue = error.localizedDescription }
-            }.disabled(snapshot == nil) }
+            HStack { if saving { ProgressView().controlSize(.small) }; Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); Button("Save") { Task { await save() } }.keyboardShortcut(.defaultAction).disabled(snapshot == nil || saving) }
         }.padding(22).frame(width: 540, height: 540).task {
             guard let io = store.io, let path = path ?? store.selection else { return }
             workspaceID = store.workspaceID
             do { let value = try await io.relationSnapshot(notePath: path, name: name); snapshot = value; let current = try value.selection(); selected = current.paths; unresolved = Set(current.unresolved) }
             catch { issue = error.localizedDescription }
-        }.confirmationDialog("Save paired links?", isPresented: $review) {
-            Button("Save paired links") { Task {
-                guard let io = store.io, let plan, workspaceID == store.workspaceID, await store.save(), workspaceID == store.workspaceID else { issue = "The vault changed. Reopen this relation."; return }
-                do { store.apply(try await io.applyRelation(plan)); await store.reloadCurrent(); dismiss() }
-                catch { issue = error.localizedDescription }
-            } }
-        } message: { Text("Updates these notes:\n" + (plan?.changedNotes.joined(separator: "\n") ?? "")) }
+        }
+    }
+    /// Applies the selection immediately; both sides of the relation are written together.
+    private func save() async {
+        saving = true; defer { saving = false }; issue = nil
+        do {
+            guard let plan = try snapshot?.plan(selected: selected, unresolved: unresolved) else { return }
+            guard let io = store.io, workspaceID == store.workspaceID, await store.save(), workspaceID == store.workspaceID else { issue = "The vault changed. Reopen this relation."; return }
+            store.apply(try await io.applyRelation(plan)); await store.reloadCurrent(); dismiss()
+        } catch { issue = error.localizedDescription }
     }
 }
 
