@@ -537,6 +537,14 @@ internal sealed partial class EditBox
             // the text size; RichEdit needs the face named.
             format.Name = family == FontFamily.XamlAutoFontFamily.Source ? AutoFace(Control.FontSize) : family;
             format.Hidden = FormatEffect.Off;
+            // A key typed at the start of the text (or into an empty block) takes
+            // the default format, drawn until the next restyle: name the face there too.
+            var defaults = document.GetDefaultCharacterFormat();
+            if (!string.Equals(defaults.Name, format.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                defaults.Name = format.Name;
+                document.SetDefaultCharacterFormat(defaults);
+            }
             // A new font size reaches the document's default format but not text
             // already in it (a paragraph becoming a heading while typed).
             var size = document.GetDefaultCharacterFormat().Size;
@@ -564,6 +572,16 @@ internal sealed partial class EditBox
         }
         finally
         {
+            // The caret's own format (what the next key takes) keeps the face it was
+            // loaded with; it takes the face of the text before it, as typing would.
+            var selection = document.Selection;
+            if (selection.Length == 0)
+            {
+                var at = Math.Clamp(selection.StartPosition, 0, length);
+                var name = at > 0 ? document.GetRange(at - 1, at).CharacterFormat.Name
+                    : family == FontFamily.XamlAutoFontFamily.Source ? AutoFace(Control.FontSize) : family;
+                if (!string.IsNullOrEmpty(name) && !string.Equals(selection.CharacterFormat.Name, name, StringComparison.OrdinalIgnoreCase)) selection.CharacterFormat.Name = name;
+            }
             document.ApplyDisplayUpdates();
             _updating = false;
             FitHeight();

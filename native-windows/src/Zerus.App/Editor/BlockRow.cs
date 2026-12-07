@@ -1114,7 +1114,7 @@ internal sealed partial class BlockRow : Grid
 
     /// <summary>Test hook: the text box's font size and RichEdit's (points), and the box's height.</summary>
     internal string EditMetricsForTest => _textBox is { } box
-        ? $"font {box.Control.FontSize} rich {box.Control.Document.GetRange(0, 1).CharacterFormat.Size} {box.Control.Document.GetRange(0, 1).CharacterFormat.Name} family {box.Control.FontFamily.Source} box {box.Control.ActualHeight} margin {box.Control.Margin.Top},{box.Control.Margin.Bottom} shift {(box.Control.RenderTransform as TranslateTransform)?.Y} display {_display.ActualHeight} opacity {box.Control.Opacity}"
+        ? $"font {box.Control.FontSize} rich {box.Control.Document.GetRange(0, 1).CharacterFormat.Size} {box.Control.Document.GetRange(0, 1).CharacterFormat.Name} default {box.Control.Document.GetDefaultCharacterFormat().Name} family {box.Control.FontFamily.Source} box {box.Control.ActualHeight} margin {box.Control.Margin.Top},{box.Control.Margin.Bottom} shift {(box.Control.RenderTransform as TranslateTransform)?.Y} display {_display.ActualHeight} opacity {box.Control.Opacity}"
         : string.Empty;
 
     /// <summary>Test hook: the tops of the text's lines (row coordinates), from
