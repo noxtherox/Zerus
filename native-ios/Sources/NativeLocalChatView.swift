@@ -13,7 +13,7 @@ struct NativeLocalChatView: View {
     let library: () -> Void
     let settings: () -> Void
     @State private var work: Task<Void, Never>?
-    @State private var choices: [UUID: (hits: [LocalAISearchHit], instruction: String)] = [:]
+    @State private var proposals: [UUID: [LocalAIProposal]] = [:]
     @State private var createRequest: NativeLocalAIRequest?
     @State private var history = false
     @FocusState private var focused: Bool
@@ -51,7 +51,7 @@ struct NativeLocalChatView: View {
                 ToolbarItem(placement: .topBarLeading) { NativeLibraryButton(action: library) }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("New conversation", systemImage: "square.and.pencil") { work?.cancel(); choices = [:]; chat.clear() }
+                        Button("New conversation", systemImage: "square.and.pencil") { work?.cancel(); proposals = [:]; chat.clear() }
                             .disabled(chat.running || chat.messages.isEmpty).accessibilityIdentifier("localChat.new")
                         Button("Previous conversations", systemImage: "clock") { history = true }.disabled(chat.archives.isEmpty || chat.running)
                         Section { Button("On-device AI settings", systemImage: "gearshape", action: settings) }
@@ -99,15 +99,12 @@ struct NativeLocalChatView: View {
             } else {
                 Text((try? AttributedString(markdown: message.content, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(message.content))
                     .textSelection(.enabled).lineSpacing(5).tint(Accent.color).frame(maxWidth: .infinity, alignment: .leading)
-                if let choice = choices[message.id] {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(choice.hits, id: \.path) { hit in
-                            Button { edit(hit.path, instruction: choice.instruction) } label: { Label("Change “\(hit.title)”", systemImage: "doc.text") }
-                        }
-                        Button { createRequest = NativeLocalAIRequest(kind: .create, path: nil, markdown: "", content: "", selection: nil, instruction: choice.instruction, autoRun: true) } label: {
-                            Label("Create a new note instead", systemImage: "square.and.pencil")
-                        }
-                    }.buttonStyle(.bordered).font(.subheadline)
+                ForEach(Binding(get: { proposals[message.id] ?? [] }, set: { proposals[message.id] = $0 })) { $proposal in
+                    NativeLocalAIProposalCard(proposal: $proposal, open: { path in _ = handle(URL(string: LocalAIChat.link(path))!) }, record: { line in
+                        guard !chat.running else { return }
+                        chat.updateAgentTurn(message.id, content: message.content + "\n\n" + line)
+                        chat.finishAgentTurn(message.id, fallback: "")
+                    })
                 }
                 if message.role == "assistant" {
                     HStack(spacing: 16) {
@@ -149,7 +146,7 @@ struct NativeLocalChatView: View {
         NavigationStack {
             List(chat.archives) { archive in
                 Button {
-                    if chat.open(archive) { choices = [:]; history = false }
+                    if chat.open(archive) { proposals = [:]; history = false }
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(archive.title).lineLimit(2)
@@ -182,44 +179,19 @@ struct NativeLocalChatView: View {
         focused = false
         status = "Searching your notes…"
         work = Task {
-            let outcome = await LocalAIAsk.respond(text, previous: Array(previous.suffix(2)), vault: vault) { status = $0 }
+            let reply = await LocalAIChat.respond(text, history: Array(previous.suffix(2)), vault: vault, currentPath: nil) { status = $0 }
             if Task.isCancelled { chat.finishAgentTurn(id, fallback: "Stopped."); return }
-            switch outcome {
-            case .answer(let answer, let titles):
-                var reply = answer.answer
-                if answer.found, !answer.verified { reply += "\n\n_Check the cited notes: some quoted text wasn't found verbatim._" }
-                if !answer.sources.isEmpty {
-                    reply += "\n\nSources: " + answer.sources.map { "[\(Self.escape(titles[$0] ?? $0))](\(Self.link($0)))" }.joined(separator: " · ")
-                }
-                chat.updateAgentTurn(id, content: reply)
-            case .summary(let text, let path, let title):
-                chat.updateAgentTurn(id, content: text + "\n\nSource: [\(Self.escape(title))](\(Self.link(path)))")
-            case .chooseNote(let hits, let instruction):
-                let names = hits.map { "[\(Self.escape($0.title))](\(Self.link($0.path)))" }.joined(separator: " · ")
-                chat.updateAgentTurn(id, content: hits.isEmpty ? "Which note should change? Open it and use ⋯ → On-device AI → Edit Note." : "Which note should change? " + names)
-                choices[id] = (hits, instruction)
-            case .failed(let message):
-                chat.updateAgentTurn(id, content: message)
-            }
+            chat.updateAgentTurn(id, content: reply.markdown)
+            if !reply.proposals.isEmpty { proposals[id] = reply.proposals }
             chat.finishAgentTurn(id, fallback: "No answer.")
         }
     }
 
     // MARK: Links
 
-    static let scheme = "zerus-local-note"
-
-    static func link(_ path: String) -> String {
-        var components = URLComponents()
-        components.scheme = scheme
-        components.host = "open"
-        components.queryItems = [URLQueryItem(name: "path", value: path)]
-        return components.url?.absoluteString ?? ""
-    }
-
-    static func escape(_ title: String) -> String {
-        title.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
-    }
+    static let scheme = LocalAIChat.scheme
+    static func link(_ path: String) -> String { LocalAIChat.link(path) }
+    static func escape(_ title: String) -> String { LocalAIChat.escape(title) }
 
     /// Message text without link targets (for copy and "Save as note").
     static func plain(_ markdown: String) -> String {

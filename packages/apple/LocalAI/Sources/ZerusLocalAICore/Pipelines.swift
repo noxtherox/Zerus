@@ -116,7 +116,13 @@ public struct LocalAIPipelines: Sendable {
         let ids = Self.uniqueIDs(sources.map(\.id))
         let context = zip(ids, sources).map { "<note id=\"\($0)\">\n\($1.content)\n</note>" }.joined(separator: "\n\n")
         let user = "\(context)\n\nQuestion: \(question)\nAnswer in \(LocalAILanguage.name(language))."
-        let out = try await json(system: LocalAIPrompts.ask, user: user, schema: LocalAISchemas.ask(ids: ids), maxTokens: 700)
+        let out: [String: Any]
+        do {
+            out = try await json(system: LocalAIPrompts.ask, user: user, schema: LocalAISchemas.ask(ids: ids), maxTokens: 700)
+        } catch LocalAIPipelineError.invalidOutput where sources.count > 1 {
+            // Usually a runaway quote: retry on the best two notes.
+            return try await ask(question, sources: Array(sources.prefix(2)), language: language)
+        }
         let found = out["found"] as? Bool ?? false
         let evidence = (out["evidence"] as? [String] ?? []).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         let byID = Dictionary(uniqueKeysWithValues: zip(ids, sources.map(\.path)))
@@ -179,9 +185,9 @@ public struct LocalAIPipelines: Sendable {
         var lastReason = ""
         for attempt in 0 ..< 2 {
             let out = try await json(system: LocalAIPrompts.findReplace, user: user, schema: LocalAISchemas.findReplace, maxTokens: 600)
-            let edits = (out["edits"] as? [[String: Any]] ?? []).map {
+            let edits = Self.droppingUnrequestedUnticks((out["edits"] as? [[String: Any]] ?? []).map {
                 LocalAIFindReplace(find: $0["find"] as? String ?? "", replace: $0["replace"] as? String ?? "")
-            }
+            }, instruction: instruction)
             switch Self.applyFindReplace(note, edits) {
             case .success(let result) where result != note:
                 return LocalAIEditResult(edits: edits, result: result)
@@ -195,6 +201,20 @@ public struct LocalAIPipelines: Sendable {
             }
         }
         throw LocalAIPipelineError.editNotApplicable(lastReason)
+    }
+
+    /// Small models sometimes untick a finished task while ticking another;
+    /// an edit that only reopens tasks is dropped unless asked for.
+    static func droppingUnrequestedUnticks(_ edits: [LocalAIFindReplace], instruction: String) -> [LocalAIFindReplace] {
+        let text = LocalAIText.normalize(instruction)
+        let reopen = ["untick", "uncheck", "not done", "undone", "reopen", "unmark", "undo", "desmarc", "por fazer", "nao feit", "pendente",
+                      "decoch", "nicht erledigt", "riapri", "no hecho", "pendiente"]
+        if reopen.contains(where: { text.contains($0) }) { return edits }
+        let kept = edits.filter { edit in
+            let unticked = edit.find.replacingOccurrences(of: "[x]", with: "[ ]").replacingOccurrences(of: "[X]", with: "[ ]")
+            return !(edit.find != unticked && edit.replace == unticked)
+        }
+        return kept.isEmpty ? edits : kept
     }
 
     public struct FindReplaceFailure: Error, Equatable { public let reason: String }
@@ -223,6 +243,50 @@ public struct LocalAIPipelines: Sendable {
         let body = out["body"] as? String ?? ""
         guard !title.isEmpty || !body.isEmpty else { throw LocalAIPipelineError.emptyResult }
         return (title, body)
+    }
+
+    /// A new note written from several notes (ids as in Ask).
+    public func create(instruction: String, references: [LocalAIAskSource], language: String) async throws -> (title: String, body: String) {
+        let ids = Self.uniqueIDs(references.map(\.id))
+        let context = zip(ids, references).map { "<note id=\"\($0)\">\n\($1.content)\n</note>" }.joined(separator: "\n\n")
+        let user = (context.isEmpty ? "" : "Instruction: \(instruction)\n\n\(context)\n\n") + "Instruction: \(instruction)\nWrite the note in \(LocalAILanguage.name(language))."
+        let out = try await json(system: LocalAIPrompts.createFromNotes, user: user, schema: LocalAISchemas.create, maxTokens: 1200)
+        let title = (out["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = out["body"] as? String ?? ""
+        guard !title.isEmpty || !body.isEmpty else { throw LocalAIPipelineError.emptyResult }
+        return (title, body)
+    }
+
+    public enum UpdateKind: String, Sendable { case change, add, properties }
+
+    public func updateKind(_ instruction: String, title: String) async throws -> UpdateKind {
+        let out = try await json(system: LocalAIPrompts.updateKind, user: "Note: \(title)\nChange: \(instruction)", schema: LocalAISchemas.updateKind, maxTokens: 30)
+        return (out["kind"] as? String).flatMap(UpdateKind.init(rawValue:)) ?? .change
+    }
+
+    /// Paths of the candidates that match `description`, best first.
+    public func selectNotes(_ description: String, candidates: [LocalAINote]) async throws -> [String] {
+        let ids = Self.uniqueIDs(candidates.map { Self.shortID($0.title) })
+        let list = zip(ids, candidates).map { id, note in
+            let opening = note.parts.body.split(separator: "\n").filter { !$0.hasPrefix("#") && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                .prefix(2).joined(separator: " ").prefix(160)
+            let tags = LocalAIFrontmatter.properties(note.content)["tags"].map { value -> String in
+                switch value { case .list(let l): l.joined(separator: ", "); case .text(let t): t }
+            } ?? ""
+            return "- id \"\(id)\": \(note.title)" + (tags.isEmpty ? "" : " [tags: \(tags)]") + " — \(opening)"
+        }.joined(separator: "\n")
+        let out = try await json(system: LocalAIPrompts.selectNotes, user: "Candidates:\n\(list)\n\nThe user wants: \(description)",
+                                 schema: LocalAISchemas.selectNotes(ids: ids), maxTokens: 120)
+        let byID = Dictionary(uniqueKeysWithValues: zip(ids, candidates.map(\.path)))
+        var paths: [String] = []
+        for id in out["ids"] as? [String] ?? [] { if let p = byID[id], !paths.contains(p) { paths.append(p) } }
+        return paths
+    }
+
+    static func shortID(_ title: String) -> String {
+        let folded = title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        let words = folded.split { !$0.isLetter && !$0.isNumber }.prefix(4)
+        return words.isEmpty ? "note" : words.joined(separator: "-")
     }
 
     /// Property (frontmatter) changes as operations; the app writes them with
@@ -257,7 +321,7 @@ public struct LocalAIPipelines: Sendable {
 
     // MARK: Helpers
 
-    private func json(system: String, user: String, schema: String, maxTokens: Int) async throws -> [String: Any] {
+    func json(system: String, user: String, schema: String, maxTokens: Int) async throws -> [String: Any] {
         let raw: String
         do {
             raw = try await model.generateJSON(system: system, user: user, schema: schema, maxTokens: maxTokens)

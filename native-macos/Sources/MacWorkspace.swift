@@ -137,6 +137,9 @@ final class MacWorkspace {
     private(set) var preparingToClose = false
     var globalQuery = ""
     var showChat = false
+    /// The on-device Ask panel beside the note, and a question waiting for it.
+    var showLocalChat = false
+    var localChatQuestion: String?
     var missingNoteLink: MacMissingNoteLink?
     private(set) var editorFocusRequest: UUID?
     var headingRequest: MacHeadingRequest?

@@ -325,116 +325,6 @@ extension MacWorkspace {
     }
 }
 
-// MARK: - Ask
-
-/// "Ask" from global search: answers from the notes with citations, a few
-/// follow-ups, nothing persisted. Edit requests ask which note to change.
-struct MacLocalAskView: View {
-    let workspace: MacWorkspace
-    let question: String
-    /// Opens a note (closes search).
-    let open: (String) -> Void
-    /// Hands an edit or new-note request to the workspace window.
-    let handOff: (MacLocalAIRequest.Kind, String, String?) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var turns: [Turn] = []
-    @State private var followUp = ""
-    @State private var work: Task<Void, Never>?
-
-    struct Turn: Identifiable {
-        let id = UUID()
-        let question: String
-        var state: State = .thinking("Searching your notes…")
-        enum State {
-            case thinking(String)
-            case answer(LocalAIAnswer, titles: [String: String])
-            case summary(String, path: String, title: String)
-            case chooseNote([LocalAISearchHit], instruction: String)
-            case failed(String)
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Ask your notes", systemImage: "sparkles").macFont(.title3.bold())
-                Spacer()
-                Text("Answers come only from your notes, on this Mac").macFont(.caption).foregroundStyle(.secondary)
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) { ForEach(turns) { turn in view(turn) } }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(minHeight: 200, maxHeight: 460)
-            HStack {
-                TextField("Ask a follow-up", text: $followUp).textFieldStyle(.roundedBorder).onSubmit(askFollowUp)
-                    .disabled(busy || turns.count >= 6)
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-        }
-        .padding(20).frame(width: 640)
-        .onAppear { if turns.isEmpty { start(question) } }
-        .onDisappear { work?.cancel() }
-    }
-
-    private var busy: Bool { if case .thinking = turns.last?.state { true } else { false } }
-
-    @ViewBuilder private func view(_ turn: Turn) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(turn.question).macFont(.headline)
-            switch turn.state {
-            case .thinking(let message):
-                HStack { ProgressView().controlSize(.small); Text(message).foregroundStyle(.secondary) }
-            case .answer(let answer, let titles):
-                Text(answer.answer).textSelection(.enabled)
-                if answer.found, !answer.verified {
-                    Label("Check the cited notes: some quoted text wasn't found verbatim.", systemImage: "exclamationmark.triangle").macFont(.caption).foregroundStyle(.orange)
-                }
-                if !answer.sources.isEmpty {
-                    HStack { ForEach(answer.sources, id: \.self) { path in Button(titles[path] ?? path) { open(path) }.controlSize(.small) } }
-                }
-            case .summary(let text, let path, let title):
-                Text(text).textSelection(.enabled)
-                Button(title) { open(path) }.controlSize(.small)
-            case .chooseNote(let hits, let instruction):
-                Text("Which note should change?").foregroundStyle(.secondary)
-                ForEach(hits, id: \.path) { hit in
-                    Button { handOff(.edit, instruction, hit.path) } label: { Label(hit.title, systemImage: "doc.text") }
-                }
-                Button { handOff(.create, instruction, nil) } label: { Label("Create a new note instead", systemImage: "square.and.pencil") }
-            case .failed(let message):
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-            }
-        }
-    }
-
-    private func askFollowUp() {
-        let text = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !busy else { return }
-        followUp = ""
-        start(text)
-    }
-
-    private func start(_ text: String) {
-        let previous = turns.compactMap { turn -> String? in
-            if case .answer(let answer, _) = turn.state { return "Q: \(turn.question)\nA: \(answer.answer)" }
-            return nil
-        }.suffix(2)
-        turns.append(Turn(question: text))
-        let index = turns.count - 1
-        work = Task {
-            let outcome = await LocalAIAsk.respond(text, previous: Array(previous), vault: workspace) { message in
-                if turns.indices.contains(index) { turns[index].state = .thinking(message) }
-            }
-            guard !Task.isCancelled, turns.indices.contains(index) else { return }
-            switch outcome {
-            case .answer(let answer, let titles): turns[index].state = .answer(answer, titles: titles)
-            case .summary(let text, let path, let title): turns[index].state = .summary(text, path: path, title: title)
-            case .chooseNote(let hits, let instruction): turns[index].state = .chooseNote(hits, instruction: instruction)
-            case .failed(let message): turns[index].state = .failed(message)
-            }
-        }
-    }
-}
-
 // MARK: - Workspace hooks
 
 /// Toolbar menu with the on-device AI actions for the open note.
@@ -447,7 +337,7 @@ struct MacLocalAIMenu: View {
         Menu {
             if ai.canGenerate {
                 Section {
-                    Button("Ask Your Notes…", systemImage: "magnifyingglass") { store.showSearch = true }
+                    Button(store.showLocalChat ? "Hide Ask Panel" : "Ask Your Notes…", systemImage: "bubble.left.and.text.bubble.right") { store.showLocalChat.toggle() }
                 }
                 if store.current != nil {
                     Section {
