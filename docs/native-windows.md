@@ -358,7 +358,9 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   keys move between blocks at the edges; Up/Down keep the caret's x (the
   goal column) like lines of one text view; Home/End stay in the block and
   never scroll the note (RichEdit doesn't always mark them handled), and
-  Ctrl+Home/End go to the note's first and last text (the Mac's Cmd+Up/Down).
+  Ctrl+Home/End go to the note's first and last text (the Mac's Cmd+Up/Down),
+  scrolled in the same frame; the first text is always shown with the space
+  above it (the top of the note).
   Enter at the start of a line opens a paragraph above and keeps the caret
   with the text, as a newline does on the Mac. An edit that moves the caret's
   block out of view (Enter, a heading typed, a wrapped line) scrolls in the

@@ -611,6 +611,7 @@ public sealed partial class NoteEditor : UserControl
             var i = end ? Blocks.Count - 1 - step : step;
             if (!Blocks[i].IsEditable || RowAt(i) is not { } row) continue;
             row.BeginEdit(end ? int.MaxValue : 0);
+            KeepInView(row);
             return;
         }
     }
@@ -664,8 +665,21 @@ public sealed partial class NoteEditor : UserControl
         var top = row.TransformToVisual(_scroller).TransformPoint(default).Y;
         var bottom = top + row.ActualHeight;
         var shift = bottom > _scroller.ViewportHeight ? Math.Min(bottom - _scroller.ViewportHeight, top) : top < 0 ? top : 0;
+        // The note's first text shows the space above it too (the top of the note).
+        if (shift < 0 && IsFirstText(row)) shift = -_scroller.VerticalOffset;
         if (Math.Abs(shift) < 0.5) return;
         _scroller.ChangeView(null, Math.Max(0, _scroller.VerticalOffset + shift), null, disableAnimation: true);
+    }
+
+    /// <summary>Whether no editable block comes before the row.</summary>
+    private bool IsFirstText(BlockRow row)
+    {
+        var index = IndexOf(row);
+        for (var i = 0; i < index; i++)
+        {
+            if (Blocks[i].IsEditable) return false;
+        }
+        return index >= 0;
     }
 
     /// <summary>A text box asks to be brought into view for an area taller than
@@ -677,6 +691,13 @@ public sealed partial class NoteEditor : UserControl
     {
         if (e.TargetElement is not RichEditBox box || box.ActualHeight <= 0) return;
         var rect = e.TargetRect;
+        // The note's first text is shown with the space above it, as KeepInView does.
+        if (EditingRow is { } editing && IsFirstText(editing) && _scroller.Content is UIElement content)
+        {
+            var above = box.TransformToVisual(content).TransformPoint(default).Y;
+            e.TargetRect = new Windows.Foundation.Rect(rect.X, -above, rect.Width, above + Math.Min(rect.Bottom, box.ActualHeight));
+            return;
+        }
         if (rect.Bottom <= box.ActualHeight + 0.5) return;
         var top = Math.Min(Math.Max(0, rect.Top), box.ActualHeight);
         e.TargetRect = new Windows.Foundation.Rect(rect.X, top, rect.Width, Math.Max(0, box.ActualHeight - top));
