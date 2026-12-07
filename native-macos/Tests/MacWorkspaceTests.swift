@@ -45,6 +45,16 @@ final class MacWorkspaceTests: XCTestCase {
             await store.historyStep(-1)
             XCTAssertEqual(store.activeTab, .note("C.md"))
             XCTAssertTrue(store.tabs.contains(.note("B.md")), "Back navigation preserves open tabs")
+            await store.closeTab(.note("C.md"))
+            let remaining = store.tabs.count
+            XCTAssertEqual(store.activeTab, .note("B.md"))
+            await store.historyStep(-1)
+            XCTAssertEqual(store.activeTab, .note("C.md"))
+            XCTAssertEqual(store.tabs.count, remaining, "Back to a closed note reuses the current tab")
+            XCTAssertFalse(store.tabs.contains(.note("B.md")))
+            await store.historyStep(1)
+            XCTAssertEqual(store.activeTab, .note("B.md"))
+            XCTAssertEqual(store.tabs.count, remaining, "Forward also reuses the current tab")
         }
     }
 
