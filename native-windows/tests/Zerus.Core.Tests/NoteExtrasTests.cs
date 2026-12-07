@@ -128,6 +128,9 @@ public sealed class NoteExtrasTests : IDisposable
         Assert.Null(MarkdownTable.Parse("| a |\n| b |\n"));
         var sheet = MarkdownTable.Spreadsheet("A\tB\n1\t\"x\ty\"\n")!;
         Assert.Equal([["A", "B"], ["1", "x\ty"]], sheet.Rows);
+        Assert.Null(MarkdownTable.Spreadsheet("Instructions\n\n# Prompt\n\tIndented step\nTranslate this.\n", requireTabbedRows: true));
+        Assert.Null(MarkdownTable.Spreadsheet("A\t\"Unclosed\nB\tC", requireTabbedRows: true));
+        Assert.NotNull(MarkdownTable.Spreadsheet("A\tB\n1\t2", requireTabbedRows: true));
     }
 
     [Fact]

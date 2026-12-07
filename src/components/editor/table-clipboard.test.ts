@@ -19,5 +19,7 @@ describe("spreadsheet paste", () => {
   });
   it("does not interpret plain text as a table", () => {
     expect(parseSpreadsheet("hello\nworld")).toBeNull();
+    expect(parseSpreadsheet("Instructions\n\n# Prompt\n\tIndented step\nTranslate this.\n")).toBeNull();
+    expect(parseSpreadsheet('A\t"Unclosed\nB\tC')).toBeNull();
   });
 });

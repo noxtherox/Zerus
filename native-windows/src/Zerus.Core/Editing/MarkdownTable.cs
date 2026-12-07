@@ -314,8 +314,11 @@ public sealed partial class MarkdownTable
     /// Markdown escaped and a line break inside a cell written as <c>&lt;br&gt;</c>
     /// (MacTableClipboard.spreadsheet over MacMarkdown.tableCellMarkdown); null
     /// when not tabular. An unfinished quoted cell throws a
-    /// <see cref="NoteOperationException"/> with the Mac's message.</summary>
-    public static MarkdownTable? Spreadsheet(string source)
+    /// <see cref="NoteOperationException"/> with the Mac's message. With
+    /// <paramref name="requireTabbedRows"/> (automatic paste detection), text is
+    /// only tabular when every row has a tab, so prose with a stray tab stays
+    /// text, and an unfinished quote returns null instead of throwing.</summary>
+    public static MarkdownTable? Spreadsheet(string source, bool requireTabbedRows = false)
     {
         if (!source.Contains('\t', StringComparison.Ordinal)) return null;
         var text = source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
@@ -357,12 +360,17 @@ public sealed partial class MarkdownTable
                 cell.Append(c);
             }
         }
-        if (quoted) throw new NoteOperationException(UnfinishedQuotedCell);
+        if (quoted)
+        {
+            if (requireTabbedRows) return null;
+            throw new NoteOperationException(UnfinishedQuotedCell);
+        }
         if (cell.Length > 0 || row.Count > 0 || !text.EndsWith('\n'))
         {
             FinishCell();
             rows.Add(row);
         }
+        if (requireTabbedRows && rows.Any(r => r.Count < 2)) return null;
         var columns = rows.Count == 0 ? 0 : rows.Max(r => r.Count);
         if (columns == 0) return null;
         return new MarkdownTable(rows.Select(r => r.Concat(Enumerable.Repeat(string.Empty, columns - r.Count))));

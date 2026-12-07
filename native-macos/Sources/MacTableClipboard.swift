@@ -2,6 +2,8 @@ import AppKit
 
 /// Spreadsheet transport is plain cell text; the Zerus fragment retains inline Markdown.
 @MainActor enum MacTableClipboard {
+    /// Explicit tabular pasteboard data is always a grid. Plain text becomes one only when
+    /// every row has a tab, so prose with a stray tab (e.g. from a web textarea) stays text.
     static func spreadsheet(_ text: String, explicit: Bool = false) throws -> MarkdownTable? {
         guard explicit || text.contains("\t") else { return nil }
         guard text.utf8.count <= NativeClipboardFragment.limit else { throw VaultFailure(message: "Copy a spreadsheet selection smaller than 50 MB.") }
@@ -24,8 +26,12 @@ import AppKit
             } else { cell.append(character) }
             index += 1
         }
-        guard !quoted else { throw VaultFailure(message: "The spreadsheet selection has an unfinished quoted cell. Copy it again or use Paste and Match Style.") }
+        guard !quoted else {
+            if !explicit { return nil }
+            throw VaultFailure(message: "The spreadsheet selection has an unfinished quoted cell. Copy it again or use Paste and Match Style.")
+        }
         if !cell.isEmpty || !row.isEmpty || input.last != "\n" { try finishCell(); rows.append(row) }
+        guard explicit || rows.allSatisfy({ $0.count > 1 }) else { return nil }
         let columns = rows.map(\.count).max() ?? 0
         guard columns > 0, columns * rows.count <= 10_000 else { throw VaultFailure(message: "Paste at most 10,000 spreadsheet cells at a time.") }
         return MarkdownTable(rows: rows.map { $0 + Array(repeating: "", count: columns - $0.count) })

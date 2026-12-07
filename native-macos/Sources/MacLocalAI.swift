@@ -33,10 +33,32 @@ extension MacWorkspace: LocalAIVaultWriter {
     }
 }
 
-/// Mac windows' open AI action sheets, keyed by workspace.
+/// Mac windows' AI actions, keyed by workspace. A job outlives its sheet so
+/// the user can keep working while the model runs.
 @MainActor @Observable final class MacLocalAIPresentation {
     static let shared = MacLocalAIPresentation()
-    var requests: [UUID: MacLocalAIRequest] = [:]
+    private(set) var jobs: [UUID: MacLocalAIJob] = [:]
+    private var visible: Set<UUID> = []
+
+    /// Replaces the window's action with `request` and shows it.
+    func start(_ request: MacLocalAIRequest, in workspace: UUID) {
+        jobs[workspace]?.cancel()
+        let job = MacLocalAIJob(request)
+        jobs[workspace] = job
+        visible.insert(workspace)
+        if request.kind == .summarize || request.autoRun { job.run() }
+    }
+
+    func visibleJob(_ workspace: UUID) -> MacLocalAIJob? { visible.contains(workspace) ? jobs[workspace] : nil }
+    func show(_ workspace: UUID) { if jobs[workspace] != nil { visible.insert(workspace) } }
+    func hide(_ workspace: UUID) { visible.remove(workspace) }
+
+    /// Ends the window's action: cancels the model and forgets the result.
+    func finish(_ workspace: UUID) {
+        jobs[workspace]?.cancel()
+        jobs[workspace] = nil
+        visible.remove(workspace)
+    }
 }
 
 /// Keeps the current vault's index in step with its notes (debounced).

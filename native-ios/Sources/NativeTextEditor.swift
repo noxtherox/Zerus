@@ -594,7 +594,7 @@ final class ZerusTextView: AdaptiveTextView {
         if let onHTMLPaste, let html = payload.html { onHTMLPaste(html, NativeClipboard.htmlAttachments(payload)); return }
         if let string = payload.text {
             if let onCodePaste, onCodePaste(string) { return }
-            if let onSpreadsheetPaste, MarkdownTable.spreadsheet(string) != nil { onSpreadsheetPaste(string); return }
+            if let onSpreadsheetPaste, MarkdownTable.spreadsheet(string, requiringTabbedRows: true) != nil { onSpreadsheetPaste(string); return }
         }
         if let onRichPaste {
             for (data, format) in [(payload.rtfd, NSAttributedString.DocumentType.rtfd), (payload.rtf, .rtf)] {

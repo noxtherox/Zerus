@@ -235,7 +235,7 @@ struct MacWorkspaceView: View {
                     if CloudAIFeature.enabled {
                         Button { store.showChat = true } label: { Label("AI", systemImage: "sparkles").labelStyle(.titleAndIcon).padding(.horizontal, 6) }.foregroundStyle(macAccent).disabled(store.root == nil || store.busy).help("AI chat")
                     } else {
-                        MacLocalAIMenu(store: store, settings: $settings)
+                        MacLocalAIMenu(store: store, settings: $settings, accent: macAccent)
                     }
                     if let note = store.current {
                         Menu { noteActions(note).labelStyle(.titleAndIcon) } label: { Image(systemName: "ellipsis") }.menuIndicator(.hidden).disabled(store.busy).help("Note actions").accessibilityLabel("Note actions")
