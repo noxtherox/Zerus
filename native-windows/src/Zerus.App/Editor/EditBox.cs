@@ -584,10 +584,15 @@ internal sealed partial class EditBox
             if (_rich && _shown.Styles[0].HasFlag(InlineStyle.Code)) face = "Cascadia Mono";
             if (!string.Equals(first.Name, face, StringComparison.OrdinalIgnoreCase)) return false;
             if (!_rich) return true;
+            // Text typed but not handled yet (TextChanged comes after the frame)
+            // moves what follows the caret by its length.
+            var typed = DocumentText().Length - _display.Length;
+            var caret = Control.Document.Selection.StartPosition - Math.Max(0, typed);
             for (var index = 0; index < _display.Length; index++)
             {
                 if (!_shown.Styles[index].HasFlag(InlineStyle.Bold)) continue;
-                return Control.Document.GetRange(index, index + 1).CharacterFormat.Weight == FontWeights.SemiBold.Weight;
+                var at = index >= caret ? index + typed : index;
+                return Control.Document.GetRange(at, at + 1).CharacterFormat.Weight == FontWeights.SemiBold.Weight;
             }
             return true;
         }
