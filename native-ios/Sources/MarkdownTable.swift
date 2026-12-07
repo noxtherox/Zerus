@@ -151,7 +151,9 @@ struct MarkdownTable: Equatable {
     }
 
     /// Spreadsheet values are plain text. Escape Markdown before writing GFM.
-    static func spreadsheet(_ source: String) -> MarkdownTable? {
+    /// `requiringTabbedRows` guards automatic paste detection: prose with a stray tab
+    /// (e.g. copied from a web textarea) stays text unless every row has a tab.
+    static func spreadsheet(_ source: String, requiringTabbedRows: Bool = false) -> MarkdownTable? {
         guard source.contains("\t") else { return nil }
         let source = Array(source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n"))
         var rows: [[String]] = [], row: [String] = [], cell = "", quoted = false, index = 0
@@ -171,6 +173,7 @@ struct MarkdownTable: Equatable {
         }
         guard !quoted else { return nil }
         if !cell.isEmpty || !row.isEmpty || source.last != "\n" { finishCell(); rows.append(row) }
+        guard !requiringTabbedRows || rows.allSatisfy({ $0.count > 1 }) else { return nil }
         let columns = rows.map(\.count).max() ?? 0
         guard columns > 0 else { return nil }
         rows = rows.map { $0 + Array(repeating: "", count: columns - $0.count) }

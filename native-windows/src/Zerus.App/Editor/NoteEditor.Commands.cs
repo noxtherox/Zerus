@@ -402,7 +402,7 @@ public sealed partial class NoteEditor
             {
                 var text = await content.GetTextAsync();
                 cancel.ThrowIfCancellationRequested();
-                if (!matchStyle && text.Contains('\t', StringComparison.Ordinal) && MarkdownTable.Spreadsheet(text) is { Columns: > 1 } table)
+                if (!matchStyle && text.Contains('\t', StringComparison.Ordinal) && MarkdownTable.Spreadsheet(text, requireTabbedRows: true) is { Columns: > 1 } table)
                 {
                     if (!ReferenceEquals(session, _session) || IndexOf(row) < 0) return;
                     if ((long)table.Rows.Count * table.Columns > MarkdownTable.PasteCellLimit)

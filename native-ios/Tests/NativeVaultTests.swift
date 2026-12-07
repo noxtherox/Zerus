@@ -473,6 +473,8 @@ final class NativeVaultTests: XCTestCase {
         XCTAssertEqual(spreadsheet.rows, [["Name", "Value"], ["A\tB", "\\*\\*literal\\*\\* next \"quote\" | pipe"]])
         XCTAssertEqual(spreadsheet.markdown, "| Name | Value |\n| --- | --- |\n| A\tB | \\*\\*literal\\*\\* next \"quote\" \\| pipe |")
         XCTAssertNil(MarkdownTable.spreadsheet("Name\t\"Unclosed"))
+        XCTAssertNil(MarkdownTable.spreadsheet("Instructions\n\n# Prompt\n\tIndented step\nTranslate this.\n", requiringTabbedRows: true), "Prose with a stray tab pastes as text")
+        XCTAssertNotNil(MarkdownTable.spreadsheet("Name\tValue\nA\tB", requiringTabbedRows: true))
         let code = "~~~md\n" + raw + "\n~~~"
         XCTAssertTrue(MarkdownTable.blocks(in: code, excluding: FencedCode.blocks(in: code).map(\.range)).isEmpty)
     }
