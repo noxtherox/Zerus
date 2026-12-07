@@ -194,6 +194,65 @@ enum MarkdownText {
         return result
     }
 
+    /// Characters that can close an inline Markdown span while typing.
+    static let inlineShortcutClosers: Set<String> = ["*", "_", "`", ")", "~"]
+
+    /// Inline Markdown shortcuts: when the text before `caret` on its line
+    /// ends with a complete `**strong**`, `*emphasis*`, `` `code` ``,
+    /// `~~strike~~` or `[label](url)` span of ordinary typed text, return the
+    /// note with that span replaced by its formatted equivalent.
+    static func inlineShortcut(in value: NSAttributedString, caret: Int) -> (text: NSAttributedString, caret: Int, typing: [NSAttributedString.Key: Any])? {
+        let raw = value.string as NSString
+        guard caret > 0, caret <= raw.length else { return nil }
+        let line = raw.paragraphRange(for: NSRange(location: caret - 1, length: 0))
+        // Only consider plain typed text after the last protected run, so
+        // links, code, attachments and checklist markers are never re-parsed.
+        var start = line.location
+        value.enumerateAttributes(in: NSRange(location: line.location, length: caret - line.location)) { attributes, range, _ in
+            if attributes[.attachment] != nil || attributes[.link] != nil || attributes[.zerusInlineCode] as? Bool == true ||
+                attributes[.zerusRichBlockMarkdown] != nil || attributes[.zerusImageMarkdown] != nil || attributes[.zerusDecoration] != nil ||
+                (attributes[.font] as? UIFont)?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true { start = NSMaxRange(range) }
+        }
+        guard caret - start >= 3 else { return nil }
+        let segment = raw.substring(with: NSRange(location: start, length: caret - start))
+        guard !segment.contains("\n"), !segment.contains("\r") else { return nil }
+        // A leading word keeps literal `#`, `-` or `>` text a paragraph.
+        let lead = "a ", parsed = lead + segment
+        let document = Document(parsing: parsed, options: [.disableSmartOpts])
+        guard document.childCount == 1, let paragraph = document.child(at: 0) as? Paragraph, paragraph.childCount > 0,
+              let node = paragraph.child(at: paragraph.childCount - 1),
+              node is Strong || node is Emphasis || node is InlineCode || node is Strikethrough || node is Markdown.Link,
+              let range = node.range, range.lowerBound.line == 1, range.upperBound.line == 1,
+              range.upperBound.column == parsed.utf8.count + 1 else { return nil }
+        if let link = node as? Markdown.Link {
+            guard let destination = link.destination, !destination.isEmpty, URL(string: destination) != nil, !link.plainText.isEmpty else { return nil }
+        }
+        let bytes = Array(parsed.utf8), offset = range.lowerBound.column - 1
+        guard offset >= lead.utf8.count else { return nil }
+        let candidate = String(decoding: bytes[offset...], as: UTF8.self)
+        if let marker = candidate.first, "*_~".contains(marker) {
+            // `**bold*` must wait for its second closing marker.
+            if offset > lead.utf8.count, bytes[offset - 1] == marker.asciiValue { return nil }
+            let opening = candidate.prefix(while: { $0 == marker }).count
+            if opening != candidate.reversed().prefix(while: { $0 == marker }).count { return nil }
+            if marker == "~", opening != 2 { return nil }
+        }
+        let prefixLength = (String(decoding: bytes[lead.utf8.count..<offset], as: UTF8.self) as NSString).length
+        let affected = NSRange(location: start + prefixLength, length: (candidate as NSString).length)
+        let inherited = value.attributes(at: affected.location, effectiveRange: nil)
+        let block = inherited[.zerusBlock] as? String ?? ""
+        var base: [NSAttributedString.Key: Any] = [.font: inherited[.font] as? UIFont ?? font(prefix: block), .foregroundColor: NativeThemeUIKit.text, .zerusBlock: block]
+        if let style = inherited[.paragraphStyle] { base[.paragraphStyle] = style }
+        if let strike = inherited[.strikethroughStyle] { base[.strikethroughStyle] = strike }
+        if let underline = inherited[.underlineStyle] { base[.underlineStyle] = underline }
+        let rendered = NativeInlineMarkdown.render(candidate, attributes: base)
+        guard rendered.length > 0, rendered.string != candidate else { return nil }
+        let changed = NSMutableAttributedString(attributedString: value)
+        changed.replaceCharacters(in: affected, with: rendered)
+        var typing = base; typing[.font] = font(prefix: block, traits: ((inherited[.font] as? UIFont)?.fontDescriptor.symbolicTraits ?? []).intersection([.traitBold, .traitItalic]))
+        return (changed, affected.location + rendered.length, typing)
+    }
+
     // Ordinary attributed text has no Markdown block intent. Escaping just the
     // structural marker keeps literal writing (including pasted code examples)
     // stable across later edits and reopening; explicit block tokens stay intact.
@@ -844,6 +903,7 @@ struct NativeTextEditor: UIViewRepresentable {
         private var readingBodyHash: String?
         private var renderingText = false
         private var positioningReadingView = false
+        private var typedInlineCloser: String?
         func prepareReadingPosition(_ position: NativeReadingPosition?) {
             readingPosition = position; readingRestoreFinished = position == nil
         }
@@ -1137,6 +1197,7 @@ struct NativeTextEditor: UIViewRepresentable {
                request.options.indices.contains(request.selected), request.insert(request.options[request.selected].path) {
                 request.dismiss(); return false
             }
+            typedInlineCloser = nil
             if !source {
                 if text == "\n", typedCode(textView, range: range) { return false }
                 if text == " ", typedBlock(textView, range: range) { return false }
@@ -1146,6 +1207,7 @@ struct NativeTextEditor: UIViewRepresentable {
                 textView.typingAttributes.removeValue(forKey: .zerusDecoration)
                 textView.typingAttributes.removeValue(forKey: .attachment)
                 if ["zerus-image", "zerus-check"].contains((textView.typingAttributes[.link] as? URL)?.scheme ?? "") { textView.typingAttributes.removeValue(forKey: .link) }
+                if range.length == 0, !parent.readOnly, MarkdownText.inlineShortcutClosers.contains(text) { typedInlineCloser = text }
             }
             if !source && text == "\n" {
                 let current = textView.typingAttributes[.zerusBlock] as? String ?? ""
@@ -1260,6 +1322,19 @@ struct NativeTextEditor: UIViewRepresentable {
             (textView as? ZerusTextView)?.showFindHighlight(nil)
             // Marked text belongs to the keyboard's composition session.
             guard textView.markedTextRange == nil else { publishNoteLink(nil); return }
+            if let typed = typedInlineCloser {
+                typedInlineCloser = nil
+                let caret = textView.selectedRange
+                if !source, caret.length == 0, caret.location > 0,
+                   (textView.text as NSString).substring(with: NSRange(location: caret.location - 1, length: 1)) == typed,
+                   let shortcut = MarkdownText.inlineShortcut(in: textView.attributedText, caret: caret.location) {
+                    // `apply` registers undo back to the literal markers and
+                    // re-enters this method to publish the converted note.
+                    apply(shortcut.text, selection: NSRange(location: shortcut.caret, length: 0), inverse: textView.attributedText)
+                    textView.typingAttributes = shortcut.typing
+                    return
+                }
+            }
             textView.setNeedsLayout()
             let value: String
             if source { value = textView.text ?? "" }
