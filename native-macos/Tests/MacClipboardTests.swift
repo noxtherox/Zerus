@@ -1807,6 +1807,12 @@ import Markdown
             }
         }
     }
+    func testPlainTextWithAStrayTabIsNotASpreadsheet() throws {
+        XCTAssertNil(try MacTableClipboard.spreadsheet("Instructions\n\n# Prompt\n\tIndented step\nTranslate this.\n"), "Prose copied from a web textarea must paste as text")
+        XCTAssertNil(try MacTableClipboard.spreadsheet("> \"Kairo here\n\"Quoted\topening line"), "An unfinished quote in plain text is not a grid")
+        XCTAssertEqual(try MacTableClipboard.spreadsheet("Name\tValue\t\nA\tB\n")?.rows.count, 2)
+        XCTAssertNotNil(try MacTableClipboard.spreadsheet("Single\nColumn\n", explicit: true))
+    }
     func testSpreadsheetPasteExpandsFromTheActiveCellAndUndoRestoresTheOriginalGrid() async throws {
         try await systemClipboard { board in
             let original = "# Grid\n\n<!-- zerus-table-widths: 200,160 -->\n| Name | Value |\n| :--- | ---: |\n| Keep | target |\n\nAfter _spelling_.\n"

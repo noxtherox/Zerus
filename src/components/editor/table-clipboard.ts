@@ -29,7 +29,10 @@ export function parseSpreadsheet(text: string): Mdast.Table | null {
     row.push(cell);
     rows.push(row);
   }
-  if (!rows.length) return null;
+  // Prose with a stray tab (e.g. copied from a web textarea) is not a spreadsheet:
+  // every row of a real multi-column selection carries at least one tab.
+  if (!rows.length || quoted || rows.some((cells) => cells.length < 2))
+    return null;
   return normalizeTable({
     type: "table",
     children: rows.map((values) => ({
