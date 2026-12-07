@@ -164,6 +164,18 @@ public sealed class BlockEditingTests
     }
 
     [Fact]
+    public void enter_at_the_start_of_a_line_opens_space_above_and_keeps_the_caret_with_the_text()
+    {
+        var document = Edit("Hello\n", d => Assert.Equal(new CaretTarget(2, 0), d.Split(0, 0)));
+        Assert.Equal("\n\nHello\n", document.Serialize());
+        Assert.Equal("Hello", document.Blocks[2].Text);
+
+        document = Edit("# Title\n", d => Assert.Equal(new CaretTarget(1, 0), d.Split(0, 0)));
+        Assert.Equal("Title", document.Blocks[1].Text);
+        Assert.Equal(BlockKind.Heading, document.Blocks[1].Kind);
+    }
+
+    [Fact]
     public void enter_in_a_paragraph_starts_a_separate_paragraph()
     {
         var document = Edit("Hello world\n", d => Assert.Equal(new CaretTarget(2, 0), d.Split(0, 5)));
@@ -279,20 +291,23 @@ public sealed class UndoAndRangeTests
     }
 
     [Fact]
-    public void a_pause_or_another_block_starts_a_new_undo_step()
+    public void a_caret_move_or_another_block_starts_a_new_undo_step_but_a_pause_does_not()
     {
         var document = BlockDocument.Parse("a\n\nb\n");
         document.RecordChange(ChangeKind.Typing, new CaretTarget(0, 1), T0);
         document.SetText(0, "a1", out _);
         document.RecordChange(ChangeKind.Typing, new CaretTarget(0, 2), T0.AddSeconds(5));
         document.SetText(0, "a12", out _);
-        document.RecordChange(ChangeKind.Typing, new CaretTarget(2, 1), T0.AddSeconds(5.1));
+        document.BreakTyping();
+        document.RecordChange(ChangeKind.Typing, new CaretTarget(0, 0), T0.AddSeconds(6));
+        document.SetText(0, "xa12", out _);
+        document.RecordChange(ChangeKind.Typing, new CaretTarget(2, 1), T0.AddSeconds(6.1));
         document.SetText(2, "b1", out _);
 
         document.Undo(default);
-        Assert.Equal("a12\n\nb\n", document.Serialize());
+        Assert.Equal("xa12\n\nb\n", document.Serialize());
         document.Undo(default);
-        Assert.Equal("a1\n\nb\n", document.Serialize());
+        Assert.Equal("a12\n\nb\n", document.Serialize());
         document.Undo(default);
         Assert.Equal("a\n\nb\n", document.Serialize());
     }

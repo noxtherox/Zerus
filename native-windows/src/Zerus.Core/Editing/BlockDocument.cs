@@ -63,7 +63,6 @@ public sealed partial class BlockDocument
     // ---- Undo ----
 
     private const int UndoLimit = 500;
-    private static readonly TimeSpan TypingMergeWindow = TimeSpan.FromSeconds(1.5);
     private readonly List<(string Body, CaretTarget Caret)> _undo = [];
     private readonly List<(string Body, CaretTarget Caret)> _redo = [];
     private (int Block, DateTimeOffset At)? _lastTyping;
@@ -72,10 +71,12 @@ public sealed partial class BlockDocument
     public bool CanRedo => _redo.Count > 0;
 
     /// <summary>Call before every change, with the caret as it was before it.
-    /// Typing in the same block within a short pause joins the previous step.</summary>
+    /// A run of typing in one block is one step, however long it pauses, as in
+    /// the Mac's text view; moving the caret (<see cref="BreakTyping"/>), another
+    /// block or any other change starts the next.</summary>
     public void RecordChange(ChangeKind kind, CaretTarget caret, DateTimeOffset now)
     {
-        if (kind == ChangeKind.Typing && _lastTyping is { } last && last.Block == caret.Block && now - last.At < TypingMergeWindow)
+        if (kind == ChangeKind.Typing && _lastTyping is { } last && last.Block == caret.Block)
         {
             _lastTyping = (caret.Block, now);
             _redo.Clear();
@@ -86,6 +87,10 @@ public sealed partial class BlockDocument
         _redo.Clear();
         _lastTyping = kind == ChangeKind.Typing ? (caret.Block, now) : null;
     }
+
+    /// <summary>Ends the current run of typing (the caret moved by a click or a
+    /// navigation key): the next key typed starts a new undo step.</summary>
+    public void BreakTyping() => _lastTyping = null;
 
     /// <summary>Restores the state before the last change. Blocks are rebuilt
     /// from that exact text, so unedited lines keep their original bytes.</summary>
@@ -655,16 +660,17 @@ public sealed partial class BlockDocument
 
         // Paragraphs and headings: a new paragraph, separated by a blank line
         // so other Markdown readers keep them apart. Enter at the start of a
-        // non-empty line opens space above it instead.
+        // non-empty line opens space above it instead; the caret stays at the
+        // start of the text, as a newline typed there does on the Mac.
         if (caret == 0 && block.Text.Length > 0)
         {
             Insert(index, null, Block.LeadingWhitespace(block.Prefix), string.Empty, BlockKind.Paragraph, Newline);
             if (block.Kind == BlockKind.Paragraph)
             {
                 Insert(index + 1, null, string.Empty, string.Empty, BlockKind.Blank, Newline);
-                return new CaretTarget(index, 0);
+                return new CaretTarget(index + 2, 0);
             }
-            return new CaretTarget(index, 0);
+            return new CaretTarget(index + 1, 0);
         }
         if (right.StartsWith('\n') || left.EndsWith('\n'))
         {

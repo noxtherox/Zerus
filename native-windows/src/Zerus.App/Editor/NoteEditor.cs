@@ -79,6 +79,8 @@ public sealed partial class NoteEditor : UserControl
         InitializeSource(root);
         InitializePasteBusy(root);
         InitializeVisibleHeading();
+        InitializeFaces();
+        _rows.BringIntoViewRequested += KeepRequestToBox;
         Content = root;
         _preview = new NotePreview(this);
         IsTabStop = true;
@@ -316,6 +318,7 @@ public sealed partial class NoteEditor : UserControl
     {
         var blocks = Blocks;
         var live = new HashSet<Block>(blocks);
+        AdoptRows(blocks, live);
         for (var i = _rows.Children.Count - 1; i >= 0; i--)
         {
             var row = (BlockRow)_rows.Children[i];
@@ -343,7 +346,62 @@ public sealed partial class NoteEditor : UserControl
             }
             _rows.Children.Insert(i, row);
         }
+        ScheduleFaces();
     }
+
+    /// <summary>Hands rows whose block is gone to new blocks, so undo and redo
+    /// (which restore blocks as new objects) keep the rows, their faces and the
+    /// open text box instead of building new ones: first to blocks with the
+    /// same kind and text, then, in order, to changed blocks of the same kind (any text kind).</summary>
+    private void AdoptRows(IReadOnlyList<Block> blocks, HashSet<Block> live)
+    {
+        var fresh = new List<(int Index, Block Block)>();
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (!_rowsByBlock.ContainsKey(blocks[i])) fresh.Add((i, blocks[i]));
+        }
+        if (fresh.Count == 0) return;
+        var dead = _rows.Children.OfType<BlockRow>().Where(row => !live.Contains(row.Block)).ToList();
+        if (dead.Count == 0) return;
+        var taken = new HashSet<Block>();
+        void Give(BlockRow row, Block block)
+        {
+            _rowsByBlock.Remove(row.Block);
+            row.Rebind(block);
+            _rowsByBlock[block] = row;
+            taken.Add(block);
+        }
+        var waiting = fresh.GroupBy(item => (item.Block.Kind, item.Block.Source))
+            .ToDictionary(group => group.Key, group => new Queue<Block>(group.Select(item => item.Block)));
+        foreach (var row in dead.ToList())
+        {
+            if (!waiting.TryGetValue((row.Block.Kind, row.Block.Source), out var queue) || queue.Count == 0) continue;
+            Give(row, queue.Dequeue());
+            dead.Remove(row);
+        }
+        // The rest keep their order: a row takes the next unclaimed block of its kind
+        // after the one the row before it took.
+        if (dead.Count == 0) return;
+        var index = new Dictionary<Block, int>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < blocks.Count; i++) index[blocks[i]] = i;
+        var after = -1;
+        foreach (var row in _rows.Children.OfType<BlockRow>())
+        {
+            if (index.TryGetValue(row.Block, out var at))
+            {
+                after = Math.Max(after, at);
+                continue;
+            }
+            var next = fresh.FirstOrDefault(item => item.Index > after && !taken.Contains(item.Block));
+            if (next.Block is null || !(next.Block.Kind == row.Block.Kind || IsText(next.Block.Kind) && IsText(row.Block.Kind))) continue;
+            Give(row, next.Block);
+            after = next.Index;
+        }
+    }
+
+    /// <summary>Kinds whose rows draw and edit their text the same way (a
+    /// paragraph turning into a heading changes in place, as typing "# " does).</summary>
+    private static bool IsText(BlockKind kind) => kind is not (BlockKind.Code or BlockKind.Table or BlockKind.Rule or BlockKind.Blank);
 
     private void Record(ChangeKind kind, CaretTarget caret)
     {
@@ -504,6 +562,35 @@ public sealed partial class NoteEditor : UserControl
         }
     }
 
+    /// <summary>Where the caret last moved to by Up/Down between blocks, and
+    /// the x it keeps (a text view's goal column) while it moves on from there.</summary>
+    private (BlockRow Row, int Caret, double X)? _caretGoal;
+
+    /// <summary>
+    /// Up or Down from a block's first or last line: the caret goes to the
+    /// nearest line of the next text block at the same x, as it moves between
+    /// lines of one text view (MacRichEditor), not to that block's start or end.
+    /// </summary>
+    internal void MoveLine(BlockRow row, int direction)
+    {
+        var index = IndexOf(row);
+        var next = index + direction;
+        while (next >= 0 && next < Blocks.Count && !Blocks[next].IsEditable) next += direction;
+        if (next < 0 || next >= Blocks.Count || RowAt(next) is not { } target) return;
+        var x = _caretGoal is { } goal && goal.Row == row && goal.Caret == row.Caret
+            ? goal.X
+            : row.OffsetRect(row.Caret, _rows)?.X;
+        var edge = direction < 0 ? int.MaxValue : 0;
+        int? offset = null;
+        if (x is { } at && target.Block.Kind != BlockKind.Table
+            && target.OffsetRect(direction < 0 ? target.Block.Text.Length : 0, _rows) is { } line)
+        {
+            offset = target.OffsetAtPoint(new Windows.Foundation.Point(at, line.Top + line.Height / 2), _rows, strict: false);
+        }
+        target.BeginEdit(offset ?? edge);
+        _caretGoal = x is { } kept && target.IsEditing ? (target, target.Caret, kept) : null;
+    }
+
     internal void FocusNext(BlockRow row)
     {
         for (var i = IndexOf(row) + 1; i < Blocks.Count; i++)
@@ -516,7 +603,23 @@ public sealed partial class NoteEditor : UserControl
         }
     }
 
+    /// <summary>Starts editing the note's first or last editable block, at its start or end.</summary>
+    internal void FocusEdge(bool end)
+    {
+        for (var step = 0; step < Blocks.Count; step++)
+        {
+            var i = end ? Blocks.Count - 1 - step : step;
+            if (!Blocks[i].IsEditable || RowAt(i) is not { } row) continue;
+            row.BeginEdit(end ? int.MaxValue : 0);
+            KeepInView(row);
+            return;
+        }
+    }
+
     internal void FollowLink(string target, bool isWiki) => LinkInvoked?.Invoke(this, (target, isWiki));
+
+    /// <summary>The caret moved by a click or a navigation key: the next key typed starts a new undo step.</summary>
+    internal void BreakTyping() => _session?.Document.BreakTyping();
 
     internal void Undo(BlockRow? row) => ApplyHistory(redo: false, row);
 
@@ -552,7 +655,58 @@ public sealed partial class NoteEditor : UserControl
         RefreshStale(focus);
         // Tables are edited in their grid; a new or restored table isn't opened as source.
         if (focus?.Block.Kind != BlockKind.Table) focus?.BeginEdit(target.Offset);
+        if (focus is not null) KeepInView(focus);
     }
+
+    /// <summary>Scrolls a block that an edit moved out of view back in at once,
+    /// so the frame showing the edit shows it in view (the text box's own
+    /// bring-into-view comes a frame or two later, after the edit is drawn).</summary>
+    internal void KeepInView(BlockRow row)
+    {
+        _scroller.UpdateLayout();
+        if (row.ActualHeight <= 0 || _scroller.ViewportHeight <= 0) return;
+        var top = row.TransformToVisual(_scroller).TransformPoint(default).Y;
+        var bottom = top + row.ActualHeight;
+        var shift = bottom > _scroller.ViewportHeight ? Math.Min(bottom - _scroller.ViewportHeight, top) : top < 0 ? top : 0;
+        // The note's first text shows the space above it too (the top of the note).
+        if (shift < 0 && IsFirstText(row)) shift = -_scroller.VerticalOffset;
+        if (Math.Abs(shift) < 0.5) return;
+        _scroller.ChangeView(null, Math.Max(0, _scroller.VerticalOffset + shift), null, disableAnimation: true);
+    }
+
+    /// <summary>Whether no editable block comes before the row.</summary>
+    private bool IsFirstText(BlockRow row)
+    {
+        var index = IndexOf(row);
+        for (var i = 0; i < index; i++)
+        {
+            if (Blocks[i].IsEditable) return false;
+        }
+        return index >= 0;
+    }
+
+    /// <summary>A text box asks to be brought into view for an area taller than
+    /// itself (its caret area reaches ~10 px below the text), so the scroller
+    /// would scroll a few pixels more a frame after KeepInView showed the block,
+    /// and again at the bottom of the note while typing. The request is kept to
+    /// the box's own bounds.</summary>
+    private void KeepRequestToBox(object sender, Microsoft.UI.Xaml.BringIntoViewRequestedEventArgs e)
+    {
+        if (e.TargetElement is not RichEditBox box || box.ActualHeight <= 0) return;
+        var rect = e.TargetRect;
+        // The note's first text is shown with the space above it, as KeepInView does.
+        if (EditingRow is { } editing && IsFirstText(editing) && _scroller.Content is UIElement content)
+        {
+            var above = box.TransformToVisual(content).TransformPoint(default).Y;
+            e.TargetRect = new Windows.Foundation.Rect(rect.X, -above, rect.Width, above + Math.Min(rect.Bottom, box.ActualHeight));
+            return;
+        }
+        if (rect.Bottom <= box.ActualHeight + 0.5) return;
+        var top = Math.Min(Math.Max(0, rect.Top), box.ActualHeight);
+        e.TargetRect = new Windows.Foundation.Rect(rect.X, top, rect.Width, Math.Max(0, box.ActualHeight - top));
+    }
+
+
 
     // ---- Block selection ----
 
