@@ -79,6 +79,7 @@ public sealed partial class NoteEditor : UserControl
         InitializeSource(root);
         InitializePasteBusy(root);
         InitializeVisibleHeading();
+        InitializeFaces();
         Content = root;
         _preview = new NotePreview(this);
         IsTabStop = true;
@@ -316,6 +317,7 @@ public sealed partial class NoteEditor : UserControl
     {
         var blocks = Blocks;
         var live = new HashSet<Block>(blocks);
+        AdoptRows(blocks, live);
         for (var i = _rows.Children.Count - 1; i >= 0; i--)
         {
             var row = (BlockRow)_rows.Children[i];
@@ -343,7 +345,62 @@ public sealed partial class NoteEditor : UserControl
             }
             _rows.Children.Insert(i, row);
         }
+        ScheduleFaces();
     }
+
+    /// <summary>Hands rows whose block is gone to new blocks, so undo and redo
+    /// (which restore blocks as new objects) keep the rows, their faces and the
+    /// open text box instead of building new ones: first to blocks with the
+    /// same kind and text, then, in order, to changed blocks of the same kind (any text kind).</summary>
+    private void AdoptRows(IReadOnlyList<Block> blocks, HashSet<Block> live)
+    {
+        var fresh = new List<(int Index, Block Block)>();
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (!_rowsByBlock.ContainsKey(blocks[i])) fresh.Add((i, blocks[i]));
+        }
+        if (fresh.Count == 0) return;
+        var dead = _rows.Children.OfType<BlockRow>().Where(row => !live.Contains(row.Block)).ToList();
+        if (dead.Count == 0) return;
+        var taken = new HashSet<Block>();
+        void Give(BlockRow row, Block block)
+        {
+            _rowsByBlock.Remove(row.Block);
+            row.Rebind(block);
+            _rowsByBlock[block] = row;
+            taken.Add(block);
+        }
+        var waiting = fresh.GroupBy(item => (item.Block.Kind, item.Block.Source))
+            .ToDictionary(group => group.Key, group => new Queue<Block>(group.Select(item => item.Block)));
+        foreach (var row in dead.ToList())
+        {
+            if (!waiting.TryGetValue((row.Block.Kind, row.Block.Source), out var queue) || queue.Count == 0) continue;
+            Give(row, queue.Dequeue());
+            dead.Remove(row);
+        }
+        // The rest keep their order: a row takes the next unclaimed block of its kind
+        // after the one the row before it took.
+        if (dead.Count == 0) return;
+        var index = new Dictionary<Block, int>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < blocks.Count; i++) index[blocks[i]] = i;
+        var after = -1;
+        foreach (var row in _rows.Children.OfType<BlockRow>())
+        {
+            if (index.TryGetValue(row.Block, out var at))
+            {
+                after = Math.Max(after, at);
+                continue;
+            }
+            var next = fresh.FirstOrDefault(item => item.Index > after && !taken.Contains(item.Block));
+            if (next.Block is null || !(next.Block.Kind == row.Block.Kind || IsText(next.Block.Kind) && IsText(row.Block.Kind))) continue;
+            Give(row, next.Block);
+            after = next.Index;
+        }
+    }
+
+    /// <summary>Kinds whose rows draw and edit their text the same way (a
+    /// paragraph turning into a heading changes in place, as typing "# " does).</summary>
+    private static bool IsText(BlockKind kind) => kind is not (BlockKind.Code or BlockKind.Table or BlockKind.Rule or BlockKind.Blank);
 
     private void Record(ChangeKind kind, CaretTarget caret)
     {
