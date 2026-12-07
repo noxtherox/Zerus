@@ -108,15 +108,10 @@ struct MacLocalAIRequest: Identifiable {
     }
 }
 
-struct MacLocalAIActionView: View {
-    let store: MacWorkspace
-    let initial: MacLocalAIRequest
-    @Environment(\.dismiss) private var dismiss
-    @State private var instruction = ""
-    @State private var phase = Phase.input
-    @State private var work: Task<Void, Never>?
-    @State private var useReference = true
-
+/// One AI action's state for a window. It lives in `MacLocalAIPresentation`,
+/// not in the sheet, so the sheet can be hidden while the model keeps working
+/// and reopened from the AI menu when the result is ready.
+@MainActor @Observable final class MacLocalAIJob: Identifiable {
     enum Phase {
         case input
         case running(String)
@@ -127,6 +122,83 @@ struct MacLocalAIActionView: View {
         case propertiesApplied(before: String, after: String)
         case failed(String)
     }
+
+    let request: MacLocalAIRequest
+    var id: UUID { request.id }
+    var instruction: String
+    var useReference = true
+    var phase = Phase.input
+    @ObservationIgnored private var work: Task<Void, Never>?
+
+    init(_ request: MacLocalAIRequest) {
+        self.request = request
+        instruction = request.instruction
+    }
+
+    /// The model is still working.
+    var running: Bool {
+        switch phase {
+        case .running, .summary(_, done: false): true
+        default: false
+        }
+    }
+
+    /// A result or error is waiting for the user.
+    var ready: Bool {
+        switch phase {
+        case .input, .running, .summary(_, done: false): false
+        default: true
+        }
+    }
+
+    func run() {
+        let request = self.request, text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard request.kind == .summarize || !text.isEmpty else { return }
+        work?.cancel()
+        phase = request.kind == .summarize ? .summary("", done: false) : .running("Thinking…")
+        let reference = useReference && request.path != nil
+        work = Task { [weak self] in
+            do {
+                let outcome = try await LocalAIActions.run(
+                    request.kind, markdown: request.markdown, content: request.content, selection: request.selection,
+                    instruction: text, reference: reference
+                ) { partial in
+                    Task { @MainActor [weak self] in
+                        guard let self, case .summary(_, false) = self.phase else { return }
+                        self.phase = .summary(LocalAIPipelines.stripThinking(partial), done: false)
+                    }
+                }
+                try Task.checkCancellation()
+                guard let self else { return }
+                switch outcome {
+                case .summary(let summary): phase = .summary(summary, done: true)
+                case .text(let after): phase = .textReview(after: after)
+                case .properties(let ops, let before): phase = .propertyReview(ops, before: before)
+                case .newNote(let title, let body): phase = .createReview(title: title, body: body)
+                }
+            } catch is CancellationError {
+            } catch {
+                self?.phase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func cancel() {
+        work?.cancel()
+        work = nil
+    }
+}
+
+struct MacLocalAIActionView: View {
+    let store: MacWorkspace
+    @Bindable var job: MacLocalAIJob
+    private var initial: MacLocalAIRequest { job.request }
+    private var presentation: MacLocalAIPresentation { .shared }
+
+    /// Ends the action (cancels any work) and closes the sheet.
+    private func dismiss() { presentation.finish(store.workspaceID) }
+    /// Closes the sheet; the action keeps running and stays in the AI menu.
+    private func hide() { presentation.hide(store.workspaceID) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -140,41 +212,51 @@ struct MacLocalAIActionView: View {
         .padding(20)
         .frame(width: 640)
         .frame(minHeight: 260, maxHeight: 640)
-        .onAppear {
-            instruction = initial.instruction
-            if initial.kind == .summarize || initial.autoRun { run() }
-        }
-        .onDisappear { work?.cancel() }
+    }
+
+    private var backgroundHint: some View {
+        Text("You can keep working while this runs. Reopen it from the \(Image(systemName: "sparkles")) menu.")
+            .macFont(.caption).foregroundStyle(.secondary)
     }
 
     @ViewBuilder private var content: some View {
-        switch phase {
+        switch job.phase {
         case .input:
             if let selection = initial.selection, initial.kind == .rewrite {
                 Text(selection).lineLimit(4).macFont(.callout).foregroundStyle(.secondary).padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
             }
             Text(initial.kind.prompt).macFont(.headline)
-            TextField("Instruction", text: $instruction, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder).onSubmit(run)
+            TextField("Instruction", text: $job.instruction, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder).onSubmit(job.run)
             if !initial.kind.presets.isEmpty {
-                HStack { ForEach(initial.kind.presets, id: \.self) { preset in Button(preset) { instruction = preset; run() }.controlSize(.small) } }
+                HStack { ForEach(initial.kind.presets, id: \.self) { preset in Button(preset) { job.instruction = preset; job.run() }.controlSize(.small) } }
             }
-            if initial.kind == .create, initial.path != nil { Toggle("Use the open note as reference", isOn: $useReference) }
-            footer { Button("Cancel") { dismiss() }; Button("Run") { run() }.keyboardShortcut(.defaultAction).disabled(instruction.trimmingCharacters(in: .whitespaces).isEmpty) }
+            if initial.kind == .create, initial.path != nil { Toggle("Use the open note as reference", isOn: $job.useReference) }
+            footer { Button("Cancel") { dismiss() }; Button("Run") { job.run() }.keyboardShortcut(.defaultAction).disabled(job.instruction.trimmingCharacters(in: .whitespaces).isEmpty) }
         case .running(let message):
             HStack(spacing: 10) { ProgressView().controlSize(.small); Text(message).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, minHeight: 120)
-            footer { Button("Cancel") { work?.cancel(); dismiss() } }
+            backgroundHint
+            footer {
+                Button("Cancel", role: .destructive) { dismiss() }
+                Button("Continue in Background") { hide() }.keyboardShortcut(.defaultAction)
+            }
         case .summary(let text, let done):
             ScrollView { Text(text.isEmpty ? " " : text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(minHeight: 120, maxHeight: 360)
+            if !done { backgroundHint }
             footer {
-                Button("Done") { dismiss() }
+                if done {
+                    Button("Done") { dismiss() }
+                } else {
+                    Button("Cancel", role: .destructive) { dismiss() }
+                    Button("Continue in Background") { hide() }
+                }
                 Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }.disabled(!done)
-                Button("Add to Note…") { phase = .textReview(after: LocalAIPipelines.appending("## Summary\n\n" + text, to: initial.markdown)) }.disabled(!done || initial.path == nil)
+                Button("Add to Note…") { job.phase = .textReview(after: LocalAIPipelines.appending("## Summary\n\n" + text, to: initial.markdown)) }.disabled(!done || initial.path == nil)
             }
         case .textReview(let after):
             Text("Review the change. Apply saves it to the note; Edit ▸ Undo reverts it.").macFont(.caption).foregroundStyle(.secondary)
             MacHistoryDifferenceView(before: initial.markdown, after: after).frame(minHeight: 220, maxHeight: 440)
-            footer { Button("Discard") { dismiss() }; Button("Try Again") { run() }; Button("Apply") { applyText(after) }.keyboardShortcut(.defaultAction) }
+            footer { Button("Discard") { dismiss() }; Button("Try Again") { job.run() }; Button("Apply") { applyText(after) }.keyboardShortcut(.defaultAction) }
         case .propertyReview(let ops, let before):
             let after = LocalAIPipelines.applying(ops, to: before)
             VStack(alignment: .leading, spacing: 6) {
@@ -187,11 +269,11 @@ struct MacLocalAIActionView: View {
                     }
                 }
             }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
-            footer { Button("Discard") { dismiss() }; Button("Try Again") { run() }; Button("Apply") { applyProperties(ops, before: before) }.keyboardShortcut(.defaultAction) }
+            footer { Button("Discard") { dismiss() }; Button("Try Again") { job.run() }; Button("Apply") { applyProperties(ops, before: before) }.keyboardShortcut(.defaultAction) }
         case .createReview(let title, let body):
             Text(title.isEmpty ? "Untitled" : title).macFont(.headline)
             ScrollView { Text(body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(minHeight: 120, maxHeight: 360)
-            footer { Button("Discard") { dismiss() }; Button("Try Again") { run() }; Button("Create Note") { create(title: title, body: body) }.keyboardShortcut(.defaultAction) }
+            footer { Button("Discard") { dismiss() }; Button("Try Again") { job.run() }; Button("Create Note") { create(title: title, body: body) }.keyboardShortcut(.defaultAction) }
         case .propertiesApplied(let before, let after):
             Label("Properties updated.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             footer {
@@ -200,7 +282,7 @@ struct MacLocalAIActionView: View {
             }
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            footer { Button("Close") { dismiss() }; Button("Try Again") { phase = .input } }
+            footer { Button("Close") { dismiss() }; Button("Try Again") { job.phase = .input } }
         }
     }
 
@@ -216,60 +298,41 @@ struct MacLocalAIActionView: View {
         }
     }
 
-    // MARK: Run
-
-    private func run() {
-        let request = initial, text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard request.kind == .summarize || !text.isEmpty else { return }
-        work?.cancel()
-        phase = .running(request.kind == .summarize ? "Summarizing…" : "Thinking…")
-        if request.kind == .summarize { phase = .summary("", done: false) }
-        work = Task {
-            do {
-                let outcome = try await LocalAIActions.run(
-                    request.kind, markdown: request.markdown, content: request.content, selection: request.selection,
-                    instruction: text, reference: useReference && request.path != nil
-                ) { partial in
-                    Task { @MainActor in if case .summary(_, false) = phase { phase = .summary(LocalAIPipelines.stripThinking(partial), done: false) } }
-                }
-                try Task.checkCancellation()
-                switch outcome {
-                case .summary(let summary): phase = .summary(summary, done: true)
-                case .text(let after): phase = .textReview(after: after)
-                case .properties(let ops, let before): phase = .propertyReview(ops, before: before)
-                case .newNote(let title, let body): phase = .createReview(title: title, body: body)
-                }
-            } catch is CancellationError {
-            } catch {
-                phase = .failed(error.localizedDescription)
-            }
-        }
-    }
-
     static func properties(_ content: String) -> [String: LocalAIPropertyValue] { LocalAIActions.properties(content) }
 
     // MARK: Apply
 
+    /// The user may have moved to another note while the model worked; bring
+    /// the original back before writing to it.
+    private func reopenTarget() async -> Bool {
+        guard let path = initial.path, store.workspaceID == initial.workspaceID else { return false }
+        if store.current?.path != path { await store.openNoteForLocalAI(path) }
+        return store.current?.path == path
+    }
+
     private func applyText(_ after: String) {
-        guard let path = initial.path, store.workspaceID == initial.workspaceID, store.current?.path == path else {
-            phase = .failed("The note is no longer open. Run the action again.")
-            return
-        }
-        do {
-            try MacLocalAIEditorRequest.perform(scope: initial.workspaceID, path: path, kind: .replace(expected: initial.markdown, replacement: after, actionName: "AI Edit"))
-            dismiss()
-        } catch {
-            phase = .failed(error.localizedDescription)
+        Task {
+            guard await reopenTarget(), let path = initial.path else {
+                job.phase = .failed("The note is no longer available. Run the action again.")
+                return
+            }
+            do {
+                try MacLocalAIEditorRequest.perform(scope: initial.workspaceID, path: path, kind: .replace(expected: initial.markdown, replacement: after, actionName: "AI Edit"))
+                dismiss()
+            } catch {
+                job.phase = .failed(error.localizedDescription)
+            }
         }
     }
 
     private func applyProperties(_ ops: [LocalAIPropertyOperation], before: [String: LocalAIPropertyValue]) {
         Task {
             do {
+                guard await reopenTarget() else { throw VaultFailure(message: "The note is no longer available. Run the action again.") }
                 let written = try await store.applyLocalAIProperties(ops, expectedPath: initial.path, workspaceID: initial.workspaceID)
-                phase = .propertiesApplied(before: written.before, after: written.after)
+                job.phase = .propertiesApplied(before: written.before, after: written.after)
             } catch {
-                phase = .failed(error.localizedDescription)
+                job.phase = .failed(error.localizedDescription)
             }
         }
     }
@@ -278,7 +341,7 @@ struct MacLocalAIActionView: View {
         Task {
             let folder = initial.path.map { ($0 as NSString).deletingLastPathComponent }
             if await store.createLocalAINote(title: title.isEmpty ? "Untitled" : title, body: body, folder: folder) { dismiss() }
-            else { phase = .failed(store.issue ?? "The note could not be created.") }
+            else { job.phase = .failed(store.issue ?? "The note could not be created.") }
         }
     }
 }
@@ -309,6 +372,17 @@ extension MacWorkspace {
             apply(try await io.scan()); await reloadCurrent()
             return true
         } catch { issue = error.localizedDescription; return false }
+    }
+
+    /// Opens `path` and waits briefly for its editor to answer AI requests
+    /// (the editor loads asynchronously).
+    func openNoteForLocalAI(_ path: String) async {
+        await openNote(path)
+        for _ in 0 ..< 30 {
+            if current?.path == path,
+               (try? MacLocalAIEditorRequest.perform(scope: workspaceID, path: path, kind: .read)) != nil { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     /// Creates and opens a note with the AI-written body.
@@ -437,14 +511,28 @@ struct MacLocalAskView: View {
 
 // MARK: - Workspace hooks
 
-/// Toolbar menu with the on-device AI actions for the open note.
+/// Toolbar menu with the on-device AI actions for the open note. While an
+/// action runs in the background the icon pulses; when its result is ready
+/// the icon is highlighted and the menu reopens it.
 struct MacLocalAIMenu: View {
     let store: MacWorkspace
     @Binding var settings: Bool
+    var accent: Color = .accentColor
     private var ai: MacLocalAI { .shared }
+    private var presentation: MacLocalAIPresentation { .shared }
+    private var job: MacLocalAIJob? { presentation.jobs[store.workspaceID] }
 
     var body: some View {
         Menu {
+            if let job {
+                Section {
+                    Button(job.running ? "\(job.request.kind.title) — Working…" : "Review \(job.request.kind.title)…",
+                           systemImage: job.running ? "hourglass" : "sparkles") { presentation.show(store.workspaceID) }
+                    if job.running {
+                        Button("Cancel \(job.request.kind.title)", systemImage: "xmark.circle") { presentation.finish(store.workspaceID) }
+                    }
+                }
+            }
             if ai.canGenerate {
                 Section {
                     Button("Ask Your Notes…", systemImage: "magnifyingglass") { store.showSearch = true }
@@ -464,19 +552,23 @@ struct MacLocalAIMenu: View {
             }
             Section { Button("On-device AI Settings…", systemImage: "gearshape") { settings = true } }
         } label: {
-            Image(systemName: "sparkles")
+            Image(systemName: job?.ready == true ? "sparkles.rectangle.stack.fill" : "sparkles")
+                .symbolEffect(.pulse, isActive: job?.running == true)
+                .foregroundStyle(job?.ready == true ? accent : .primary)
         }
         .menuIndicator(.hidden)
         .disabled(store.root == nil || store.busy)
-        .help("On-device AI")
+        .help(job.map { $0.running ? "On-device AI — \($0.request.kind.title) is running" : "On-device AI — \($0.request.kind.title) is ready" } ?? "On-device AI")
         .accessibilityLabel("On-device AI")
     }
 
     private func item(_ kind: MacLocalAIRequest.Kind, _ icon: String) -> some View {
         Button(kind == .create ? "New Note with AI…" : kind.title + (kind == .summarize ? "" : "…"), systemImage: icon) {
-            do { MacLocalAIPresentation.shared.requests[store.workspaceID] = try MacLocalAIRequest.make(kind, store: store) }
+            do { presentation.start(try MacLocalAIRequest.make(kind, store: store), in: store.workspaceID) }
             catch { store.issue = error.localizedDescription }
         }
+        // One action per window at a time; finish or cancel the current one first.
+        .disabled(job != nil)
     }
 }
 
@@ -485,12 +577,13 @@ struct MacLocalAIMenu: View {
 struct MacLocalAIWorkspace: ViewModifier {
     let store: MacWorkspace
     private var ai: MacLocalAI { .shared }
+    private var presentation: MacLocalAIPresentation { .shared }
 
     func body(content: Content) -> some View {
         content
             .modifier(MacLocalAIIndexing(store: store))
-            .macSheet(item: Binding(get: { MacLocalAIPresentation.shared.requests[store.workspaceID] }, set: { MacLocalAIPresentation.shared.requests[store.workspaceID] = $0 })) { request in
-                MacLocalAIActionView(store: store, initial: request)
+            .macSheet(item: Binding(get: { presentation.visibleJob(store.workspaceID) }, set: { if $0 == nil { presentation.hide(store.workspaceID) } })) { job in
+                MacLocalAIActionView(store: store, job: job)
             }
             .onChange(of: ai.handOff) { _, handOff in
                 guard let handOff, handOff.workspaceID == store.workspaceID else { return }
@@ -500,16 +593,8 @@ struct MacLocalAIWorkspace: ViewModifier {
     }
 
     private func pickUp(_ handOff: MacLocalAI.HandOff) async {
-        if let path = handOff.path {
-            await store.openNote(path)
-            // The editor loads asynchronously; wait briefly for it to answer.
-            for _ in 0 ..< 30 {
-                if store.current?.path == path,
-                   (try? MacLocalAIEditorRequest.perform(scope: store.workspaceID, path: path, kind: .read)) != nil { break }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-        }
-        do { MacLocalAIPresentation.shared.requests[store.workspaceID] = try MacLocalAIRequest.make(handOff.kind, store: store, instruction: handOff.instruction, autoRun: true) }
+        if let path = handOff.path { await store.openNoteForLocalAI(path) }
+        do { presentation.start(try MacLocalAIRequest.make(handOff.kind, store: store, instruction: handOff.instruction, autoRun: true), in: store.workspaceID) }
         catch { store.issue = error.localizedDescription }
     }
 }
