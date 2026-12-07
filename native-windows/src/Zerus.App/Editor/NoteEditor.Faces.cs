@@ -21,21 +21,45 @@ public sealed partial class NoteEditor
     private void InitializeFaces()
     {
         _scroller.ViewChanged += (_, _) => ScheduleFaces();
+        // A jump (search, the outline, a caret brought into view) is built for
+        // where the view lands before that frame is drawn.
+        _scroller.ViewChanging += (_, e) =>
+        {
+            if (Math.Abs(e.FinalView.VerticalOffset - _scroller.VerticalOffset) > _scroller.ViewportHeight / 2) BuildFaces(e.FinalView.VerticalOffset);
+        };
         _rows.SizeChanged += (_, _) => ScheduleFaces();
     }
 
+    /// <summary>Builds faces before the next frame is drawn, so rows coming into
+    /// view (a note opening, a jump) are first drawn by their faces.</summary>
     private void ScheduleFaces()
     {
         if (_facesQueued) return;
         _facesQueued = true;
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, BuildFaces);
+        void BeforeFrame(object? sender, object e)
+        {
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= BeforeFrame;
+            BuildFaces(null);
+        }
+        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += BeforeFrame;
     }
 
-    private void BuildFaces()
+    /// <summary>Builds off-screen faces between frames, after input.</summary>
+    private void ScheduleOffscreenFaces()
+    {
+        if (_facesQueued) return;
+        _facesQueued = true;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => BuildFaces(null));
+    }
+
+    /// <param name="landing">The offset the view is moving to, if not there yet.</param>
+    private void BuildFaces(double? landing)
     {
         _facesQueued = false;
         if (_session is null || _sourceMode || _scroller.XamlRoot is null) return;
-        var top = _scroller.VerticalOffset;
+        // Rows added since the last layout (a note just opened) get their size.
+        _scroller.UpdateLayout();
+        var top = landing ?? _scroller.VerticalOffset;
         var bottom = top + _scroller.ViewportHeight;
         var waiting = new List<(BlockRow Row, double Distance)>();
         var holding = new List<(BlockRow Row, double Distance)>();
@@ -70,7 +94,16 @@ public sealed partial class NoteEditor
             }
             if (row.EnsureFace()) built++;
         }
+        if (visible && built > 0)
+        {
+            // Laid out and styled now, the visible faces are drawn in this frame.
+            _scroller.UpdateLayout();
+            foreach (var (row, distance) in waiting)
+            {
+                if (distance == 0) row.ShowFaceNow();
+            }
+        }
         // Rows not laid out yet come back with the next layout (SizeChanged).
-        if (built > 0) ScheduleFaces();
+        if (built > 0) ScheduleOffscreenFaces();
     }
 }

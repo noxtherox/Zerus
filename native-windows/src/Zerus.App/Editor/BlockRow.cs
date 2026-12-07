@@ -265,7 +265,7 @@ internal sealed partial class BlockRow : Grid
             timer.Stop();
             face.Restyled -= OnRestyled;
             face.Control.Loaded -= OnLoaded;
-            if (_face != face) return;
+            if (_face != face || face.Control.Opacity > 0) return;
             face.Control.UpdateLayout();
             face.Control.Opacity = 1;
             _ghost = true;
@@ -282,6 +282,20 @@ internal sealed partial class BlockRow : Grid
         timer.IsRepeating = false;
         timer.Tick += (_, _) => Show();
         timer.Start();
+    }
+
+    /// <summary>Shows a face laid out in this layout pass at once if it can be
+    /// styled now, so the displayed text is never drawn before it (a note
+    /// opening, rows scrolled into view). False leaves it to ShowFaceWhenStyled.</summary>
+    internal bool ShowFaceNow()
+    {
+        if (_face is not { } face || face.Control.Opacity > 0 || face.Control.ActualHeight <= 0) return false;
+        face.Restyle();
+        if (!face.IsStyled) return false;
+        face.Control.Opacity = 1;
+        _ghost = true;
+        BuildDisplay();
+        return true;
     }
 
     /// <summary>Aligns the face with the display once it has laid out again.</summary>
@@ -1089,6 +1103,11 @@ internal sealed partial class BlockRow : Grid
         timer.IsRepeating = false;
         timer.Tick += (_, _) => Reveal();
         timer.Start();
+        // Usually it can be laid out and styled at once and shown in the first
+        // frame (a block split off with Enter); the events above are the fallback.
+        box.Control.UpdateLayout();
+        box.Restyle();
+        if (box.IsStyled) Reveal();
     }
 
     public void SelectAllText() => _textBox?.SelectAll();
@@ -1142,13 +1161,13 @@ internal sealed partial class BlockRow : Grid
         double baseline;
         if (_textBox is { } box && box.Control.Opacity > 0 && box.Control.Parent is not null)
         {
-            kind = (box.IsStyledForTest ? "b" : "!") + string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            kind = (box.IsStyled ? "b" : "!") + string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"[{box.ExtentForTest} pt{box.Control.Document.GetRange(0, 1).CharacterFormat.Size:0.00}/{box.Control.Document.GetDefaultCharacterFormat().Size:0.00} h{box.Control.ActualHeight:0.0} m{box.Control.Margin.Bottom:0.0} s{(box.Control.RenderTransform as TranslateTransform)?.Y ?? 0:0.0} f{box.Control.FontSize:0}]");
             baseline = box.Control.TransformToVisual(this).TransformPoint(default).Y + box.FirstBaseline();
         }
         else if (_face is { } face && face.Control.Opacity > 0 && face.Control.Parent is not null)
         {
-            kind = (face.IsStyledForTest ? "f" : "F!") + (_ghost ? string.Empty : "+d");
+            kind = (face.IsStyled ? "f" : "F!") + (_ghost ? string.Empty : "+d");
             baseline = face.Control.TransformToVisual(this).TransformPoint(default).Y + face.FirstBaseline();
         }
         else if (_display.Parent is not null && _display.ActualHeight > 0)

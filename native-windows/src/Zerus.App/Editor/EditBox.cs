@@ -571,9 +571,9 @@ internal sealed partial class EditBox
         }
     }
 
-    /// <summary>Test hook: whether the control draws the text as <see cref="Restyle"/>
+    /// <summary>Whether the control draws the text as <see cref="Restyle"/>
     /// formats it (face of the first character, weight of the first bold one).</summary>
-    internal bool IsStyledForTest
+    internal bool IsStyled
     {
         get
         {

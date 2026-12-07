@@ -309,14 +309,16 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   editor and ending the edit makes the editor the face, so the pixels never
   change: RichEdit places second and later lines on whole pixels, a pixel
   off the idle text. Faces cost about twelve idle blocks each (~7 ms,
-  ~0.4 MB), so the visible rows get theirs right after a note opens and
-  the rest follow nearest first within ~8 ms per frame; a long note keeps
+  ~0.4 MB), so the visible rows get theirs before a note's first frame (and
+  before a jump's, from `ViewChanging`) and the rest follow nearest first
+  within ~8 ms per frame; a long note keeps
   200 at most, the farthest off screen giving theirs up as the view moves.
   Undo and redo hand existing rows to the restored blocks (same text first,
   then changed text blocks in order), so the open text box and the faces
-  stay. A text box that is not a face yet (a block just split off) stays
-  hidden under the idle text until it is styled and aligned to its baseline
-  and height, a block's
+  stay. A text box that is not a face yet (a block just split off) is laid
+  out and styled at once and shown in its first frame; if it can't be, it
+  stays hidden under the idle text until it is styled and aligned to its
+  baseline and height, a block's
   style change while typed (`# `, Backspace into a paragraph) realigns it
   against the idle text laid out unseen in the new style, the box takes a
   new height at once (RichEditBox would ease into it over ~16 frames) and
