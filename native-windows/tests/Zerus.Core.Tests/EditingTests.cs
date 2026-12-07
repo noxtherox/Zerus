@@ -164,6 +164,18 @@ public sealed class BlockEditingTests
     }
 
     [Fact]
+    public void enter_at_the_start_of_a_line_opens_space_above_and_keeps_the_caret_with_the_text()
+    {
+        var document = Edit("Hello\n", d => Assert.Equal(new CaretTarget(2, 0), d.Split(0, 0)));
+        Assert.Equal("\n\nHello\n", document.Serialize());
+        Assert.Equal("Hello", document.Blocks[2].Text);
+
+        document = Edit("# Title\n", d => Assert.Equal(new CaretTarget(1, 0), d.Split(0, 0)));
+        Assert.Equal("Title", document.Blocks[1].Text);
+        Assert.Equal(BlockKind.Heading, document.Blocks[1].Kind);
+    }
+
+    [Fact]
     public void enter_in_a_paragraph_starts_a_separate_paragraph()
     {
         var document = Edit("Hello world\n", d => Assert.Equal(new CaretTarget(2, 0), d.Split(0, 5)));

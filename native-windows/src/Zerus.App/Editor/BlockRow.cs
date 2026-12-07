@@ -932,7 +932,10 @@ internal sealed partial class BlockRow : Grid
         // A line more or less: the display's lines round differently, so its height is read again.
         box.HeightChanged += (_, _) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () =>
         {
-            if (_textBox == box) Realign(now: true);
+            if (_textBox != box) return;
+            Realign(now: true);
+            // A line more at the bottom of the view is shown in the same frame.
+            _editor.KeepInView(this);
         });
         box.SelectionChanged += (_, _) =>
         {
@@ -1618,6 +1621,7 @@ internal sealed partial class BlockRow : Grid
             _textBox.Select(Math.Clamp(caret + shift, 0, _textBox.Text.Length), 0);
             // Aligned for the old style until measured for the new one.
             Realign();
+            _editor.KeepInView(this);
         }
         if (Block.Kind is not (BlockKind.Code or BlockKind.Table))
         {
@@ -1725,6 +1729,15 @@ internal sealed partial class BlockRow : Grid
             case VirtualKey.Tab when multiline && !shift:
                 e.Handled = true;
                 InsertText("    ");
+                break;
+            // The note's first and last text (the Mac's Cmd+Up/Down; Windows' Ctrl+Home/End).
+            case VirtualKey.Home when ctrl && !shift:
+                e.Handled = true;
+                _editor.FocusEdge(end: false);
+                break;
+            case VirtualKey.End when ctrl && !shift:
+                e.Handled = true;
+                _editor.FocusEdge(end: true);
                 break;
             case VirtualKey.Up when noSelection && OnFirstLine():
                 e.Handled = true;

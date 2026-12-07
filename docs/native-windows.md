@@ -357,7 +357,13 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   (Ctrl+E: inline code); Ctrl+Shift+Enter toggles a checklist item. Arrow
   keys move between blocks at the edges; Up/Down keep the caret's x (the
   goal column) like lines of one text view; Home/End stay in the block and
-  never scroll the note (RichEdit doesn't always mark them handled). A drag
+  never scroll the note (RichEdit doesn't always mark them handled), and
+  Ctrl+Home/End go to the note's first and last text (the Mac's Cmd+Up/Down).
+  Enter at the start of a line opens a paragraph above and keeps the caret
+  with the text, as a newline does on the Mac. An edit that moves the caret's
+  block out of view (Enter, a heading typed, a wrapped line) scrolls in the
+  frame that shows it (`KeepInView`); a text box's bring-into-view request is
+  kept to its own bounds, so nothing scrolls a few pixels more a frame later. A drag
   that starts in a block not yet being edited selects within it, and keeps
   extending into the next blocks after the text box closes (only the rows'
   own capture loss ends a drag).

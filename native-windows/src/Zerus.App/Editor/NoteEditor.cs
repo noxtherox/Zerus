@@ -80,6 +80,7 @@ public sealed partial class NoteEditor : UserControl
         InitializePasteBusy(root);
         InitializeVisibleHeading();
         InitializeFaces();
+        _rows.BringIntoViewRequested += KeepRequestToBox;
         Content = root;
         _preview = new NotePreview(this);
         IsTabStop = true;
@@ -602,6 +603,18 @@ public sealed partial class NoteEditor : UserControl
         }
     }
 
+    /// <summary>Starts editing the note's first or last editable block, at its start or end.</summary>
+    internal void FocusEdge(bool end)
+    {
+        for (var step = 0; step < Blocks.Count; step++)
+        {
+            var i = end ? Blocks.Count - 1 - step : step;
+            if (!Blocks[i].IsEditable || RowAt(i) is not { } row) continue;
+            row.BeginEdit(end ? int.MaxValue : 0);
+            return;
+        }
+    }
+
     internal void FollowLink(string target, bool isWiki) => LinkInvoked?.Invoke(this, (target, isWiki));
 
     internal void Undo(BlockRow? row) => ApplyHistory(redo: false, row);
@@ -638,7 +651,38 @@ public sealed partial class NoteEditor : UserControl
         RefreshStale(focus);
         // Tables are edited in their grid; a new or restored table isn't opened as source.
         if (focus?.Block.Kind != BlockKind.Table) focus?.BeginEdit(target.Offset);
+        if (focus is not null) KeepInView(focus);
     }
+
+    /// <summary>Scrolls a block that an edit moved out of view back in at once,
+    /// so the frame showing the edit shows it in view (the text box's own
+    /// bring-into-view comes a frame or two later, after the edit is drawn).</summary>
+    internal void KeepInView(BlockRow row)
+    {
+        _scroller.UpdateLayout();
+        if (row.ActualHeight <= 0 || _scroller.ViewportHeight <= 0) return;
+        var top = row.TransformToVisual(_scroller).TransformPoint(default).Y;
+        var bottom = top + row.ActualHeight;
+        var shift = bottom > _scroller.ViewportHeight ? Math.Min(bottom - _scroller.ViewportHeight, top) : top < 0 ? top : 0;
+        if (Math.Abs(shift) < 0.5) return;
+        _scroller.ChangeView(null, Math.Max(0, _scroller.VerticalOffset + shift), null, disableAnimation: true);
+    }
+
+    /// <summary>A text box asks to be brought into view for an area taller than
+    /// itself (its caret area reaches ~10 px below the text), so the scroller
+    /// would scroll a few pixels more a frame after KeepInView showed the block,
+    /// and again at the bottom of the note while typing. The request is kept to
+    /// the box's own bounds.</summary>
+    private void KeepRequestToBox(object sender, Microsoft.UI.Xaml.BringIntoViewRequestedEventArgs e)
+    {
+        if (e.TargetElement is not RichEditBox box || box.ActualHeight <= 0) return;
+        var rect = e.TargetRect;
+        if (rect.Bottom <= box.ActualHeight + 0.5) return;
+        var top = Math.Min(Math.Max(0, rect.Top), box.ActualHeight);
+        e.TargetRect = new Windows.Foundation.Rect(rect.X, top, rect.Width, Math.Max(0, box.ActualHeight - top));
+    }
+
+
 
     // ---- Block selection ----
 

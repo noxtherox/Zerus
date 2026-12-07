@@ -655,16 +655,17 @@ public sealed partial class BlockDocument
 
         // Paragraphs and headings: a new paragraph, separated by a blank line
         // so other Markdown readers keep them apart. Enter at the start of a
-        // non-empty line opens space above it instead.
+        // non-empty line opens space above it instead; the caret stays at the
+        // start of the text, as a newline typed there does on the Mac.
         if (caret == 0 && block.Text.Length > 0)
         {
             Insert(index, null, Block.LeadingWhitespace(block.Prefix), string.Empty, BlockKind.Paragraph, Newline);
             if (block.Kind == BlockKind.Paragraph)
             {
                 Insert(index + 1, null, string.Empty, string.Empty, BlockKind.Blank, Newline);
-                return new CaretTarget(index, 0);
+                return new CaretTarget(index + 2, 0);
             }
-            return new CaretTarget(index, 0);
+            return new CaretTarget(index + 1, 0);
         }
         if (right.StartsWith('\n') || left.EndsWith('\n'))
         {
