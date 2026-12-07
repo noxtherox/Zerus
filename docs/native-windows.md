@@ -370,8 +370,10 @@ The note pane is a native block editor (`Zerus.App/Editor`) over
   extending into the next blocks after the text box closes (only the rows'
   own capture loss ends a drag).
 - **Undo:** Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z cover the whole note, including
-  Enter, joins, paste and delete. Typing in one block merges into one step
-  until a 1.5 s pause. Undo re-parses the earlier text, so it restores exact
+  Enter, joins, paste and delete. A run of typing in one block is one step,
+  however long it pauses, until the caret moves (a click, an arrow, Home/End,
+  Page Up/Down) or another change, as in the Mac's text view. Undo re-parses
+  the earlier text, so it restores exact
   bytes.
 - **Block selection:** Shift+Up/Down past a block's edge, Ctrl+A twice, or
   Shift+click selects whole blocks; Ctrl+C copies their exact Markdown,

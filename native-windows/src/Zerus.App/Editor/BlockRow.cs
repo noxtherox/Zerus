@@ -921,6 +921,7 @@ internal sealed partial class BlockRow : Grid
         box.TextChanged += OnTextChanged;
         box.Control.PreviewKeyDown += OnPreviewKeyDown;
         box.Control.AddHandler(UIElement.KeyDownEvent, KeepLineKeys, handledEventsToo: true);
+        box.Control.AddHandler(UIElement.PointerPressedEvent, BreakTypingOnPress, handledEventsToo: true);
         box.Control.LostFocus += OnLostFocus;
         box.Paste += OnPaste;
         box.SelectionChanged += OnSelectionChanged;
@@ -1345,6 +1346,7 @@ internal sealed partial class BlockRow : Grid
         box.TextChanged -= OnTextChanged;
         box.Control.PreviewKeyDown -= OnPreviewKeyDown;
         box.Control.RemoveHandler(UIElement.KeyDownEvent, KeepLineKeys);
+        box.Control.RemoveHandler(UIElement.PointerPressedEvent, BreakTypingOnPress);
         box.Control.LostFocus -= OnLostFocus;
         box.Paste -= OnPaste;
         box.SelectionChanged -= OnSelectionChanged;
@@ -1637,11 +1639,22 @@ internal sealed partial class BlockRow : Grid
         if (e.Key is VirtualKey.Home or VirtualKey.End && !IsDown(VirtualKey.Control)) e.Handled = true;
     };
 
+    /// <summary>A click in the text moves the caret: the run of typing ends.</summary>
+    private PointerEventHandler BreakTypingOnPress => _breakTypingOnPress ??= (_, _) => _editor.BreakTyping();
+
+    private PointerEventHandler? _breakTypingOnPress;
+
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (_textBox is null)
         {
             return;
+        }
+        // Moving the caret ends the run of typing that undoes as one step (as on the Mac).
+        if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down
+            or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown)
+        {
+            _editor.BreakTyping();
         }
         if (_editor.Completion.Key(e.Key))
         {

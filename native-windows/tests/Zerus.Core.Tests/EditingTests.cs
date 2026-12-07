@@ -291,20 +291,23 @@ public sealed class UndoAndRangeTests
     }
 
     [Fact]
-    public void a_pause_or_another_block_starts_a_new_undo_step()
+    public void a_caret_move_or_another_block_starts_a_new_undo_step_but_a_pause_does_not()
     {
         var document = BlockDocument.Parse("a\n\nb\n");
         document.RecordChange(ChangeKind.Typing, new CaretTarget(0, 1), T0);
         document.SetText(0, "a1", out _);
         document.RecordChange(ChangeKind.Typing, new CaretTarget(0, 2), T0.AddSeconds(5));
         document.SetText(0, "a12", out _);
-        document.RecordChange(ChangeKind.Typing, new CaretTarget(2, 1), T0.AddSeconds(5.1));
+        document.BreakTyping();
+        document.RecordChange(ChangeKind.Typing, new CaretTarget(0, 0), T0.AddSeconds(6));
+        document.SetText(0, "xa12", out _);
+        document.RecordChange(ChangeKind.Typing, new CaretTarget(2, 1), T0.AddSeconds(6.1));
         document.SetText(2, "b1", out _);
 
         document.Undo(default);
-        Assert.Equal("a12\n\nb\n", document.Serialize());
+        Assert.Equal("xa12\n\nb\n", document.Serialize());
         document.Undo(default);
-        Assert.Equal("a1\n\nb\n", document.Serialize());
+        Assert.Equal("a12\n\nb\n", document.Serialize());
         document.Undo(default);
         Assert.Equal("a\n\nb\n", document.Serialize());
     }

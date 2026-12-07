@@ -618,6 +618,9 @@ public sealed partial class NoteEditor : UserControl
 
     internal void FollowLink(string target, bool isWiki) => LinkInvoked?.Invoke(this, (target, isWiki));
 
+    /// <summary>The caret moved by a click or a navigation key: the next key typed starts a new undo step.</summary>
+    internal void BreakTyping() => _session?.Document.BreakTyping();
+
     internal void Undo(BlockRow? row) => ApplyHistory(redo: false, row);
 
     internal void Redo(BlockRow? row) => ApplyHistory(redo: true, row);
