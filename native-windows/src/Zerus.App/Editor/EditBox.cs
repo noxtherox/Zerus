@@ -583,11 +583,16 @@ internal sealed partial class EditBox
             var first = Control.Document.GetRange(0, 1).CharacterFormat;
             if (_rich && _shown.Styles[0].HasFlag(InlineStyle.Code)) face = "Cascadia Mono";
             if (!string.Equals(first.Name, face, StringComparison.OrdinalIgnoreCase)) return false;
-            if (!_rich) return true;
             // Text typed but not handled yet (TextChanged comes after the frame)
-            // moves what follows the caret by its length.
+            // moves what follows the caret by its length; it is drawn as RichEdit formatted it.
             var typed = DocumentText().Length - _display.Length;
             var caret = Control.Document.Selection.StartPosition - Math.Max(0, typed);
+            if (typed > 0 && caret > 0 && (!_rich || !_shown.Styles[Math.Min(caret, _shown.Styles.Count) - 1].HasFlag(InlineStyle.Code)))
+            {
+                var name = Control.Document.GetRange(caret, caret + typed).CharacterFormat.Name;
+                if (!string.Equals(name, family == FontFamily.XamlAutoFontFamily.Source ? AutoFace(Control.FontSize) : family, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            if (!_rich) return true;
             for (var index = 0; index < _display.Length; index++)
             {
                 if (!_shown.Styles[index].HasFlag(InlineStyle.Bold)) continue;
