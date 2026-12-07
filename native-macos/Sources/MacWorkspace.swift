@@ -1165,8 +1165,10 @@ final class MacWorkspace {
         restoringNavigation = restoring
         if record { recordNavigation(tab) }; persistNavigation()
     }
-    func activateTab(_ tab: MacTab, record: Bool = true) async {
-        switch tab { case .note(let path): await openNote(path, record: record, newTab: true); case .collection(let value): await openCollection(value, record: record); case .folder(let path): await openCollection(path, folder: true, record: record) }
+    /// `newTab: false` replaces the current unpinned tab when `tab` is not
+    /// already open, as Back/Forward does; tab-bar activation appends.
+    func activateTab(_ tab: MacTab, record: Bool = true, newTab: Bool = true) async {
+        switch tab { case .note(let path): await openNote(path, record: record, newTab: newTab); case .collection(let value): await openCollection(value, record: record, newTab: newTab); case .folder(let path): await openCollection(path, folder: true, record: record, newTab: newTab) }
     }
     private func recordNavigation(_ tab: MacTab) {
         if navigation.indices.contains(navigationIndex), navigation[navigationIndex] == tab { return }
@@ -1263,7 +1265,9 @@ final class MacWorkspace {
         guard navigation.indices.contains(next) else { return }
         let previous = navigationIndex; navigationIndex = next
         let tab = navigation[next]
-        await activateTab(tab, record: false)
+        // History moves within the current tab, like a browser. It only
+        // switches tabs when the destination is already open in one.
+        await activateTab(tab, record: false, newTab: false)
         if activeTab != tab { navigationIndex = previous }
     }
     func closeTab(_ tab: MacTab) async {
