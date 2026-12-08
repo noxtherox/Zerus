@@ -7,6 +7,7 @@ class AdaptiveTextView: UITextView {
     private var presentationTraits: UITraitCollection?
     private var presentationWidth: CGFloat = -1
     private var presentedAttachments: [ObjectIdentifier: UInt64] = [:]
+    private var tableViews: [ObjectIdentifier: TableBlockView] = [:]
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
@@ -27,6 +28,7 @@ class AdaptiveTextView: UITextView {
     }
     override func layoutSubviews() {
         super.layoutSubviews()
+        defer { positionTables() }
         guard !sourceMode, markedTextRange == nil, window != nil, let text = attributedText else { return }
         let width = max(140, min(700, bounds.width - textContainerInset.left - textContainerInset.right - 2 * textContainer.lineFragmentPadding))
         let traits = traitCollection
@@ -50,6 +52,34 @@ class AdaptiveTextView: UITextView {
         if refreshed, let manager = textLayoutManager, let range = manager.textContentManager?.documentRange {
             manager.invalidateLayout(for: range)
             setNeedsLayout()
+        }
+    }
+
+    /// Each table token gets a live, horizontally scrollable view placed over
+    /// the space TextKit reserves for it.
+    private func positionTables() {
+        var retained = Set<ObjectIdentifier>()
+        if !sourceMode, let text = attributedText {
+            text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { item, range, _ in
+                guard let table = item as? TableAttachment,
+                      let start = position(from: beginningOfDocument, offset: range.location),
+                      let end = position(from: start, offset: 1), let glyph = textRange(from: start, to: end) else { return }
+                let identity = ObjectIdentifier(table)
+                var view = tableViews[identity]
+                if view?.attachment !== table { view?.removeFromSuperview(); view = nil }
+                let live = view ?? TableBlockView(attachment: table)
+                if view == nil { table.register(live); tableViews[identity] = live; addSubview(live) }
+                retained.insert(identity)
+                let rect = firstRect(for: glyph)
+                live.isHidden = rect.isEmpty || !rect.origin.x.isFinite || !rect.origin.y.isFinite
+                if !live.isHidden {
+                    live.frame = CGRect(x: rect.minX, y: rect.maxY - table.bounds.height, width: table.bounds.width, height: table.bounds.height)
+                    live.show(convert(bounds, to: live))
+                }
+            }
+        }
+        for identity in Array(tableViews.keys) where !retained.contains(identity) {
+            tableViews.removeValue(forKey: identity)?.removeFromSuperview()
         }
     }
 }

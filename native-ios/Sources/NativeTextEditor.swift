@@ -485,7 +485,8 @@ final class ZerusTextView: AdaptiveTextView {
         var retainedBlocks = Set<ObjectIdentifier>()
         if !sourceMode, let value = attributedText {
             value.enumerateAttribute(.attachment, in: NSRange(location: 0, length: value.length)) { item, range, _ in
-                if let block = item as? MarkdownAttachment,
+                // Tables host their own scrollable, tappable view.
+                if let block = item as? MarkdownAttachment, !(block is TableAttachment),
                    let start = position(from: beginningOfDocument, offset: range.location),
                    let end = position(from: start, offset: 1), let glyph = textRange(from: start, to: end) {
                     let identity = ObjectIdentifier(block)

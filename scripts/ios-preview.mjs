@@ -115,8 +115,8 @@ function sessionSimulator() {
     let udid = devices.find((d) => d.udid === existing?.udid && d.isAvailable)?.udid;
     if (!udid) {
       const { runtimes } = JSON.parse(simctl('list', 'runtimes', 'available', '--json'));
-      const runtime = runtimes.filter((r) => r.platform === 'iOS').sort((a, b) => a.version.localeCompare(b.version, undefined, { numeric: true })).at(-1);
-      if (!runtime) throw new Error('No iOS Simulator runtime is installed.');
+      const runtime = runtimes.filter((r) => r.platform === 'iOS' && (r.supportedDeviceTypes ?? []).some((t) => t.identifier === deviceType)).sort((a, b) => a.version.localeCompare(b.version, undefined, { numeric: true })).at(-1);
+      if (!runtime) throw new Error(`No installed iOS Simulator runtime supports ${deviceType}.`);
       console.log(`Creating ${simulatorName} for this session (${runtime.name}).`);
       udid = simctl('create', simulatorName, deviceType, runtime.identifier).trim();
     }
