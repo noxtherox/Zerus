@@ -122,6 +122,8 @@ internal sealed partial class BlockRow : Grid
         _content.ContextFlyout = block.Kind == BlockKind.Code ? _editor.CodeMenu(this) : null;
         _content.Background = null;
         _content.CornerRadius = new CornerRadius(0);
+        // A table's card hugs its columns instead of spanning the note (MacRichTable).
+        _content.HorizontalAlignment = block.Kind == BlockKind.Table ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         Margin = new Thickness(block.IsListItem ? block.Indent * 8 : 0, 0, 0, 0);
         var scale = EditorStyle.Scale;
         var after = block.IsListItem ? EditorStyle.ListItemSpacing : Math.Max(2 * scale, EditorStyle.ParagraphSpacing / 2);

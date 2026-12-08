@@ -73,7 +73,13 @@ internal static class TableView
         }
         if (owner is not null && startEditing is { } start && start.Row < table.Rows.Count && start.Column < table.Columns)
         {
-            Edit(owner, grid, table, start.Row, start.Column);
+            // Once laid out, so the cell editor can take the cell's measured box.
+            void Begin(object sender, RoutedEventArgs e)
+            {
+                grid.Loaded -= Begin;
+                Edit(owner, grid, table, start.Row, start.Column);
+            }
+            grid.Loaded += Begin;
         }
         return grid;
     }
@@ -166,13 +172,39 @@ internal static class TableView
     {
         if (owner.ReadOnly) return;
         if (grid.Children.OfType<Border>().FirstOrDefault(cell => Grid.GetRow(cell) == row && Grid.GetColumn(cell) == column) is not { } host) return;
+        var shown = host.Child;
+        var padding = host.Padding;
+        // The editor takes the cell's exact box: the column and row keep their
+        // size, so the table doesn't jump as a cell opens or closes. Its own
+        // border and padding stand in for the cell's padding; wrapping keeps a
+        // long cell inside its column (and drops the clear button).
         var box = new TextBox
         {
             Text = table.Rows[row][column],
-            MinWidth = 120,
             FontSize = BlockRow.BodySize - 1,
             AcceptsReturn = false,
+            TextWrapping = TextWrapping.Wrap,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(Math.Max(0, padding.Left - 1), Math.Max(0, padding.Top - 1), Math.Max(0, padding.Right - 1), Math.Max(0, padding.Bottom - 1)),
+            BorderThickness = new Thickness(1),
+            TextAlignment = table.Alignments[column] switch
+            {
+                TableAlignment.Center => TextAlignment.Center,
+                TableAlignment.Right => TextAlignment.Right,
+                _ => TextAlignment.Left,
+            },
         };
+        if (host.ActualWidth > 0)
+        {
+            box.Width = host.ActualWidth - host.BorderThickness.Left - host.BorderThickness.Right;
+            box.MinHeight = host.ActualHeight - host.BorderThickness.Top - host.BorderThickness.Bottom;
+        }
+        else
+        {
+            box.MinWidth = 120;
+        }
+        host.Padding = new Thickness(0);
         host.Child = box;
         owner.CellEditor = box;
         var finished = false;
@@ -181,16 +213,29 @@ internal static class TableView
             if (finished) return;
             finished = true;
             if (owner.CellEditor == box) owner.CellEditor = null;
+            var changed = false;
             if (commit && box.Text != table.Rows[row][column])
             {
                 // Cells are one line; pipes are escaped when written.
                 table.Rows[row][column] = box.Text.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
+                changed = true;
             }
             if (nextRow >= table.Rows.Count)
             {
                 table.InsertRow(table.Rows.Count);
+                changed = true;
             }
-            owner.ReplaceTable(table.Markdown, nextRow >= 0 ? (nextRow, nextColumn) : null);
+            if (changed)
+            {
+                owner.ReplaceTable(table.Markdown, nextRow >= 0 ? (nextRow, nextColumn) : null);
+                return;
+            }
+            // Nothing changed: the cell goes back to its text in place, and
+            // Tab moves on in the same grid, instead of re-rendering the
+            // whole table (which flickered as the caret left it).
+            host.Padding = padding;
+            host.Child = shown;
+            if (nextRow >= 0) Edit(owner, grid, table, nextRow, nextColumn);
         }
         box.PreviewKeyDown += (_, e) =>
         {
