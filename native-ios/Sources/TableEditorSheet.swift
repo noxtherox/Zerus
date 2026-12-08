@@ -17,7 +17,7 @@ enum TableCellContent {
         let parsed = rich(text), output = NSMutableAttributedString(string: "")
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = alignment == .right ? .right : alignment == .center ? .center : .left
-        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.lineBreakMode = .byWordWrapping
         for run in parsed.runs {
             let intent = run.inlinePresentationIntent ?? []
             var traits: UIFontDescriptor.SymbolicTraits = header ? [.traitBold] : []
@@ -33,54 +33,261 @@ enum TableCellContent {
     }
 }
 
+/// Measured geometry for a whole table: every row and column, sized to its
+/// content. Wider tables scroll sideways inside the note.
+struct TableLayout {
+    static let padding: CGFloat = 10, captionGap: CGFloat = 14
+    let columnWidths: [CGFloat]
+    let rowHeights: [CGFloat]
+    let columnOffsets: [CGFloat]
+    let rowOffsets: [CGFloat]
+    let viewportWidth: CGFloat
+    let caption: String
+    let captionHeight: CGFloat
+    var contentWidth: CGFloat { columnOffsets.last ?? 0 }
+    var gridHeight: CGFloat { rowOffsets.last ?? 0 }
+    var totalHeight: CGFloat { gridHeight + captionHeight + Self.captionGap * 2 }
+    var scrolls: Bool { contentWidth > viewportWidth + 0.5 }
+
+    init(table: MarkdownTable, images: [String: UIImage], width: CGFloat) {
+        let padding = Self.padding, body = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: .current)
+        let minimumRow = ceil(body.lineHeight + padding * 2), imageHeight: CGFloat = 64
+        var natural = Array(repeating: CGFloat(72), count: table.columns)
+        for (rowIndex, row) in table.rows.enumerated() {
+            for column in 0..<table.columns {
+                let cell = row[column]
+                if let reference = TableCellContent.imageReferences(cell).first, let image = images[reference] {
+                    natural[column] = max(natural[column], imageHeight * image.size.width / max(image.size.height, 1) + padding * 2)
+                } else {
+                    let size = TableCellContent.drawn(cell, header: rowIndex == 0, alignment: .left).boundingRect(
+                        with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+                    natural[column] = max(natural[column], ceil(size.width) + padding * 2)
+                }
+            }
+        }
+        var widths = natural.map { min($0, 260) }
+        let total = widths.reduce(0, +)
+        if total < width, total > 0 { widths = widths.map { $0 * width / total } }
+        var heights: [CGFloat] = []
+        for (rowIndex, row) in table.rows.enumerated() {
+            var height = minimumRow
+            for column in 0..<table.columns {
+                let cell = row[column]
+                if let reference = TableCellContent.imageReferences(cell).first, images[reference] != nil {
+                    height = max(height, imageHeight + padding * 2)
+                } else {
+                    let size = TableCellContent.drawn(cell, header: rowIndex == 0, alignment: .left).boundingRect(
+                        with: CGSize(width: widths[column] - padding * 2, height: CGFloat.greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+                    height = max(height, ceil(size.height) + padding * 2)
+                }
+            }
+            heights.append(min(height, body.lineHeight * 8 + padding * 2))
+        }
+        columnWidths = widths; rowHeights = heights; viewportWidth = width
+        columnOffsets = widths.reduce(into: [0]) { $0.append($0.last! + $1) }
+        rowOffsets = heights.reduce(into: [0]) { $0.append($0.last! + $1) }
+        caption = "\(table.rows.count - 1) rows × \(table.columns) columns · Tap to edit"
+        captionHeight = ceil((caption as NSString).boundingRect(
+            with: CGSize(width: width - padding * 2, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: Self.captionAttributes, context: nil).height) + 2
+    }
+
+    static var captionAttributes: [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byWordWrapping
+        return [.font: UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: .current), .foregroundColor: NativeThemeUIKit.accent, .paragraphStyle: paragraph]
+    }
+
+    /// Draws the grid cells that intersect `dirty`, in grid coordinates.
+    func drawGrid(_ table: MarkdownTable, images: [String: UIImage], in context: CGContext, dirty: CGRect) {
+        let padding = Self.padding
+        let firstRow = max(0, (rowOffsets.firstIndex { $0 > dirty.minY } ?? rowOffsets.count) - 1)
+        for rowIndex in firstRow..<table.rows.count {
+            let top = rowOffsets[rowIndex]
+            guard top < dirty.maxY else { break }
+            let row = table.rows[rowIndex]
+            for column in 0..<table.columns {
+                let rect = CGRect(x: columnOffsets[column], y: top, width: columnWidths[column], height: rowHeights[rowIndex])
+                guard rect.intersects(dirty) else { continue }
+                if rowIndex == 0 { UIColor.tertiarySystemFill.setFill(); context.fill(rect) }
+                if let reference = TableCellContent.imageReferences(row[column]).first, let image = images[reference] {
+                    let area = rect.insetBy(dx: padding, dy: padding), scale = min(area.width / image.size.width, area.height / image.size.height)
+                    image.draw(in: CGRect(x: area.midX - image.size.width * scale / 2, y: area.midY - image.size.height * scale / 2, width: image.size.width * scale, height: image.size.height * scale))
+                } else {
+                    TableCellContent.drawn(row[column], header: rowIndex == 0, alignment: table.alignments[column])
+                        .draw(with: rect.insetBy(dx: padding, dy: padding), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+                }
+                UIColor.separator.setStroke(); context.setLineWidth(0.5); context.stroke(rect)
+            }
+        }
+    }
+}
+
 final class TableAttachment: MarkdownAttachment, ImagePresentingTextAttachment {
     let table: MarkdownTable
-    private var images: [String: UIImage]
+    private(set) var images: [String: UIImage]
     private(set) var presentationRevision: UInt64 = 0
+    private(set) var layout: TableLayout
+    private(set) var traits = UITraitCollection.current
+    private var snapshot: UIImage?
+    private let views = NSHashTable<TableBlockView>.weakObjects()
     func updateImages(_ images: [String: UIImage]) {
         guard MarkdownText.imageIdentities(self.images) != MarkdownText.imageIdentities(images) else { return }
         self.images = images; presentationRevision &+= 1
     }
     init(table: MarkdownTable, width: CGFloat, images: [String: UIImage]) {
         self.table = table; self.images = images
+        layout = TableLayout(table: table, images: images, width: max(140, min(width, 700)))
         super.init(markdown: table.markdown, editLabel: "Edit table", summary: "\(table.rows.count - 1) rows, \(table.columns) columns. " + table.rows[0].map(TableCellContent.plain).joined(separator: ", "))
         refreshPresentation(width: width)
     }
     func refreshPresentation(width: CGFloat) {
-        let width = max(140, min(width, 700)), count = min(4, table.columns)
-        let cellWidth = width / CGFloat(count), padding: CGFloat = 10
-        let cellHeight = max(52, min(100, UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: .current).lineHeight * 2 + padding * 2))
-        let visible = table.rows.prefix(5), caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: .current)
-        let label = "\(table.rows.count - 1) rows × \(table.columns) columns · Tap to edit"
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byWordWrapping
-        let captionAttributes: [NSAttributedString.Key: Any] = [.font: caption, .foregroundColor: NativeThemeUIKit.accent, .paragraphStyle: paragraph]
-        let captionWidth = width - padding * 2
-        let captionHeight = ceil((label as NSString).boundingRect(
-            with: CGSize(width: captionWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: captionAttributes, context: nil).height) + 2
-        let height = CGFloat(visible.count) * cellHeight + captionHeight + 28
-        image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height)).image { context in
-            NativeThemeUIKit.codeSurface.setFill()
-            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: width, height: height), cornerRadius: 12).fill()
-            for (rowIndex, row) in visible.enumerated() {
-                for column in 0..<count {
-                    let rect = CGRect(x: CGFloat(column) * cellWidth, y: CGFloat(rowIndex) * cellHeight, width: cellWidth, height: cellHeight)
-                    if rowIndex == 0 { UIColor.tertiarySystemFill.setFill(); context.fill(rect) }
-                    if let reference = TableCellContent.imageReferences(row[column]).first, let image = images[reference] {
-                        let area = rect.insetBy(dx: padding, dy: padding), scale = min(area.width / image.size.width, area.height / image.size.height)
-                        image.draw(in: CGRect(x: area.midX - image.size.width * scale / 2, y: area.midY - image.size.height * scale / 2, width: image.size.width * scale, height: image.size.height * scale))
-                    } else {
-                        TableCellContent.drawn(row[column], header: rowIndex == 0, alignment: table.alignments[column]).draw(with: rect.insetBy(dx: padding, dy: padding), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
-                    }
-                    UIColor.separator.setStroke(); context.cgContext.setLineWidth(0.5); context.cgContext.stroke(rect)
+        let width = max(140, min(width, 700))
+        traits = UITraitCollection.current
+        layout = TableLayout(table: table, images: images, width: width)
+        snapshot = nil
+        bounds = CGRect(x: 0, y: 0, width: width, height: layout.totalHeight)
+        for view in views.allObjects { view.apply() }
+    }
+    /// The editor shows a live, scrollable view; this bitmap of the visible
+    /// width serves rich copy and other non-view consumers, rendered on demand.
+    override var image: UIImage? {
+        get {
+            if let snapshot { return snapshot }
+            let size = bounds.size, format = UIGraphicsImageRendererFormat.preferred()
+            format.scale = min(format.scale, sqrt(12_000_000 / max(size.width * size.height, 1)))
+            let layout = layout, table = table, images = images
+            let rendered = traits.performAsCurrentReturning {
+                UIGraphicsImageRenderer(size: size, format: format).image { context in
+                    NativeThemeUIKit.codeSurface.setFill()
+                    UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 12).fill()
+                    context.cgContext.saveGState()
+                    context.cgContext.clip(to: CGRect(x: 0, y: 0, width: size.width, height: layout.gridHeight))
+                    layout.drawGrid(table, images: images, in: context.cgContext, dirty: CGRect(x: 0, y: 0, width: size.width, height: layout.gridHeight))
+                    context.cgContext.restoreGState()
+                    (layout.caption as NSString).draw(in: CGRect(x: TableLayout.padding, y: layout.gridHeight + TableLayout.captionGap, width: size.width - TableLayout.padding * 2, height: layout.captionHeight), withAttributes: TableLayout.captionAttributes)
                 }
             }
-            (label as NSString).draw(in: CGRect(x: padding, y: height - captionHeight - 14, width: captionWidth, height: captionHeight), withAttributes: captionAttributes)
+            snapshot = rendered
+            return rendered
         }
-        bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        set { snapshot = newValue }
     }
+    /// TextKit only reserves the space; `AdaptiveTextView` lays a live
+    /// `TableBlockView` over it, so nothing is drawn here.
+    override func image(for imageBounds: CGRect, attributes: [NSAttributedString.Key: Any] = [:], location: any NSTextLocation, textContainer: NSTextContainer?) -> UIImage? {
+        Self.clear
+    }
+    private static let clear = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+    func register(_ view: TableBlockView) { views.add(view) }
     required init?(coder: NSCoder) { return nil }
+}
+
+private extension UITraitCollection {
+    func performAsCurrentReturning<T>(_ body: () -> T) -> T {
+        var result: T?
+        performAsCurrent { result = body() }
+        return result!
+    }
+}
+
+/// The whole table, laid out at natural column widths. Only on-screen tiles
+/// exist, so long tables stay light; wide tables scroll horizontally.
+final class TableBlockView: UIView, UIScrollViewDelegate {
+    private(set) weak var attachment: TableAttachment?
+    private let scroller = UIScrollView()
+    private let grid = UIView()
+    private let caption = UILabel()
+    private var tiles: [TileKey: TableTileView] = [:]
+    private var visible = CGRect.null
+    private var layout: TableLayout?
+    private struct TileKey: Hashable { let column: Int; let row: Int }
+    private static let tile: CGFloat = 512
+    init(attachment: TableAttachment) {
+        self.attachment = attachment
+        super.init(frame: CGRect(origin: .zero, size: attachment.bounds.size))
+        layer.cornerRadius = 12; layer.cornerCurve = .continuous; clipsToBounds = true
+        scroller.showsVerticalScrollIndicator = false; scroller.alwaysBounceVertical = false
+        scroller.scrollsToTop = false; scroller.contentInsetAdjustmentBehavior = .never
+        scroller.delegate = self
+        scroller.addSubview(grid); addSubview(scroller)
+        caption.numberOfLines = 0; addSubview(caption)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(edit)))
+        isAccessibilityElement = true; accessibilityTraits = .button
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, NativeThemeTrait.self]) { (view: TableBlockView, _: UITraitCollection) in view.redrawTiles() }
+        apply()
+    }
+    required init?(coder: NSCoder) { nil }
+    func apply() {
+        guard let attachment else { return }
+        let layout = attachment.layout
+        self.layout = layout
+        backgroundColor = NativeThemeUIKit.codeSurface
+        bounds.size = attachment.bounds.size
+        scroller.frame = CGRect(x: 0, y: 0, width: bounds.width, height: layout.gridHeight)
+        scroller.contentSize = CGSize(width: layout.contentWidth, height: layout.gridHeight)
+        if !layout.scrolls { scroller.contentOffset = .zero }
+        grid.frame = CGRect(x: 0, y: 0, width: layout.contentWidth, height: layout.gridHeight)
+        caption.attributedText = NSAttributedString(string: layout.caption, attributes: TableLayout.captionAttributes)
+        caption.frame = CGRect(x: TableLayout.padding, y: layout.gridHeight + TableLayout.captionGap, width: bounds.width - TableLayout.padding * 2, height: layout.captionHeight)
+        accessibilityLabel = attachment.editLabel
+        accessibilityValue = attachment.summary
+        accessibilityHint = "Opens the native editor"
+        for tile in tiles.values { tile.removeFromSuperview() }
+        tiles = [:]
+        updateTiles()
+    }
+    /// The part of this view its host currently shows, in this view's space.
+    func show(_ rect: CGRect) {
+        guard rect != visible else { return }
+        visible = rect; updateTiles()
+    }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) { updateTiles() }
+    private func redrawTiles() {
+        backgroundColor = NativeThemeUIKit.codeSurface
+        tiles.values.forEach { $0.setNeedsDisplay() }
+    }
+    private func updateTiles() {
+        guard let layout, let attachment else { return }
+        var wanted = Set<TileKey>()
+        let shown = visible.isNull ? bounds : visible.intersection(scroller.frame)
+        if !shown.isNull, !shown.isEmpty {
+            let area = CGRect(x: shown.minX + scroller.contentOffset.x, y: shown.minY, width: shown.width, height: shown.height)
+                .insetBy(dx: -Self.tile / 2, dy: -Self.tile / 2)
+                .intersection(CGRect(x: 0, y: 0, width: layout.contentWidth, height: layout.gridHeight))
+            if !area.isNull, !area.isEmpty {
+                for row in Int(area.minY / Self.tile)...Int((area.maxY - 0.5) / Self.tile) {
+                    for column in Int(area.minX / Self.tile)...Int((area.maxX - 0.5) / Self.tile) { wanted.insert(TileKey(column: column, row: row)) }
+                }
+            }
+        }
+        for (key, tile) in tiles where !wanted.contains(key) { tile.removeFromSuperview(); tiles[key] = nil }
+        for key in wanted where tiles[key] == nil {
+            let frame = CGRect(x: CGFloat(key.column) * Self.tile, y: CGFloat(key.row) * Self.tile, width: Self.tile, height: Self.tile)
+                .intersection(CGRect(x: 0, y: 0, width: layout.contentWidth, height: layout.gridHeight))
+            let tile = TableTileView(frame: frame, table: attachment.table, images: attachment.images, layout: layout)
+            grid.addSubview(tile); tiles[key] = tile
+        }
+    }
+    @objc private func edit() { attachment?.edit?() }
+    override func accessibilityActivate() -> Bool {
+        guard let edit = attachment?.edit else { return false }
+        edit(); return true
+    }
+}
+
+private final class TableTileView: UIView {
+    private let table: MarkdownTable, images: [String: UIImage], layout: TableLayout
+    init(frame: CGRect, table: MarkdownTable, images: [String: UIImage], layout: TableLayout) {
+        self.table = table; self.images = images; self.layout = layout
+        super.init(frame: frame)
+        isOpaque = false; backgroundColor = .clear; isUserInteractionEnabled = false
+    }
+    required init?(coder: NSCoder) { nil }
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        context.translateBy(x: -frame.minX, y: -frame.minY)
+        layout.drawGrid(table, images: images, in: context, dirty: rect.offsetBy(dx: frame.minX, dy: frame.minY))
+    }
 }
 
 struct TableEditRequest: Identifiable {
