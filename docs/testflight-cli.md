@@ -80,7 +80,26 @@ pnpm testflight -- --ipa artifacts/testflight/0.3.3-33/Zerus.ipa
 
 Run `pnpm testflight -- --help` for all options.
 
-## Build-number note
+## Legacy Tauri iOS: scene lifecycle and tao pin
+
+These rules apply only to the Tauri iOS target. The SwiftUI app owns its
+lifecycle through `App`/`WindowGroup` and must not use `TaoSceneDelegate`.
+
+Apps built with the iOS 27 SDK must adopt the scene lifecycle. Keep
+`UIApplicationSceneManifest`, `UIApplicationSupportsMultipleScenes = true`, the
+`UIWindowSceneSessionRoleApplication` configuration, and
+`UISceneDelegateClassName = TaoSceneDelegate` in both the canonical iOS plist
+and the generated Xcode project. `pnpm platform:verify` must fail if any part
+is missing. After archiving, confirm the archived app's own `Info.plist`
+carries that manifest.
+
+While Tauri 2.11 resolves tao `0.35.x`, keep the pinned upstream tao scene
+ownership fix in `src-tauri/Cargo.toml` and `Cargo.lock`. Do not remove the pin
+until the resolved Tauri runtime accepts tao `>= 0.36.0`: a scene manifest
+without that fix replaces the iOS 27 launch trap with an `EXC_BAD_ACCESS`
+during scene connection.
+
+## Legacy Tauri iOS: build number
 
 Tauri's `tauri ios build --build-number` value is appended to the configured
 build number; it does not replace `CFBundleVersion`. Do not use that flag for
