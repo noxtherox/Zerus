@@ -254,11 +254,11 @@ public sealed partial class MainWindow : Window
             var hidden = selectKey[7..];
             selectKey = _tabs.CollapsedFolders.Where(folder => hidden.StartsWith(folder + "/", StringComparison.Ordinal)).Select(folder => "folder:" + folder).FirstOrDefault() ?? selectKey;
         }
-        var index = Math.Max(folders.FindIndex(folder => folder.Key == selectKey), 0);
+        var selected = folders.Find(folder => folder.Key == selectKey) ?? folders[0];
         _rebuildingSidebar = true;
         // A fresh collection per change resets the list once instead of per item.
-        FolderList.ItemsSource = new BindableItems(folders);
-        FolderList.SelectedIndex = index;
+        FolderList.ItemsSource = new BindableItems(Zerus.App.Sidebar.SidebarDivider.Interleave(folders));
+        FolderList.SelectedItem = selected;
         _rebuildingSidebar = false;
     }
 

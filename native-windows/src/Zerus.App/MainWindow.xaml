@@ -104,6 +104,12 @@
                 </Button>
                 <ListView x:Name="FolderList" Grid.Row="2" SelectionMode="Single" ContextRequested="FolderList_ContextRequested"
                           SelectionChanged="FolderList_SelectionChanged">
+                    <ListView.Resources>
+                        <!-- Between the shortcuts, the folders, and Archive/Trash (Sidebar/SidebarDivider.cs). -->
+                        <DataTemplate x:Key="SidebarDividerTemplate">
+                            <Border Height="1" Margin="8,0" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                        </DataTemplate>
+                    </ListView.Resources>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="models:FolderItem">
                             <Grid Padding="{x:Bind Indent}" ColumnSpacing="6" MinHeight="32">

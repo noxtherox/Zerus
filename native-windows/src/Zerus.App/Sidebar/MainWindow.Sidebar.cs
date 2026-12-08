@@ -25,6 +25,10 @@ public sealed partial class MainWindow
         FolderList.DragOver += FolderList_DragOver;
         FolderList.Drop += FolderList_Drop;
         FolderList.DragItemsCompleted += (_, _) => _draggedFolder = null;
+        FolderList.ContainerContentChanging += FolderList_ContainerContentChanging;
+        // A selector is used only while ItemTemplate is unset.
+        FolderList.ItemTemplateSelector = new SidebarTemplateSelector(FolderList.ItemTemplate, (DataTemplate)FolderList.Resources["SidebarDividerTemplate"]);
+        FolderList.ItemTemplate = null;
         SidebarState.Changed += OnSidebarStateChanged;
         Closed += (_, _) => SidebarState.Changed -= OnSidebarStateChanged;
         // The Search button's right-click menu (MacWorkspaceView: sidebarItemsMenu(hiding: .search)).
@@ -35,6 +39,27 @@ public sealed partial class MainWindow
             AddSidebarItemsMenu(searchMenu, SidebarItems.Search);
         };
         SidebarSearchButton.ContextFlyout = searchMenu;
+    }
+
+    /// <summary>Makes divider rows short and inert (no hover, selection, focus
+    /// or drag). Containers are recycled, so other rows get the defaults back.</summary>
+    private static void FolderList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        var container = args.ItemContainer;
+        var divider = args.Item is SidebarDivider;
+        container.IsEnabled = !divider;
+        container.IsHitTestVisible = !divider;
+        container.IsTabStop = !divider;
+        if (divider)
+        {
+            container.MinHeight = 0;
+            container.Height = 13;
+        }
+        else
+        {
+            container.ClearValue(FrameworkElement.MinHeightProperty);
+            container.ClearValue(FrameworkElement.HeightProperty);
+        }
     }
 
     private void OnSidebarStateChanged(object? sender, string root)

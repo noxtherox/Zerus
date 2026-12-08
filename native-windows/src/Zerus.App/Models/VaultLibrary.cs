@@ -117,6 +117,10 @@ public sealed partial class FolderItem(string label, string? path, int depth, in
     public Microsoft.UI.Xaml.FrameworkElement IconElement { get; set; } = new Microsoft.UI.Xaml.Controls.FontIcon { Glyph = glyph, FontSize = 14 };
     public Microsoft.UI.Xaml.Thickness Indent => new(4 + Depth * 14, 0, 0, 0);
 
+    /// <summary>Starts a sidebar group (the vault folders, then Archive and
+    /// Trash), shown with a divider above it (Sidebar/SidebarDivider.cs).</summary>
+    public bool DividerAbove { get; init; }
+
     public bool HasChildren { get; set; }
     public bool Collapsed { get; set; }
     public Microsoft.UI.Xaml.Visibility ChevronVisibility => HasChildren ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
@@ -476,12 +480,12 @@ public sealed class VaultLibrary
             var count = counts[path];
             var depth = path.Count(character => character == '/');
             var label = path[(path.LastIndexOf('/') + 1)..];
-            items.Add(new FolderItem(label, path, depth, count, FolderItem.FolderGlyph));
+            items.Add(new FolderItem(label, path, depth, count, FolderItem.FolderGlyph) { DividerAbove = items[^1].Kind != CollectionKind.Folder });
         }
         // Archive and Trash are always listed (MacWorkspaceView sidebar), so
         // the Trash menu's Deleted Folders and Revisions stay reachable.
         var archived = Inventory.Count(note => note.Archived && !NoteOperations.IsTrashed(note.Path));
-        items.Add(new FolderItem("Archive", null, 0, archived, FolderItem.ArchiveGlyph, CollectionKind.Archive));
+        items.Add(new FolderItem("Archive", null, 0, archived, FolderItem.ArchiveGlyph, CollectionKind.Archive) { DividerAbove = true });
         var trashed = Inventory.Count(note => NoteOperations.IsTrashed(note.Path));
         items.Add(new FolderItem("Trash", null, 0, trashed, FolderItem.TrashGlyph, CollectionKind.Trash));
         return items;
