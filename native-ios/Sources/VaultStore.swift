@@ -1830,3 +1830,32 @@ extension VaultStore {
         } catch { if origin == workspaceID { self.error = "The default folder for new notes could not be updated. " + error.localizedDescription } }
     }
 }
+
+// MARK: - On-device AI chat writes
+
+extension VaultStore: LocalAIVaultWriter {
+    /// Writes a reviewed chat change. Open editors are flushed first and the
+    /// write is refused when the file no longer matches `expected`.
+    func writeLocalAINote(_ path: String, expected: String, content: String) async throws {
+        let origin = workspaceID
+        guard notes.contains(where: { $0.path == path && !$0.trashed }) else { throw VaultFailure(message: "That note is no longer in this vault.") }
+        try await agentOperation(workspace: origin) { io in
+            try await io.write(path, data: Data(content.utf8), expected: Data(expected.utf8))
+        }
+        guard workspaceID == origin, let index = notes.firstIndex(where: { $0.path == path }) else { return }
+        notes[index].content = content
+        notes[index].modified = Date()
+        sessions[path]?.reconcile(notes[index])
+    }
+
+    func createLocalAIChatNote(title: String, body: String) async throws -> String {
+        guard let note = await createNote(title: title, folder: defaultNoteFolder, body: body + "\n", workspace: workspaceID) else {
+            throw VaultFailure(message: error ?? "The note could not be created.")
+        }
+        return note.path
+    }
+
+    func localAIPropertyDefinitions(_ path: String) async -> [NativePropertyDefinition] {
+        (try? await propertyDefinitions(notePath: path, workspace: workspaceID)) ?? []
+    }
+}

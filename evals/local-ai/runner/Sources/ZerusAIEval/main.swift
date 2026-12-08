@@ -113,6 +113,7 @@ case "llm":
             case "ask": part = try await runAsk(llm, fixtures)
             case "summarize": part = try await runSummarize(llm, fixtures)
             case "edit": part = try await runEdits(llm, fixtures)
+            case "scenarios": part = try await runScenarios(llm, fixtures)
             default: part = []
             }
             log("  \(task): \(part.filter(\.pass).count)/\(part.count)")
