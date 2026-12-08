@@ -377,26 +377,38 @@ struct NativeLocalAskView: View {
     let create: (String) -> Void
     @State private var turns: [Turn] = []
     @State private var followUp = ""
+    @State private var status = "Searching your notes…"
     @State private var work: Task<Void, Never>?
 
     struct Turn: Identifiable {
         let id = UUID()
         let question: String
-        var state: State = .thinking("Searching your notes…")
-        enum State {
-            case thinking(String)
-            case done(LocalAIAskOutcome)
-        }
+        var reply: LocalAIChatReply?
     }
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(turns) { turn in Section { row(turn) } header: { Text(turn.question).textCase(nil).font(.headline) } }
+                ForEach($turns) { $turn in
+                    Section {
+                        if let reply = turn.reply {
+                            Text(NativeLocalAIProposalCard.markdown(reply.markdown)).textSelection(.enabled)
+                            ForEach($turn.reply.unwrapped.proposals) { $proposal in
+                                NativeLocalAIProposalCard(proposal: $proposal, open: open)
+                            }
+                        } else {
+                            HStack(spacing: 10) { ProgressView(); Text(status).foregroundStyle(.secondary) }
+                        }
+                    } header: { Text(turn.question).textCase(nil).font(.headline) }
+                }
                 if turns.count < 6, !busy {
                     Section { TextField("Ask a follow-up", text: $followUp).submitLabel(.send).onSubmit(askFollowUp) }
                 }
             }
+            .environment(\.openURL, OpenURLAction { url in
+                guard let path = LocalAIChat.path(from: url) else { return .systemAction }
+                open(path); return .handled
+            })
             .navigationTitle("Ask your notes").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -404,34 +416,7 @@ struct NativeLocalAskView: View {
         .onDisappear { work?.cancel() }
     }
 
-    private var busy: Bool { if case .thinking = turns.last?.state { true } else { false } }
-
-    @ViewBuilder private func row(_ turn: Turn) -> some View {
-        switch turn.state {
-        case .thinking(let message):
-            HStack(spacing: 10) { ProgressView(); Text(message).foregroundStyle(.secondary) }
-        case .done(.answer(let answer, let titles)):
-            Text(answer.answer).textSelection(.enabled)
-            if answer.found, !answer.verified {
-                Label("Check the cited notes: some quoted text wasn't found verbatim.", systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
-            }
-            ForEach(answer.sources, id: \.self) { path in Button(titles[path] ?? path, systemImage: "doc.text") { open(path) } }
-        case .done(.summary(let text, let path, let title)):
-            Text(text).textSelection(.enabled)
-            Button(title, systemImage: "doc.text") { open(path) }
-        case .done(.chooseNote(let hits, let instruction)):
-            Text("Which note should change?").foregroundStyle(.secondary)
-            ForEach(hits, id: \.path) { hit in
-                Button(hit.title, systemImage: "doc.text") {
-                    NativeLocalAI.shared.handOff = .init(workspaceID: vault.workspaceID, kind: .edit, instruction: instruction, path: hit.path)
-                    open(hit.path)
-                }
-            }
-            Button("Create a new note instead", systemImage: "square.and.pencil") { create(instruction) }
-        case .done(.failed(let message)):
-            Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-        }
-    }
+    private var busy: Bool { turns.last.map { $0.reply == nil } ?? false }
 
     private func askFollowUp() {
         let text = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -441,18 +426,132 @@ struct NativeLocalAskView: View {
     }
 
     private func start(_ text: String) {
-        let previous = turns.compactMap { turn -> String? in
-            if case .done(.answer(let answer, _)) = turn.state { return "Q: \(turn.question)\nA: \(answer.answer)" }
-            return nil
-        }.suffix(2)
+        let history = LocalAIChat.history(turns.compactMap { turn in turn.reply.map { (turn.question, LocalAIChat.plain($0.markdown)) } })
         turns.append(Turn(question: text))
         let index = turns.count - 1
+        status = "Searching your notes…"
         work = Task {
-            let outcome = await LocalAIAsk.respond(text, previous: Array(previous), vault: vault) { message in
-                if turns.indices.contains(index) { turns[index].state = .thinking(message) }
+            let reply = await LocalAIChat.respond(text, history: history, vault: vault, currentPath: nil) { status = $0 }
+            guard turns.indices.contains(index) else { return }
+            turns[index].reply = reply
+        }
+    }
+}
+
+private extension Optional where Wrapped == LocalAIChatReply {
+    /// Binding helper: a reply is always present once proposals show.
+    var unwrapped: LocalAIChatReply {
+        get { self ?? LocalAIChatReply(markdown: "", proposals: []) }
+        set { self = newValue }
+    }
+}
+
+/// A change proposed in chat: preview, review, apply, undo.
+struct NativeLocalAIProposalCard: View {
+    @Environment(VaultStore.self) private var vault
+    @Binding var proposal: LocalAIProposal
+    let open: (String) -> Void
+    /// Called with a line for the transcript after Apply/Undo.
+    var record: ((String) -> Void)? = nil
+    @State private var reviewing = false
+    @State private var working = false
+
+    static func markdown(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(proposal.title, systemImage: proposal.icon).font(.subheadline.bold())
+            preview
+            switch proposal.state {
+            case .pending:
+                HStack(spacing: 12) {
+                    Button("Review") { reviewing = true }
+                    Button("Discard", role: .destructive) { proposal.state = .discarded }
+                    Spacer()
+                    Button("Apply") { apply() }.buttonStyle(.borderedProminent).disabled(working)
+                }.buttonStyle(.bordered).font(.subheadline)
+            case .applied(let written):
+                HStack(spacing: 12) {
+                    Label("Applied", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Spacer()
+                    Button("Open") { open(written.path) }
+                    if written.before != nil { Button("Undo") { undo(written) }.disabled(working) }
+                }.buttonStyle(.bordered).font(.subheadline)
+            case .discarded: Text("Discarded").font(.footnote).foregroundStyle(.secondary)
+            case .undone: Text("Undone").font(.footnote).foregroundStyle(.secondary)
+            case .failed(let reason): Label(reason, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
             }
-            guard !Task.isCancelled, turns.indices.contains(index) else { return }
-            turns[index].state = .done(outcome)
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 14))
+        .sheet(isPresented: $reviewing) { review }
+    }
+
+    @ViewBuilder private var preview: some View {
+        switch proposal.kind {
+        case .change(let change):
+            if change.kind == .link { Text(change.linked.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary) }
+            else { Text("\(NativeLocalAIDiffView.lines(before: change.before, after: change.after).filter { $0.kind != 0 }.count) changed lines").font(.footnote).foregroundStyle(.secondary) }
+        case .properties(_, _, let ops, let before):
+            let after = LocalAIPipelines.applying(ops, to: before)
+            ForEach(Array(Set(ops.map(\.key))).sorted(), id: \.self) { key in
+                Text("\(key): \(Self.display(before[key])) → \(after[key].map(Self.display) ?? "removed")").font(.footnote)
+            }
+        case .newNote(let note):
+            Text(note.body).lineLimit(4).font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private var review: some View {
+        NavigationStack {
+            ScrollView {
+                switch proposal.kind {
+                case .change(let change): NativeLocalAIDiffView(before: change.before, after: change.after).padding()
+                case .properties: preview.padding()
+                case .newNote(let note):
+                    VStack(alignment: .leading, spacing: 10) { Text(note.title).font(.headline); Text(note.body).textSelection(.enabled) }.padding()
+                }
+            }
+            .navigationTitle(proposal.title).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { reviewing = false } }
+                if proposal.state == .pending { ToolbarItem(placement: .confirmationAction) { Button("Apply") { reviewing = false; apply() } } }
+            }
+        }
+    }
+
+    static func display(_ value: LocalAIPropertyValue?) -> String {
+        switch value {
+        case .text(let s): s
+        case .list(let l): l.isEmpty ? "—" : l.joined(separator: ", ")
+        case nil: "—"
+        }
+    }
+
+    private func apply() {
+        guard proposal.state == .pending else { return }
+        working = true
+        Task {
+            defer { working = false }
+            do {
+                let written = try await LocalAIChat.apply(proposal, to: vault)
+                proposal.state = .applied(written)
+                record?("_Applied: \(proposal.title)_")
+            } catch { proposal.state = .failed(error.localizedDescription) }
+        }
+    }
+
+    private func undo(_ written: LocalAIProposal.Written) {
+        working = true
+        Task {
+            defer { working = false }
+            do {
+                try await LocalAIChat.undo(written, in: vault)
+                proposal.state = .undone
+                record?("_Undone: \(proposal.title)_")
+            } catch { proposal.state = .failed(error.localizedDescription) }
         }
     }
 }

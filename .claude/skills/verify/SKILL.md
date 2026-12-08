@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Build/launch/drive recipe for verifying Zerus changes in a real browser.
+description: Build/launch/drive recipe for verifying changes to the Zerus React/Tauri web app in a real browser. Not for native macOS, iOS, or WinUI changes.
 ---
 
 # Verifying Zerus

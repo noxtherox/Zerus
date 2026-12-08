@@ -95,12 +95,6 @@ struct MacSearchView: View {
             let hits = await MacLocalAI.shared.search(trimmedQuery, in: workspace)
             if !Task.isCancelled { semantic = hits }
         }
-        .macSheet(item: $askQuestion) { ask in
-            MacLocalAskView(workspace: workspace, question: ask.text, open: { path in openLocal(path) }, handOff: { kind, instruction, path in
-                MacLocalAI.shared.handOff = .init(workspaceID: workspace.workspaceID, kind: kind, instruction: instruction, path: path)
-                askQuestion = nil; workspace.showSearch = false
-            })
-        }
         .macSheet(item: $openedTask, onDismiss: { refresh = UUID() }) { task in MacTaskEditor(store: workspace, task: task) }
         .macSheet(item: $openedFile) { lease in MacLeasedPreview(lease: lease) }
         .macSheet(item: $openedChat, onDismiss: { refresh = UUID() }) { chat in MacConversationChatView(workspace: workspace, chat: chat, launchNotice: chatNotice) }
@@ -125,7 +119,7 @@ struct MacSearchView: View {
                 Button("Ask AI", action: ask).keyboardShortcut(.return, modifiers: .command).hidden().frame(width: 0, height: 0)
                     .disabled(trimmedQuery.isEmpty || model.loading || opening)
             } else if localAsk {
-                Button("Ask your notes") { askQuestion = .init(text: trimmedQuery) }.keyboardShortcut(.return, modifiers: .command).hidden().frame(width: 0, height: 0)
+                Button("Ask your notes") { askLocally() }.keyboardShortcut(.return, modifiers: .command).hidden().frame(width: 0, height: 0)
             }
         }.padding(.horizontal, 16).padding(.vertical, 13).overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
     }
@@ -238,7 +232,7 @@ struct MacSearchView: View {
     }
 
     private func localAskRow(_ p: MacSearchPalette) -> some View {
-        Button { askQuestion = .init(text: trimmedQuery) } label: {
+        Button { askLocally() } label: {
             HStack(spacing: 10) {
                 Image(systemName: "sparkles").foregroundStyle(p.accent).frame(width: 22)
                 Text("Ask your notes: “\(trimmedQuery)”").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
@@ -247,6 +241,13 @@ struct MacSearchView: View {
         }.buttonStyle(.plain).macFont(.system(size: 12.5)).padding(.horizontal, 12).padding(.vertical, 9)
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
             .padding(.horizontal, 6).padding(.top, 8).padding(.bottom, 6)
+    }
+
+    /// Sends the query to the Ask panel beside the note and closes search.
+    private func askLocally() {
+        workspace.localChatQuestion = trimmedQuery
+        workspace.showLocalChat = true
+        workspace.showSearch = false
     }
 
     private func openLocal(_ path: String) {

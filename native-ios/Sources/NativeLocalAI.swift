@@ -267,6 +267,20 @@ import ZerusLocalAICore
         return sources
     }
 
+    /// Everything the assistant reads for one request.
+    func snapshot(_ vault: LocalAIVaultSource, currentPath: String?) async throws -> LocalAIVaultSnapshot {
+        guard let root = vault.root, let runtime else { throw VaultFailure(message: "Open a vault first.") }
+        let index = try searchIndex(for: root)
+        let notes = vault.localAINotes.filter { !$0.trashed }.map { LocalAINote(path: $0.path, content: $0.content) }
+        await index.setNotes(notes)
+        let embedder: LocalAIEmbedding? = searchReady ? try await runtime.embedder() : nil
+        return LocalAIVaultSnapshot(notes: notes, index: index, embedder: embedder, currentPath: currentPath, linkText: { note in
+            // Stable ids keep the link working after renames.
+            if let id = LocalAIFrontmatter.scalar("zerus-id", in: note.content), !id.isEmpty { return "[[zerus:\(id)|\(note.title)]]" }
+            return "[[\(note.title)]]"
+        })
+    }
+
     /// The top notes for a request (edit target confirmation).
     func candidates(for query: String, in vault: LocalAIVaultSource, limit: Int = 3) async -> [LocalAISearchHit] {
         guard let root = vault.root, let runtime, let index = try? searchIndex(for: root) else { return [] }
@@ -451,49 +465,404 @@ enum LocalAIActions {
     }
 }
 
-// MARK: - Ask
+// MARK: - Chat
 
-/// One answer in an Ask conversation.
-enum LocalAIAskOutcome {
-    case answer(LocalAIAnswer, titles: [String: String])
-    case summary(String, path: String, title: String)
-    /// Edit requests: the user picks the note (top 3) or a new note.
-    case chooseNote([LocalAISearchHit], instruction: String)
-    case failed(String)
+/// What chat proposals need to write. Each app routes these through its own
+/// coordinated saves.
+@MainActor protocol LocalAIVaultWriter: LocalAIVaultSource {
+    /// Replaces a note's whole text, refusing if it no longer equals `expected`.
+    func writeLocalAINote(_ path: String, expected: String, content: String) async throws
+    /// Creates a note in the default folder and returns its path.
+    func createLocalAIChatNote(title: String, body: String) async throws -> String
+    func localAIPropertyDefinitions(_ path: String) async -> [NativePropertyDefinition]
 }
 
-enum LocalAIAsk {
-    /// Routes and answers `text`; `previous` holds earlier "Q/A" pairs
-    /// (follow-ups skip the router and stay questions).
-    @MainActor static func respond(_ text: String, previous: [String], vault: LocalAIVaultSource, progress: @MainActor (String) -> Void) async -> LocalAIAskOutcome {
+/// A change proposed in chat. Nothing is written until the user applies it.
+struct LocalAIProposal: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case change(LocalAINoteChange)
+        case properties(path: String, title: String, ops: [LocalAIPropertyOperation], before: [String: LocalAIPropertyValue])
+        case newNote(LocalAINewNote)
+    }
+    struct Written: Equatable {
+        let path: String
+        /// Text before and after the write (nil for a created note).
+        let before: String?
+        let after: String
+    }
+    enum State: Equatable { case pending, applied(Written), discarded, undone, failed(String) }
+
+    let id = UUID()
+    let kind: Kind
+    var state: State = .pending
+    /// Other likely target notes, when the assistant picked one.
+    var alternatives: [LocalAISearchHit] = []
+
+    var title: String {
+        switch kind {
+        case .change(let change):
+            switch change.kind {
+            case .link: "Add links to “\(change.title)”"
+            case .append: "Add to “\(change.title)”"
+            case .edit: "Edit “\(change.title)”"
+            }
+        case .properties(_, let title, _, _): "Change properties of “\(title)”"
+        case .newNote(let note): "New note “\(note.title.isEmpty ? "Untitled" : note.title)”"
+        }
+    }
+    var path: String? {
+        switch kind {
+        case .change(let change): change.path
+        case .properties(let path, _, _, _): path
+        case .newNote: nil
+        }
+    }
+    var icon: String {
+        switch kind {
+        case .change(let change): change.kind == .link ? "link" : "pencil"
+        case .properties: "tag"
+        case .newNote: "square.and.pencil"
+        }
+    }
+}
+
+/// One assistant reply: Markdown for the transcript (links use
+/// `LocalAIChat.link`) plus the proposals to review.
+struct LocalAIChatReply {
+    var markdown: String
+    var proposals: [LocalAIProposal]
+}
+
+enum LocalAIChat {
+    static let scheme = "zerus-local-note"
+
+    static func link(_ path: String) -> String {
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = "open"
+        components.queryItems = [URLQueryItem(name: "path", value: path)]
+        return components.url?.absoluteString ?? ""
+    }
+
+    static func path(from url: URL) -> String? {
+        guard url.scheme == scheme else { return nil }
+        return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value
+    }
+
+    static func escape(_ title: String) -> String {
+        title.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
+    }
+
+    static func noteLink(_ title: String, _ path: String) -> String { "[\(escape(title))](\(link(path)))" }
+
+    /// Plans and runs `text`. `history` holds earlier "Q/A" pairs; `currentPath`
+    /// is the open note ("this note").
+    @MainActor static func respond(
+        _ text: String, history: [String], vault: LocalAIVaultSource, currentPath: String?,
+        progress: @escaping @MainActor (String) -> Void
+    ) async -> LocalAIChatReply {
         let ai = NativeLocalAI.shared
         do {
             let pipelines = try await ai.pipelines()
-            let intent = previous.isEmpty ? try await pipelines.route(text) : .ask
-            switch intent {
-            case .edit:
-                return .chooseNote(await ai.candidates(for: text, in: vault), instruction: text)
-            case .summarize:
-                guard let hit = await ai.candidates(for: text, in: vault, limit: 1).first,
-                      let note = vault.localAINotes.first(where: { $0.path == hit.path }) else { return .failed("No matching note to summarize.") }
-                progress("Summarizing \(hit.title)…")
-                let summary = try await pipelines.summarize(note.parts.body, language: LocalAILanguage.detect(text))
-                return .summary(summary, path: hit.path, title: hit.title)
-            case .ask:
-                let retrieval = ([text] + previous.map { String($0.prefix(300)) }).joined(separator: "\n")
-                let sources = try await ai.askSources(for: retrieval, in: vault)
-                guard !sources.isEmpty else { return .failed("No notes to answer from yet.") }
-                progress("Reading \(sources.count) notes…")
-                let question = previous.isEmpty ? text : "Earlier in this conversation:\n\(previous.joined(separator: "\n"))\n\nQuestion: \(text)"
-                let answer = try await pipelines.ask(question, sources: sources, language: LocalAILanguage.detect(text))
-                let notes = vault.localAINotes
-                let titles = Dictionary(uniqueKeysWithValues: sources.map { source in (source.path, notes.first { $0.path == source.path }?.title ?? source.id) })
-                return .answer(answer, titles: titles)
+            let snapshot = try await ai.snapshot(vault, currentPath: currentPath)
+            progress("Thinking…")
+            let assistant = LocalAIAssistant(pipelines: pipelines)
+            let steps = try await assistant.respond(text, history: history, in: snapshot) { step in
+                let message = Self.progressMessage(step)
+                Task { @MainActor in progress(message) }
             }
+            try Task.checkCancellation()
+            return reply(steps, snapshot: snapshot)
         } catch is CancellationError {
-            return .failed("Cancelled.")
+            return LocalAIChatReply(markdown: "Stopped.", proposals: [])
         } catch {
-            return .failed(error.localizedDescription)
+            return LocalAIChatReply(markdown: error.localizedDescription, proposals: [])
         }
+    }
+
+    static func progressMessage(_ step: LocalAIPlanStep) -> String {
+        let note = step.note.isEmpty || step.note == "@new" ? "" : " “\(step.note)”"
+        switch step.action {
+        case .answer: return step.note.isEmpty ? "Searching your notes…" : "Reading\(note)…"
+        case .summarize: return "Summarizing\(note)…"
+        case .update: return "Preparing a change\(note.isEmpty ? "" : " to" + note)…"
+        case .create: return "Writing a new note…"
+        case .link: return "Finding notes to link…"
+        }
+    }
+
+    /// Transcript text and proposals for a run. Consecutive changes to one
+    /// note merge into one proposal; a new note keeps its final version.
+    static func reply(_ steps: [LocalAIAssistantStep], snapshot: LocalAIVaultSnapshot) -> LocalAIChatReply {
+        var lines: [String] = []
+        var proposals: [LocalAIProposal] = []
+        func title(_ path: String) -> String { snapshot.note(at: path)?.title ?? (path as NSString).deletingPathExtension }
+        for step in steps {
+            switch step.outcome {
+            case .answer(let answer):
+                var text = answer.answer
+                if answer.found, !answer.verified { text += "\n\n_Check the cited notes: some quoted text wasn't found verbatim._" }
+                if !answer.sources.isEmpty { text += "\n\nSources: " + answer.sources.map { noteLink(title($0), $0) }.joined(separator: " · ") }
+                lines.append(text)
+            case .summary(let summary, let path, let noteTitle):
+                lines.append(summary + "\n\nSource: " + noteLink(noteTitle, path))
+            case .change(let change):
+                if let i = proposals.lastIndex(where: { $0.path == change.path }), case .change(let earlier) = proposals[i].kind {
+                    let merged = LocalAINoteChange(path: change.path, title: change.title, kind: earlier.kind == change.kind ? change.kind : .edit,
+                                                   before: earlier.before, after: change.after, linked: earlier.linked + change.linked)
+                    proposals[i] = LocalAIProposal(kind: .change(merged), alternatives: proposals[i].alternatives)
+                } else {
+                    proposals.append(LocalAIProposal(kind: .change(change), alternatives: step.alternatives))
+                }
+                lines.append(change.kind == .link
+                    ? "Links to \(change.linked.map { "**\($0)**" }.joined(separator: ", ")) can be added to \(noteLink(change.title, change.path))."
+                    : "I prepared a change to \(noteLink(change.title, change.path)). Review it below.")
+            case .properties(let path, let noteTitle, let ops, let before):
+                proposals.append(LocalAIProposal(kind: .properties(path: path, title: noteTitle, ops: ops, before: before), alternatives: step.alternatives))
+                lines.append("I prepared property changes for \(noteLink(noteTitle, path)).")
+            case .newNote(let note):
+                proposals.removeAll { if case .newNote = $0.kind { true } else { false } }
+                proposals.append(LocalAIProposal(kind: .newNote(note)))
+                if !lines.contains(where: { $0.hasPrefix("I drafted a new note") }) {
+                    let from = note.sources.isEmpty ? "" : " from " + note.sources.map { noteLink(title($0), $0) }.joined(separator: ", ")
+                    lines.append("I drafted a new note\(from). Review it below.")
+                }
+            case .unchanged(let message):
+                lines.append(message)
+            case .failed(let message):
+                lines.append(steps.count > 1 ? "I couldn't finish “\(step.step.instruction.prefix(80))”: \(message)" : message)
+            }
+        }
+        return LocalAIChatReply(markdown: lines.joined(separator: "\n\n"), proposals: proposals)
+    }
+
+    /// Writes a proposal; returns what was written (for Undo).
+    @MainActor static func apply(_ proposal: LocalAIProposal, to vault: LocalAIVaultWriter) async throws -> LocalAIProposal.Written {
+        switch proposal.kind {
+        case .change(let change):
+            try await vault.writeLocalAINote(change.path, expected: change.before, content: change.after)
+            return .init(path: change.path, before: change.before, after: change.after)
+        case .properties(let path, _, let ops, _):
+            guard let note = vault.localAINotes.first(where: { $0.path == path && !$0.trashed }) else { throw VaultFailure(message: "That note is no longer in this vault.") }
+            let after = try LocalAIActions.applying(ops, to: note.content, definitions: await vault.localAIPropertyDefinitions(path))
+            try await vault.writeLocalAINote(path, expected: note.content, content: after)
+            return .init(path: path, before: note.content, after: after)
+        case .newNote(let note):
+            let title = note.title.isEmpty ? "Untitled" : note.title
+            let path = try await vault.createLocalAIChatNote(title: title, body: LocalAIActions.bodyWithoutTitle(note.body, title: title))
+            return .init(path: path, before: nil, after: "")
+        }
+    }
+
+    /// Restores the text before an applied change (refused if edited since).
+    @MainActor static func undo(_ written: LocalAIProposal.Written, in vault: LocalAIVaultWriter) async throws {
+        guard let before = written.before else { throw VaultFailure(message: "Move the new note to the trash to remove it.") }
+        try await vault.writeLocalAINote(written.path, expected: written.after, content: before)
+    }
+
+    /// Earlier turns as "Q/A" pairs for follow-ups.
+    static func history(_ turns: [(question: String, answer: String)]) -> [String] {
+        turns.suffix(2).map { "Q: \($0.question)\nA: \(String($0.answer.prefix(600)))" }
+    }
+
+    /// Plain text of a transcript message (links reduced to their titles).
+    static func plain(_ markdown: String) -> String {
+        guard let attributed = try? AttributedString(markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return markdown }
+        return String(attributed.characters)
+    }
+}
+
+// MARK: - Saved conversations
+
+/// One on-device conversation, saved on this device per vault (never in the vault).
+struct LocalAIConversation: Identifiable, Codable, Equatable {
+    struct Message: Identifiable, Codable, Equatable {
+        var id = UUID()
+        let role: String
+        var content: String
+        var date = Date()
+    }
+    var id = UUID()
+    var messages: [Message] = []
+    var created = Date()
+    var modified = Date()
+
+    var title: String {
+        let first = messages.first { $0.role == "user" }?.content.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return first.isEmpty ? "New conversation" : String(first.prefix(80))
+    }
+}
+
+/// Conversations of one vault in Application Support (on this device only).
+@MainActor @Observable final class LocalAIConversationStore {
+    private(set) var conversations: [LocalAIConversation] = []
+    private(set) var issue: String?
+    private let directory: URL?
+
+    init(vaultRoot: URL?, base: URL? = nil) {
+        guard let vaultRoot else { directory = nil; return }
+        let key = NativeHistory.hash(vaultRoot.standardizedFileURL.resolvingSymlinksInPath().path)
+        let support = base ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        directory = support?.appendingPathComponent("Zerus/LocalAI/Conversations/\(key)", isDirectory: true)
+        load()
+    }
+
+    func load() {
+        guard let directory, let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { conversations = []; return }
+        conversations = files.filter { $0.pathExtension == "json" }
+            .compactMap { try? JSONDecoder().decode(LocalAIConversation.self, from: Data(contentsOf: $0)) }
+            .filter { !$0.messages.isEmpty }
+            .sorted { $0.modified > $1.modified }
+    }
+
+    func save(_ conversation: LocalAIConversation) {
+        guard let directory, !conversation.messages.isEmpty else { return }
+        var saved = conversation
+        saved.modified = Date()
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(saved).write(to: directory.appendingPathComponent(saved.id.uuidString + ".json"), options: .atomic)
+            conversations.removeAll { $0.id == saved.id }
+            conversations.insert(saved, at: 0)
+            issue = nil
+        } catch { issue = "Could not save this conversation: \(error.localizedDescription)" }
+    }
+
+    func delete(_ conversation: LocalAIConversation) {
+        guard let directory else { return }
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(conversation.id.uuidString + ".json"))
+        conversations.removeAll { $0.id == conversation.id }
+    }
+
+    func matching(_ query: String) -> [LocalAIConversation] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return conversations }
+        return conversations.filter { conversation in conversation.messages.contains { $0.content.localizedCaseInsensitiveContains(q) } }
+    }
+}
+
+/// A live chat: the open conversation, its proposals and the running request.
+/// Proposals live for the session; the transcript records what was applied.
+@MainActor @Observable final class LocalAIChatSession {
+    let store: LocalAIConversationStore
+    private(set) var conversation = LocalAIConversation()
+    /// Proposals by assistant message id.
+    private(set) var proposals: [UUID: [LocalAIProposal]] = [:]
+    private(set) var running = false
+    private(set) var status = ""
+    var draft = ""
+    var error: String?
+    private var work: Task<Void, Never>?
+
+    init(store: LocalAIConversationStore) {
+        self.store = store
+    }
+
+    func send(_ text: String, vault: LocalAIVaultSource, currentPath: String?) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !running else { return }
+        let history = LocalAIChat.history(turns())
+        conversation.messages.append(.init(role: "user", content: text))
+        let reply = LocalAIConversation.Message(role: "assistant", content: "")
+        conversation.messages.append(reply)
+        draft = ""
+        error = nil
+        running = true
+        status = "Searching your notes…"
+        work = Task {
+            let result = await LocalAIChat.respond(text, history: history, vault: vault, currentPath: currentPath) { [weak self] message in
+                self?.status = message
+            }
+            if let i = conversation.messages.firstIndex(where: { $0.id == reply.id }) {
+                conversation.messages[i].content = Task.isCancelled ? "Stopped." : (result.markdown.isEmpty ? "No answer." : result.markdown)
+            }
+            if !Task.isCancelled, !result.proposals.isEmpty { proposals[reply.id] = result.proposals }
+            running = false
+            store.save(conversation)
+        }
+    }
+
+    func stop() { work?.cancel() }
+
+    func newConversation() {
+        guard !running else { return }
+        conversation = LocalAIConversation()
+        proposals = [:]
+        error = nil
+    }
+
+    func open(_ saved: LocalAIConversation) {
+        guard !running else { return }
+        conversation = saved
+        proposals = [:]
+        error = nil
+    }
+
+    func delete(_ saved: LocalAIConversation) {
+        store.delete(saved)
+        if saved.id == conversation.id { newConversation() }
+    }
+
+    /// Earlier question/answer pairs (plain text) for follow-ups.
+    private func turns() -> [(question: String, answer: String)] {
+        var out: [(String, String)] = []
+        var question: String?
+        for message in conversation.messages {
+            if message.role == "user" { question = message.content }
+            else if let q = question, !message.content.isEmpty { out.append((q, LocalAIChat.plain(message.content))); question = nil }
+        }
+        return out
+    }
+
+    func apply(_ proposal: LocalAIProposal, in message: UUID, vault: LocalAIVaultWriter) async {
+        guard case .pending = proposal.state else { return }
+        do {
+            let written = try await LocalAIChat.apply(proposal, to: vault)
+            update(proposal.id, in: message, state: .applied(written))
+            record(in: message, "_Applied: \(proposal.title)_" + (proposal.path == nil ? " → " + LocalAIChat.noteLink(LocalAIChat.titleOfPath(written.path), written.path) : ""))
+        } catch {
+            update(proposal.id, in: message, state: .failed(error.localizedDescription))
+        }
+    }
+
+    /// Applies every pending proposal of a reply in order (multi-step requests).
+    func applyAll(in message: UUID, vault: LocalAIVaultWriter) async {
+        for proposal in proposals[message] ?? [] {
+            guard case .pending = proposal.state else { continue }
+            await apply(proposal, in: message, vault: vault)
+            if case .failed = proposals[message]?.first(where: { $0.id == proposal.id })?.state { break }
+        }
+    }
+
+    func discard(_ proposal: LocalAIProposal, in message: UUID) {
+        update(proposal.id, in: message, state: .discarded)
+    }
+
+    func undo(_ proposal: LocalAIProposal, in message: UUID, vault: LocalAIVaultWriter) async {
+        guard case .applied(let written) = proposal.state else { return }
+        do {
+            try await LocalAIChat.undo(written, in: vault)
+            update(proposal.id, in: message, state: .undone)
+            record(in: message, "_Undone: \(proposal.title)_")
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func update(_ id: UUID, in message: UUID, state: LocalAIProposal.State) {
+        guard let i = proposals[message]?.firstIndex(where: { $0.id == id }) else { return }
+        proposals[message]?[i].state = state
+    }
+
+    private func record(in message: UUID, _ line: String) {
+        guard let i = conversation.messages.firstIndex(where: { $0.id == message }) else { return }
+        conversation.messages[i].content += "\n\n" + line
+        store.save(conversation)
+    }
+}
+
+extension LocalAIChat {
+    static func titleOfPath(_ path: String) -> String {
+        ((path as NSString).lastPathComponent as NSString).deletingPathExtension
     }
 }

@@ -1,174 +1,160 @@
-# Repository release instructions
+# Zerus agent instructions
 
-## Release documentation review
+## Platforms
 
-- Before every release, review `README.md` against the release's current
-  features, supported platforms, setup steps, commands, dependencies, and
-  limitations. Add newly relevant information, update changed behavior, and
-  remove obsolete claims before creating the version commit and tag.
+| Platform | Shipping app | Source | Docs |
+| --- | --- | --- | --- |
+| macOS | SwiftUI **Zerus**, `com.zerus.notes` | `native-macos/` | `docs/native-macos.md` |
+| iOS | SwiftUI, `com.zerus.notes` | `native-ios/`, shared services in `packages/apple/` | `docs/native-ios.md` |
+| Windows | Tauri/React NSIS installer | `src-tauri/` | `docs/WINDOWS.md` |
+| Windows (in progress, not shipped) | WinUI 3, C#, .NET 10 | `native-windows/` | `docs/native-windows.md` |
 
-## Desktop release channels
+Tauri is deprecated on macOS and iOS and kept there only for recovery builds.
+Tag `tauri-baseline` marks the last Tauri-only state.
 
-- A request to **make a new release** includes the notarized macOS release and
-  the regular Windows release. It does not include building, submitting,
-  certifying, or publishing a Microsoft Store MSIX.
-- Only prepare or publish a Microsoft Store release when the user explicitly
-  requests a new Microsoft Store or Store MSIX version. Do not infer Store
-  authorization from a general release request.
-- The user's **Microsoft Store notarized version** means the MSIX certified and
-  signed by Microsoft through Store publishing. Follow `docs/WINDOWS.md` for
-  Store identity, packaging, validation, and submission requirements.
-- Build and validate the release's `_store.msix` with the configured production
-  Store identity, submit it to the matching product in Microsoft Partner Center,
-  and complete certification and publication. A GitHub release containing an
-  unsigned MSIX does not fulfill this requirement.
-- Verify that Microsoft's live Store package metadata serves the intended
-  release version before reporting the Store release as complete. Account for
-  the documented app-to-MSIX version mapping.
+## Verifying changes
+
+The React/Tauri web app is being phased out, so a web preview is not the
+default. Start the Vite dev server, a browser preview, or the `verify` skill
+only when the change touches the React/Tauri app itself or the user asks for
+it. Verify native changes with that platform's own build and tests
+(`pnpm macos:native:test`, `pnpm ios:native:test`, `pnpm windows:native:test`),
+and iOS changes with the Simulator preview below.
+
+## What a request means
+
+| Request | Do |
+| --- | --- |
+| **new build**, with no platform stated in the request or established by the workspace | Ask: macOS desktop DMG or iOS App Store build? Never infer it from earlier conversation or the last platform built. |
+| **native DMG**, **macOS build**, **native macOS build**, **build the DMG**, **new desktop build** | `source ~/.zprofile` (notarization credentials), then `pnpm macos:native:dmg` |
+| **Tauri build**, **Tauri DMG** | `pnpm macos:tauri:build`. Recovery only; never publish it as a release. |
+| **new iOS build**, **new App Store build** | `pnpm ios:new-build` |
+| **push/upload the current build** | `pnpm testflight` only. Do not rebuild or increment anything. |
+| **new iOS build and push it** | `pnpm ios:new-build`, then `pnpm testflight` |
+| **Windows build**, **Windows release** | Tauri NSIS installer (`pnpm windows:build`; CI builds release installers) |
+| **native Windows build**, **WinUI build**, **native Windows app** | `pnpm windows:native:build` (or `:run`, `:test`, `:publish`) |
+| **make a new release** | See [Releases](#releases): macOS and Windows, no Store MSIX |
+| **Microsoft Store version**, **Store MSIX**, **Microsoft Store notarized version** | See [Microsoft Store](#microsoft-store). Only on an explicit request. |
+
+## Releases
+
+1. Review `README.md` against the release's current features, supported
+   platforms, setup steps, commands, dependencies, and limitations. Add what is
+   new, update what changed, and remove obsolete claims.
+2. `pnpm release <version>` creates the version commit and tag and pushes both
+   to `main`. CI builds the Windows installer from the tag; it builds nothing
+   for macOS.
+3. On the tagged commit, run `pnpm macos:release` (source `~/.zprofile` first).
+   It builds and notarizes the native DMG, attaches it to the versioned GitHub
+   release, and publishes the signed Sparkle appcast/ZIP to the `native-macos`
+   feed release.
+
+Never attach the WinUI app or a Tauri macOS build to a release.
+
+## Microsoft Store
+
+A general release request never authorizes Store work. Build, submit, certify,
+or publish a Store MSIX only when the user explicitly asks for a Microsoft
+Store or Store MSIX version. Their **Microsoft Store notarized version** means
+the MSIX certified and signed by Microsoft through Store publishing.
+
+- Follow `docs/WINDOWS.md` for Store identity, packaging, validation,
+  submission, and the app-to-MSIX version mapping.
+- Build and validate the release's `_store.msix` with the production Store
+  identity, submit it to the matching product in Partner Center, and complete
+  certification and publication. An unsigned MSIX on a GitHub release does not
+  count.
+- The Store release is complete only when Microsoft's live Store package
+  metadata serves the intended version.
 - If Store access or credentials are missing, report the exact missing setup
-  and the prepared package's location. If certification or publication is still
-  pending, report that status explicitly. Do not claim the full release is
-  complete while the Microsoft Store version is blocked or pending.
+  and where the prepared package is. If certification or publication is
+  pending, say so. Do not call the full release complete in either case.
 
-## iOS preview handoff
+## macOS
 
-- After every iOS implementation or change, build and install the updated app
-  in an iOS Simulator, display the simulator in the user-visible Device panel,
-  and open the affected screen so the user can preview it there without asking.
-- Use the device tools to select and open the simulator, interact with the app,
-  and capture a screenshot. Show the screenshot in the response and leave the
-  simulator available for the user to inspect.
-- Verify the changed interaction in the simulator when applicable. If simulator
-  tooling or the build is blocked, report the exact blocker and mark visual
-  verification as pending; do not substitute a web preview for an iOS preview.
-- Simulator preview builds must not advance the App Store build number or
-  trigger an archive, export, or TestFlight upload.
-- Each session gets its own throwaway **Zerus Preview <id>** Simulator. Never
-  run `xcrun simctl create`, clone, or reuse another Simulator for previews.
-  Run `pnpm ios:preview`: it builds this checkout, creates or reuses this
-  session's Simulator, boots it, installs the build, and prints the UDID to
-  open with the device tools. The Simulator starts without vault data.
-  It is deleted automatically when the session ends (Claude Code SessionEnd
-  hook, or the next `ios:preview` run once the session's agent process has
-  exited or it has been idle for 4 hours). Run `pnpm ios:preview:release` to
-  delete it sooner, only when the user no longer needs to inspect it, and
-  close the device-tool session too. `pnpm ios:preview:status` lists every
-  preview Simulator; `pnpm ios:preview:cleanup` deletes stale ones. For
-  Simulator tests, get the UDID with `pnpm ios:preview acquire` and run
-  `pnpm ios:native:test --simulator <UDID>`.
-
-## Build target resolution
-
-- In any workspace that does not explicitly establish its target platform,
-  **new build** by itself is ambiguous. Ask whether the user wants a macOS
-  desktop DMG or an iOS App Store build before running a build command.
-- Do not infer the target from recent conversation or the last platform that
-  was built.
-- Explicit requests such as **native DMG**, **macOS build**, **Tauri DMG**, or
-  **new iOS build** do not require clarification.
-
-## macOS desktop terminology
-
-- The SwiftUI app in `native-macos/` is the production macOS app, shipped as
-  **Zerus** under `com.zerus.notes` (see `docs/native-macos.md`). The Tauri/React
-  desktop app is deprecated on macOS and ships only on Windows. Tag
-  `tauri-baseline` marks the last Tauri-only state.
-- **Native macOS build**, **native DMG**, **macOS build**, **build the DMG** or
-  **new desktop build** means run `pnpm macos:native:dmg`. Source
-  `~/.zprofile` first so notarization credentials are available.
-- The macOS part of a **release** is `pnpm macos:release`, run on the tagged
-  commit after `pnpm release <version>`. It builds and notarizes the native DMG,
-  attaches it to the versioned GitHub release and publishes the signed Sparkle
-  appcast/ZIP to the `native-macos` feed release. CI builds only the Windows
-  installer.
-- **Tauri build** or **Tauri DMG** means the retained recovery build,
-  `pnpm macos:tauri:build`. Never publish it as a release.
 - Earlier native previews used `com.zerus.notes.macos.native` ("Zerus Native");
-  `MacIdentityMigration` copies their preferences once. Do not reuse that
-  identity for production builds.
+  `MacIdentityMigration` copies their preferences once. Never use that identity
+  for production builds.
 
-## Windows desktop terminology
+## Windows
 
-- The Tauri/React app remains the shipping Windows app: **Windows build**,
-  **Windows release**, and the Windows part of **make a new release** mean the
-  Tauri NSIS installer (and the Store MSIX only when explicitly requested).
-- `native-windows/` is the in-progress native WinUI 3 app (C#, .NET 10,
-  Windows App SDK); see `docs/native-windows.md`. **Native Windows build**,
-  **WinUI build** or **native Windows app** mean `pnpm windows:native:build`
-  (or `:run`/`:test`/`:publish`). Never attach it to a release or submit it to
-  the Store until the user explicitly promotes it.
+- Do not submit the WinUI app to the Store or attach it to a release until the
+  user explicitly promotes it.
 - `native-windows/src/Zerus.Core` ports `src-tauri/crates/zerus-core`. Port
   every vault-format change and its Rust tests to it in the same change.
 
-## iOS terminology
+## iOS
 
-- SwiftUI in `native-ios/` is the accepted production iOS replacement, using
-  `com.zerus.notes`. Shared services remain in `packages/apple/`; native inputs
-  must not depend on `src-tauri/` paths.
-- `pnpm ios:new-build` and `pnpm testflight` build/export and upload SwiftUI.
-  The canonical native version/build record is `native-ios/project.yml`.
+- Native inputs must not depend on `src-tauri/` paths.
 - `pnpm ios:native:build`, `ios:native:test`, and `ios:native:install` target
-  the production SwiftUI identity. Preserve user vault data on device updates.
-- Explicit `ios:tauri:new-build` and `ios:tauri:testflight` retain the legacy
-  Tauri release pipeline and its own version configuration for recovery.
+  the production identity. Preserve user vault data on device updates.
+- The native version/build record is `MARKETING_VERSION` and
+  `CURRENT_PROJECT_VERSION` in `native-ios/project.yml`. `pnpm ios:new-build`
+  computes the next build number from it and the latest completed archive;
+  never take a build number from conversation history.
+- The standalone SwiftUI app owns its lifecycle through `App`/`WindowGroup`.
+  Do not add `TaoSceneDelegate` to it. `pnpm ios:native:verify` checks its
+  boundaries.
 
-- **New iOS build** or **new App Store build** means run `pnpm ios:new-build`.
-  This advances the canonical iOS build number, creates the signed Xcode archive,
-  verifies it, and exports its IPA. The command computes the next number from
-  the persistent configuration and latest completed archive; do not assume a
-  build number from conversation history.
-- **Push/upload the current build** means do not rebuild or increment anything.
-  Run `pnpm testflight` to validate and upload the existing IPA.
-- **New iOS build and push it** means run `pnpm ios:new-build`, then
-  `pnpm testflight`.
+### Preview after every iOS change
 
-## iOS toolchain and launch preflight
+After every iOS implementation or change, without being asked:
 
-- Before every `pnpm ios:new-build`, direct Xcode archive, or TestFlight upload
-  of a newly built binary, run `pnpm platform:verify` and verify the selected
-  developer directory and Xcode version with `xcode-select -p` and
-  `xcodebuild -version`.
-- Before advancing an iOS build number, require Apple device tooling to
-  initialize successfully. Check `xcrun devicectl list devices --timeout 5`
-  and an Xcode build-settings or generic-device command using the selected
-  Xcode. Treat any of the following as a hard blocker: a failure to load
+1. Run `pnpm ios:preview`. It builds this checkout, creates or reuses this
+   session's throwaway **Zerus Preview <id>** Simulator, boots it, installs the
+   build, and prints the UDID. The Simulator starts without vault data.
+2. Open that UDID with the device tools so it shows in the Device panel, open
+   the affected screen, and verify the changed interaction where applicable.
+3. Capture a screenshot with the device tools, show it in the response, and
+   leave the Simulator available for the user.
+
+- Never run `xcrun simctl create`, clone a Simulator, or reuse another one for
+  previews.
+- A preview must not advance the App Store build number or trigger an archive,
+  export, or TestFlight upload.
+- If the build or simulator tooling is blocked, report the exact blocker and
+  mark visual verification as pending. A web preview is not a substitute.
+- The Simulator is deleted automatically when the session ends. Run
+  `pnpm ios:preview:release` to delete it sooner, only when the user no longer
+  needs it, and close the device-tool session too. `pnpm ios:preview:status`
+  lists preview Simulators; `pnpm ios:preview:cleanup` deletes stale ones.
+- For Simulator tests, get the UDID with `pnpm ios:preview acquire` and run
+  `pnpm ios:native:test --simulator <UDID>`.
+
+### App Store builds
+
+`pnpm ios:new-build` runs its own preflight before it changes the build number
+(`platform:verify`, `ios:native:verify`, the selected Xcode, `devicectl`, and
+build settings), then archives, checks the archived `Info.plist` and signature,
+and exports the IPA. Before a direct Xcode archive, or an upload of a binary
+built any other way, run those checks by hand: `pnpm platform:verify`,
+`xcode-select -p`, `xcodebuild -version`,
+`xcrun devicectl list devices --timeout 5`, and a build-settings command with
+the selected Xcode. After archiving, confirm the archived app's own
+`Info.plist` has the canonical bundle version and the right scene lifecycle,
+and verify the signature before export.
+
+- **Toolchain mismatch is a hard blocker.** A failure to load
   `DVTCoreDeviceCore`, a missing CoreDevice symbol, an out-of-date
-  CoreSimulator framework, or an inability to load simulator/device support.
-  These errors mean Xcode and the macOS CoreDevice/CoreSimulator components do
-  not match. Stop before changing version files, archiving, exporting, or
-  uploading, and report that macOS/Xcode must be updated or repaired.
-- Apps built with the iOS 27 SDK must adopt the scene lifecycle. Keep
-  `UIApplicationSceneManifest`, `UIApplicationSupportsMultipleScenes = true`,
-  the `UIWindowSceneSessionRoleApplication` configuration, and
-  `UISceneDelegateClassName = TaoSceneDelegate` in both the canonical iOS plist
-  and generated Xcode project. `pnpm platform:verify` must fail if any part is
-  missing.
-- The `TaoSceneDelegate` requirements apply to Tauri iOS. The standalone SwiftUI
-  app owns its lifecycle through `App`/`WindowGroup`; do not add TaoSceneDelegate
-  to that target. Verify its own boundaries with `pnpm ios:native:verify`.
-- While Tauri 2.11 resolves tao `0.35.x`, retain the pinned upstream tao scene
-  ownership fix in `src-tauri/Cargo.toml` and `Cargo.lock`. Do not remove the
-  pin until the resolved Tauri runtime accepts tao `>= 0.36.0`; a scene
-  manifest without that fix can replace the iOS 27 launch trap with an
-  `EXC_BAD_ACCESS` during scene connection.
-- After creating an archive, inspect the archived app's actual `Info.plist`,
-  not only source configuration. Confirm its bundle version matches the
-  canonical configuration and its scene manifest uses the appropriate lifecycle
-  (SwiftUI scenes for native; `TaoSceneDelegate` for legacy Tauri).
-  Verify the archive signature before export.
-- Before uploading a build produced with a newly selected Xcode or iOS SDK,
-  install the exact exported release binary on a physical iPhone running that
-  OS generation and confirm that it remains open past launch. Check that the
-  device produced no new Zerus crash or Jetsam report. If a compatible device
-  is unavailable, report physical launch verification as pending and do not
-  claim the iOS release is complete.
+  CoreSimulator framework, or an inability to load simulator/device support
+  means Xcode and the macOS CoreDevice/CoreSimulator components do not match.
+  Stop before changing version files, archiving, exporting, or uploading, and
+  report that macOS/Xcode must be updated or repaired.
+- **Physical launch check.** Before uploading a build produced with a newly
+  selected Xcode or iOS SDK, install the exact exported release binary on a
+  physical iPhone running that OS generation, confirm it stays open past
+  launch, and check the device produced no new Zerus crash or Jetsam report.
+  With no compatible device, report physical launch verification as pending
+  and do not call the iOS release complete.
+- **Upload credentials.** Uploading needs the one-time App Store Connect API
+  key setup in `docs/testflight-cli.md`; building and exporting do not. If
+  credentials are missing, report the exact missing setup. Do not fall back to
+  the Xcode UI or computer use.
 
-Never pass Tauri's `--build-number` option for an absolute App Store build
-number; Tauri treats it as a suffix. The legacy Tauri record is
-`bundle.iOS.bundleVersion` in `src-tauri/tauri.conf.json`; native releases use
-`CURRENT_PROJECT_VERSION` in `native-ios/project.yml`.
+### Legacy Tauri iOS (recovery only)
 
-Uploading requires the one-time App Store Connect API-key setup documented in
-`docs/testflight-cli.md`. Building and exporting do not require that API key.
-Do not fall back to Xcode UI or computer use when credentials are missing;
-report the exact missing setup instead.
+Use `pnpm ios:tauri:new-build` and `pnpm ios:tauri:testflight` only when the
+user explicitly asks for the legacy Tauri iOS pipeline. Read the legacy
+sections of `docs/testflight-cli.md` first: they hold its build-number, scene
+lifecycle, and tao pin rules. Do not remove the tao pin in
+`src-tauri/Cargo.toml` or the Tauri iOS scene manifest without reading them.

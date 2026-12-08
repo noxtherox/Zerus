@@ -127,6 +127,9 @@ struct MacWorkspaceView: View {
         .macSheet(isPresented: $store.showSearch) { MacSearchView(workspace: store) }
         .macSheet(item: $store.missingNoteLink) { request in MacMissingNoteLinkView(workspace: store, request: request) }
         .macSheet(isPresented: $store.showChat) { MacChatView(store: store) }
+        .inspector(isPresented: Binding(get: { store.showLocalChat && !CloudAIFeature.enabled && store.root != nil }, set: { store.showLocalChat = $0 })) {
+            MacLocalChatPanel(store: store).inspectorColumnWidth(min: 300, ideal: 380, max: 560)
+        }
         .macSheet(isPresented: $settings) { MacSettingsView(workspace: store) }
         .macSheet(isPresented: $newNoteSheet) { MacNewNoteSheet(workspace: store) }
         .macSheet(item: $exportRequest, onDismiss: { store.editorSheetActive = false; DispatchQueue.main.async { sendEditor("focus") } }) { request in MacNoteExportView(request: request) }

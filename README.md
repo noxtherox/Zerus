@@ -650,10 +650,15 @@ actions, and retention behavior, see [`docs/ai-chat.md`](docs/ai-chat.md).
 ### On-device AI in the native macOS and iOS apps
 
 The native SwiftUI macOS app replaces cloud AI with **on-device AI**: semantic
-search, **Ask your notes** with citations (⌘J, or ⌘↵ in search), note
-summaries, and edits. Edits cover rewriting a selection, adding to a note,
-instruction edits, properties and new notes. Each edit opens a diff preview,
-and applied changes can be undone. Nothing is sent to a server: questions,
+search, an **Ask** chat panel beside the note (⌘J, or ⌘↵ in search), note
+summaries, and edits. Ask answers questions about one note or the whole vault
+with links to its sources, and can propose changes: edits, ticked tasks,
+properties, links between notes, new notes written from your notes, and short
+two- or three-step requests ("summarize X and add it to Y"). Every proposed
+change is reviewed (with a diff) before it's written, and applied changes can
+be undone. The panel uses the open note as context, and conversations are kept
+per vault on this device (Application Support, never in the vault). Selection
+rewrites and the other note actions stay in the note's ✦ menu. Nothing is sent to a server: questions,
 notes and the search index stay on the Mac. The only network use is the opt-in
 download in **Settings → On-device AI**. It fetches two models from Hugging
 Face, pinned to exact versions and checksum-verified: Qwen3.5-2B (4-bit MLX,

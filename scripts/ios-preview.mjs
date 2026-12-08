@@ -115,6 +115,7 @@ function sessionSimulator() {
     let udid = devices.find((d) => d.udid === existing?.udid && d.isAvailable)?.udid;
     if (!udid) {
       const { runtimes } = JSON.parse(simctl('list', 'runtimes', 'available', '--json'));
+      // Device-specific runtimes (e.g. iOS-27-2-iPhone19-4) can't host the preview device type.
       const runtime = runtimes.filter((r) => r.platform === 'iOS' && (r.supportedDeviceTypes ?? []).some((t) => t.identifier === deviceType)).sort((a, b) => a.version.localeCompare(b.version, undefined, { numeric: true })).at(-1);
       if (!runtime) throw new Error(`No installed iOS Simulator runtime supports ${deviceType}.`);
       console.log(`Creating ${simulatorName} for this session (${runtime.name}).`);

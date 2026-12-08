@@ -38,14 +38,21 @@ Status: agreed 2026-11-25. Phase 1 closed 2026-11-25; phase 2 (hide cloud AI UI)
   incremental by content hash. iOS heavy indexing runs while the app is open or
   in a `BGProcessingTask` while charging. Lexical-only until the index is ready.
 - **Harness:** fixed pipelines (Ask, Summarize, Edit) with grammar-constrained
-  JSON outputs, plus one router call that classifies free-text Ask requests.
-  No agent loop.
+  JSON outputs. Chat requests go through `LocalAIAssistant`
+  (`ZerusLocalAICore/Assistant.swift`): one planner call returns 1–3 steps
+  (answer, summarize, update, create, link), checked against multilingual
+  cues (create/link/edit verbs, quoted text ignored) because the 2B planner
+  misreads intents; each step runs one pipeline and passes its result to the
+  next. No open-ended agent loop. (Updated 2026-12-07.)
 - **Edits:** rewrite/format selection, append, instruction edit, create note,
-  properties. One note per request. Every change shows a diff preview, then
-  saves with undo. Edits requested from global Ask require confirming the
-  target note from the top 3 candidates.
-- **UI:** inline actions on a selection or note, plus "Ask" in global search
-  with a few follow-ups. Chat history is not persisted.
+  properties, links. Chat changes are proposals: each shows a diff and is
+  written only when applied (refused if the note changed meanwhile), with
+  Undo. The target note comes from the user's words (title match), the open
+  note, or semantic search; other likely notes are offered as alternatives.
+- **UI:** inline actions on a selection or note, plus the Ask chat: a
+  non-modal panel beside the note on macOS (⌘J) and the Ask tab on iOS.
+  Conversations are saved per vault on the device (macOS: Application
+  Support; iOS: the existing chat history storage), with search and delete.
 - **Privacy:** no network calls apart from the model download, enforced by a
   test. `docs/PRIVACY.md` and `README.md` must state that AI is fully
   on-device, models come from Hugging Face, and indexes never leave the device.
@@ -214,3 +221,32 @@ iOS, and the 6 GB iPhone run.
 - **Still pending:** running this app build on a physical 6 GB+ iPhone. The
   probe already verified the same package and models on the iPhone 18 Pro
   Max.
+
+## Chat assistant scenarios (2026-12-07, M-series Mac, Qwen3.5-2B)
+
+`tasks/scenarios.jsonl` (39 requests) runs the production `LocalAIAssistant`
+end to end over the fixtures with the real index and models; proposed changes
+are applied and graded (`zerus-ai-eval llm --tasks scenarios [--only ids]`).
+
+| Category | First run | Now |
+|---|---|---|
+| Question about a named or open note | 7/7 | 7/7 |
+| Question across the vault (incl. unanswerable) | 6/8 | 7/8 |
+| Update a note (tasks, text, properties) | 4/7 | 7/7 |
+| Create a note from notes | 3/5 | 5/5 |
+| Link notes | 2/6 | 5/6 |
+| Multi-step (2–3 steps) | 2/6 | 5/6 |
+
+What moved the numbers: whole short notes as context instead of top
+passages; title matching that accepts plurals but not stems ("week" ≠
+"weekly"); cue checks overruling the planner; dropping a read step before a
+change to the same note; reading a note named in an update ("add the
+Christmas dinner items to…") before editing; additions must keep every
+existing line (else append); dropping unrequested task unticks; link
+candidates = model selection ∪ titles sharing a rare word.
+Latency is 3–25 s per request on a Mac (one planner call plus 1–4 pipeline
+calls).
+Regression suites unchanged in the same run: route 36/40, ask 26/30, edits
+33/40. Remaining misses: a cross-language link (the model skips PT/DE book
+notes), one multi-step whose append returned unusable JSON, and an
+unanswerable-looking vault question whose answer lacked a citation.

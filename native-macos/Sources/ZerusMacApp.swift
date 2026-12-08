@@ -113,7 +113,7 @@ struct MacCommands: Commands {
             Button("Find in Note") { MacNoteFind.show() }.keyboardShortcut("f", modifiers: [.command, .shift])
             Button("Show Inspector") { store?.inspectorRequest += 1 }.keyboardShortcut("i", modifiers: [.command, .option]).disabled(locked || store?.selection == nil)
             if CloudAIFeature.enabled { Button("AI Chat") { store?.showChat = true }.keyboardShortcut("j").disabled(locked) }
-            else { Button("Ask Your Notes") { store?.showSearch = true }.keyboardShortcut("j").disabled(locked) }
+            else { Button("Ask Your Notes") { store?.showLocalChat.toggle() }.keyboardShortcut("j").disabled(locked) }
         }
     }
 }
