@@ -31,6 +31,27 @@ struct MacRecoverySnapshot {
     let revisionIssue: String?
     let historyIssue: String?
 }
+/// A pending "keep original or copy into vault" question for one revision action.
+struct MacRevisionExternalPrompt: Identifiable {
+    let id = UUID()
+    let path: String
+    let name: String
+    var action: NativeRevisionAction = .create
+}
+
+extension View {
+    /// Asks how a revision treats a document linked from outside the vault.
+    func macRevisionExternalDialog(_ prompt: Binding<MacRevisionExternalPrompt?>, choose: @escaping (MacRevisionExternalPrompt, NativeRevisionExternalChoice) -> Void) -> some View {
+        confirmationDialog("“\(prompt.wrappedValue?.name ?? "This file")” is outside the vault", isPresented: Binding(get: { prompt.wrappedValue != nil }, set: { if !$0 { prompt.wrappedValue = nil } }), presenting: prompt.wrappedValue) { item in
+            Button("Copy into Vault") { prompt.wrappedValue = nil; choose(item, .copyIntoVault) }
+            Button("Keep Original Location") { prompt.wrappedValue = nil; choose(item, .keepOriginal) }
+            Button("Cancel", role: .cancel) { prompt.wrappedValue = nil }
+        } message: { _ in
+            Text("Copy into Vault saves a snapshot of the file with the revision, and this note uses the vault copy from now on.\n\nKeep Original Location leaves the file where it is. Revisions link to it, so restoring one shows the file as it is then, not as it was.")
+        }
+    }
+}
+
 enum MacRecoveryPlan {
     case revision(NativeRevisionPlan, NativeRevisionAction)
     case history(NativeHistoryPlan)
@@ -88,14 +109,37 @@ extension MacWorkspace {
         return snapshot
     }
 
-    func prepareRecovery(_ snapshot: MacRecoverySnapshot, action: NativeRevisionAction) async throws -> MacRecoveryReview {
+    func prepareRecovery(_ snapshot: MacRecoverySnapshot, action: NativeRevisionAction, external: NativeRevisionExternalChoice? = nil) async throws -> MacRecoveryReview {
         guard let revisions = snapshot.revisions else { throw VaultFailure(message: snapshot.revisionIssue ?? "Revisions are unavailable. Refresh recovery.") }
         let path = revisions.note.path
         try checkRecovery(snapshot.workspaceID, path: path)
         guard let io else { throw VaultFailure(message: "Open a vault first.") }
-        let plan = try await io.prepareRevision(revisions, action: action)
+        let policy = try await revisionExternalPolicy(external, note: revisions.note, workspaceID: snapshot.workspaceID)
+        try checkRecovery(snapshot.workspaceID, path: path)
+        let plan = try await io.prepareRevision(revisions, action: action, externalFiles: policy)
         try checkRecovery(snapshot.workspaceID, path: path)
         return .init(workspaceID: snapshot.workspaceID, plan: .revision(plan, action))
+    }
+    /// Reads the linked original only when the person chose to copy it.
+    private func revisionExternalPolicy(_ choice: NativeRevisionExternalChoice?, note: NoteDocument, workspaceID: UUID) async throws -> NativeRevisionExternalFiles {
+        switch choice {
+        case nil: return .ask
+        case .keepOriginal: return .keepOriginal
+        case .copyIntoVault:
+            guard let hub = note.fileHub, hub.kind != .vault else { return .ask }
+            let lease: NativeFileLease
+            do { lease = try await resolveFileHub(note, workspaceID: workspaceID) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw VaultFailure(message: "Cannot read “\(hub.name)” to copy it into the vault. Locate the original or keep its original location. (\(error.localizedDescription))") }
+            return .copy(try lease.readForCopy())
+        }
+    }
+    /// One-click revision from the toolbar or inspector: the same plan the
+    /// review sheet commits, without the comparison step.
+    func quickCreateRevision(path: String, external: NativeRevisionExternalChoice? = nil) async throws {
+        let snapshot = try await recoverySnapshot(.init(workspaceID: workspaceID, path: path))
+        let review = try await prepareRecovery(snapshot, action: .create, external: external)
+        try await commitRecovery(review)
     }
     func prepareHistoryRecovery(_ snapshot: MacRecoverySnapshot, id: String) async throws -> MacRecoveryReview {
         guard let history = snapshot.history else { throw VaultFailure(message: snapshot.historyIssue ?? "Automatic history is unavailable. Refresh recovery.") }

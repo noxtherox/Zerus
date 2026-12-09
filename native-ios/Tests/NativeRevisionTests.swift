@@ -166,6 +166,54 @@ final class NativeRevisionTests: XCTestCase {
         XCTAssertFalse((plan.next.object["ownedFiles"] as? [String] ?? []).contains("file.txt"), "A quoted YAML string is not a managed ownership Boolean")
     }
 
+    func testExternalDocumentsRequireAChoiceThenKeepOrCopy() async throws {
+        let io = VaultFiles(root: root!)
+        let content = """
+        ---
+        zerus-id: plans
+        zerus-file-id: hub
+        zerus-file-name: Plans v2.xlsx
+        zerus-file-kind: location
+        zerus-file-location: drive
+        zerus-file-path: Plans v2.xlsx
+        ---
+        # Plans
+
+        Body
+
+        """
+        try await io.write("Plans.md", data: Data(content.utf8), expected: nil)
+        var snapshot = try await io.revisionSnapshot(notePath: "Plans.md")
+        do { _ = try await io.prepareRevision(snapshot, action: .create); XCTFail("An external document must ask first") }
+        catch let choice as NativeRevisionExternalFileChoice { XCTAssertEqual(choice.name, "Plans v2.xlsx") }
+        let unchanged = try await io.read("Plans.md"); XCTAssertEqual(unchanged, Data(content.utf8))
+
+        _ = try await io.applyRevision(io.prepareRevision(snapshot, action: .create, externalFiles: .keepOriginal))
+        snapshot = try await io.revisionSnapshot(notePath: "Plans.md")
+        XCTAssertEqual(snapshot.index.revisions.map(\.number), [1, 2])
+        for revision in snapshot.index.revisions {
+            let frozen = NativeFrontmatter(try snapshot.content(for: revision))
+            XCTAssertEqual(frozen.entry("zerus-file-kind")?.value?.display, "location")
+            XCTAssertEqual(frozen.entry("zerus-file-location")?.value?.display, "drive")
+            XCTAssertEqual(frozen.entry("zerus-file-path")?.value?.display, "Plans v2.xlsx")
+        }
+
+        let bytes = Data([9, 8, 7, 0, 255])
+        _ = try await io.applyRevision(io.prepareRevision(snapshot, action: .create, externalFiles: .copy(bytes)))
+        snapshot = try await io.revisionSnapshot(notePath: "Plans.md")
+        XCTAssertEqual(snapshot.index.revisions.map(\.number), [1, 2, 3])
+        for revision in snapshot.index.revisions where revision.number >= 2 {
+            let frozen = NativeFrontmatter(try snapshot.content(for: revision))
+            XCTAssertEqual(frozen.entry("zerus-file-kind")?.value?.display, "vault")
+            XCTAssertNil(frozen.entry("zerus-file-location"))
+            let path = try XCTUnwrap(frozen.entry("zerus-file-path")?.value?.display)
+            XCTAssertTrue(path.hasPrefix(".zerus/revisions/notes/plans/files/") && path.hasSuffix("Plans_v2.xlsx"), path)
+            let saved = try await io.read(path); XCTAssertEqual(saved, bytes)
+        }
+        let first = try XCTUnwrap(snapshot.index.revisions.first { $0.number == 1 })
+        XCTAssertEqual(NativeFrontmatter(try snapshot.content(for: first)).entry("zerus-file-kind")?.value?.display, "location", "Revision 1 keeps the original connection it was saved with")
+    }
+
     private func snapshotFiles(_ content: String) throws -> [String] {
         var files = Set<String>()
         let props = NativeFrontmatter(content)

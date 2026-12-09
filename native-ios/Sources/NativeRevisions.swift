@@ -66,6 +66,28 @@ enum NativeRevisionAction: Sendable {
     var target: String? { switch self { case .create: nil; case .promote(let id), .trash(let id), .restore(let id): id } }
 }
 
+/// How a revision treats a document linked from outside the vault. Callers
+/// must choose explicitly; the default refuses, so nothing changes silently.
+enum NativeRevisionExternalFiles: Sendable {
+    /// Refuse with `NativeRevisionExternalFileChoice` so the UI can ask.
+    case ask
+    /// Keep the connection as-is. Restoring returns to the live original.
+    case keepOriginal
+    /// Snapshot these bytes of the linked file into the vault. The note then
+    /// uses that vault copy instead of the original location.
+    case copy(Data)
+}
+
+/// The person's answer when a revision meets an external document.
+enum NativeRevisionExternalChoice: Sendable { case keepOriginal, copyIntoVault }
+
+/// The note links an external document and the caller has not chosen how a
+/// revision should treat it.
+struct NativeRevisionExternalFileChoice: LocalizedError, Sendable {
+    let name: String
+    var errorDescription: String? { "“\(name)” is linked from outside the vault. Choose whether revisions keep its original location or copy it into the vault." }
+}
+
 struct NativeRevisionSnapshot: Sendable {
     let root: URL
     var workspaceID: UUID?
@@ -173,7 +195,7 @@ extension VaultFiles {
         return NativeRevisionSnapshot(root: root, note: note, index: index, indexBytes: stored)
     }
 
-    func prepareRevision(_ snapshot: NativeRevisionSnapshot, action: NativeRevisionAction) throws -> NativeRevisionPlan {
+    func prepareRevision(_ snapshot: NativeRevisionSnapshot, action: NativeRevisionAction, externalFiles: NativeRevisionExternalFiles = .ask) throws -> NativeRevisionPlan {
         guard snapshot.root == root, !snapshot.note.trashed else { throw VaultFailure(message: "Restore this note from Trash before changing revisions.") }
         let id = snapshot.index.noteID
         let live = try scan().notes
@@ -220,10 +242,26 @@ extension VaultFiles {
                 throw VaultFailure(message: "The revision uses complex or duplicate file metadata. Its original data is preserved.")
             }
             if let kind = props.entry("zerus-file-kind")?.value?.display {
-                guard kind == "vault", let path = props.entry("zerus-file-path")?.value?.display else { throw VaultFailure(message: "Copy linked external files into the vault before creating a revision.") }
-                if props.entry("zerus-file-managed")?.value == .checkbox(true) { owned.insert(path) }
-                next = try NativeFrontmatter(next).setting("zerus-file-path", value: .text(copy(path, metadata: true)))
-                next = try NativeFrontmatter(next).setting("zerus-file-managed", value: nil)
+                if kind == "vault" {
+                    guard let path = props.entry("zerus-file-path")?.value?.display else { throw VaultFailure(message: "The linked vault file has no path. Its original data is preserved.") }
+                    if props.entry("zerus-file-managed")?.value == .checkbox(true) { owned.insert(path) }
+                    next = try NativeFrontmatter(next).setting("zerus-file-path", value: .text(copy(path, metadata: true)))
+                    next = try NativeFrontmatter(next).setting("zerus-file-managed", value: nil)
+                } else {
+                    let name = props.entry("zerus-file-name")?.value?.display ?? "The linked file"
+                    switch externalFiles {
+                    case .ask: throw NativeRevisionExternalFileChoice(name: name)
+                    case .keepOriginal: break
+                    case .copy(let bytes):
+                        let clean = ((name as NSString).lastPathComponent.isEmpty ? "Document" : (name as NSString).lastPathComponent).replacingOccurrences(of: #"[^a-zA-Z0-9._-]"#, with: "_", options: .regularExpression)
+                        let destination = directory + "/\(copied.count)-" + clean
+                        copies[destination] = bytes; copied["external:" + destination] = destination
+                        next = try NativeFrontmatter(next).setting("zerus-file-kind", value: .text("vault"))
+                        next = try NativeFrontmatter(next).setting("zerus-file-location", value: nil)
+                        next = try NativeFrontmatter(next).setting("zerus-file-path", value: .text(destination))
+                        next = try NativeFrontmatter(next).setting("zerus-file-managed", value: nil)
+                    }
+                }
             }
             if let entry = props.entry("zerus-attachments") {
                 guard case .list(let values) = entry.value else { throw VaultFailure(message: "The attachment metadata is unsupported. Its original data is preserved.") }

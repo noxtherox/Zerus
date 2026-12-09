@@ -106,6 +106,9 @@ private let macPaneDragType = "com.zerus.notes.properties-pane-section"
 struct MacPaneHeader: View {
     @Bindable var workspace: MacWorkspace
     let section: MacPaneSection
+    /// Revisions header: a one-click "New revision" button takes the drag
+    /// handle's place. The title itself still drags to reorder.
+    var newRevision: (() -> Void)? = nil
     @State private var hovering = false
     private var disabled: Bool { workspace.paneLayoutSaving || !workspace.paneLayoutReady || workspace.busy || workspace.preparingToClose }
     var body: some View {
@@ -120,13 +123,15 @@ struct MacPaneHeader: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(disabled)
                 .accessibilityLabel((collapsed ? "Expand " : "Collapse ") + section.title)
+                .onDrag(dragProvider)
+            if let newRevision {
+                Button(action: newRevision) { Image(systemName: "plus").macFont(.system(size: 11, weight: .semibold)).frame(width: 18, height: 18).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).disabled(workspace.busy || workspace.preparingToClose).help("New revision").accessibilityLabel("New revision")
+            }
             Group {
-                Image(systemName: "line.3.horizontal").macFont(.system(size: 10)).help("Drag to reorder " + section.title)
-                    .onDrag {
-                        let provider = NSItemProvider()
-                        provider.registerDataRepresentation(forTypeIdentifier: macPaneDragType, visibility: .ownProcess) { done in done(Data(section.rawValue.utf8), nil); return nil }
-                        return provider
-                    }
+                if newRevision == nil {
+                    Image(systemName: "line.3.horizontal").macFont(.system(size: 10)).help("Drag to reorder " + section.title).onDrag(dragProvider)
+                }
                 Menu {
                     Button("Move up") { apply(.step(section, -1), origin: origin) }.disabled(workspace.paneLayout.order.first == section)
                     Button("Move down") { apply(.step(section, 1), origin: origin) }.disabled(workspace.paneLayout.order.last == section)
@@ -135,6 +140,11 @@ struct MacPaneHeader: View {
         }.foregroundStyle(.secondary).padding(.horizontal, 6).frame(height: 24)
             .contentShape(Rectangle()).onHover { hovering = $0 }
             .onDrop(of: [macPaneDragType], delegate: MacPaneDrop(workspace: workspace, target: section, origin: origin))
+    }
+    private func dragProvider() -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: macPaneDragType, visibility: .ownProcess) { done in done(Data(section.rawValue.utf8), nil); return nil }
+        return provider
     }
     private func apply(_ change: MacPaneChange, origin: UUID) { Task { do { try await workspace.changePane(change, workspaceID: origin) } catch { if workspace.workspaceID == origin { workspace.paneLayoutIssue = error.localizedDescription } } } }
 }
