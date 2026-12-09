@@ -17,6 +17,7 @@ struct MacRecoveryView: View {
     @State private var issue: String?
     @State private var notice: String?
     @State private var file: NativeFileLease?
+    @State private var externalPrompt: MacRevisionExternalPrompt?
     @Environment(\.dismiss) private var dismiss
     init(workspace: MacWorkspace, request: MacRecoveryRequest) {
         self.workspace = workspace; self.request = request
@@ -44,6 +45,7 @@ struct MacRecoveryView: View {
         .macSheet(item: $file) { MacLeasedPreview(lease: $0) }
         .macSheet(isPresented: $management, onDismiss: { Task { await reload() } }) { MacHistoryManagementView(workspace: workspace, noteID: snapshot?.note.stableID) }
         .onChange(of: selected) { loadAnnotation() }
+        .macRevisionExternalDialog($externalPrompt) { prompt, choice in if let snapshot { prepare(snapshot, action: prompt.action, external: choice) } }
     }
     private func browser(_ snapshot: MacRecoverySnapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -176,9 +178,11 @@ struct MacRecoveryView: View {
         busy = true; issue = nil
         Task { defer { busy = false }; do { try await workspace.saveHistoryAnnotation(snapshot, id: version.id, kept: kept, label: label); notice = "Version label and Keep saved."; await reload() } catch { issue = error.localizedDescription } }
     }
-    private func prepare(_ snapshot: MacRecoverySnapshot, action: NativeRevisionAction) {
+    private func prepare(_ snapshot: MacRecoverySnapshot, action: NativeRevisionAction, external: NativeRevisionExternalChoice? = nil) {
         busy = true; issue = nil
-        Task { defer { busy = false }; do { review = try await workspace.prepareRecovery(snapshot, action: action) } catch { issue = error.localizedDescription } }
+        Task { defer { busy = false }; do { review = try await workspace.prepareRecovery(snapshot, action: action, external: external) }
+            catch let choice as NativeRevisionExternalFileChoice { externalPrompt = .init(path: snapshot.note.path, name: choice.name, action: action) }
+            catch { issue = error.localizedDescription } }
     }
     private func prepareHistory(_ snapshot: MacRecoverySnapshot) {
         guard let selected else { return }; busy = true; issue = nil

@@ -898,11 +898,23 @@ final class VaultStore {
         snapshot.workspaceID = origin
         return snapshot
     }
-    func prepareRevision(_ snapshot: NativeRevisionSnapshot, action: NativeRevisionAction) async throws -> NativeRevisionPlan {
+    func prepareRevision(_ snapshot: NativeRevisionSnapshot, action: NativeRevisionAction, external: NativeRevisionExternalChoice? = nil, document: NoteDocument? = nil) async throws -> NativeRevisionPlan {
         guard snapshot.workspaceID == workspaceID, snapshot.root == root, let io, !switchingVault, !schemaSaving, recovery == nil else { throw VaultFailure(message: "The vault changed. Reopen revisions.") }
         await sessions[snapshot.note.path]?.save()
         guard snapshot.workspaceID == workspaceID, sessions[snapshot.note.path]?.dirty != true else { throw VaultFailure(message: "Save or keep this note’s draft before changing revisions.") }
-        let plan = try await io.prepareRevision(snapshot, action: action)
+        let policy: NativeRevisionExternalFiles
+        switch external {
+        case nil: policy = .ask
+        case .keepOriginal: policy = .keepOriginal
+        case .copyIntoVault:
+            // The session document carries the workspace identity leases require.
+            guard let hub = snapshot.note.fileHub, hub.kind != .vault, let document, let origin = snapshot.workspaceID else { policy = .ask; break }
+            do { policy = .copy(try await fileHubLease(document, workspace: origin).readForCopy()) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw VaultFailure(message: "Cannot read “\(hub.name)” to copy it into the vault. Locate the original or keep its original location. (\(error.localizedDescription))") }
+            guard snapshot.workspaceID == workspaceID else { throw CancellationError() }
+        }
+        let plan = try await io.prepareRevision(snapshot, action: action, externalFiles: policy)
         guard snapshot.workspaceID == workspaceID else { throw CancellationError() }
         return plan
     }

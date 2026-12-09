@@ -54,6 +54,7 @@ struct MacWorkspaceView: View {
     @State private var bulkMove = false
     @State private var bulkHistory = false
     @State private var recoveryRequest: MacRecoveryRequest?
+    @State private var revisionExternalPrompt: MacRevisionExternalPrompt?
     @State private var settings = false
     @State private var newNoteSheet = false
     @State private var exportRequest: MacExportRequest?
@@ -139,6 +140,7 @@ struct MacWorkspaceView: View {
         .macSheet(isPresented: $bulkProperties) { MacBulkEditor(store: store, paths: store.selectedPaths) }
         .macSheet(isPresented: $bulkHistory) { MacBulkHistoryView(store: store) }
         .macSheet(item: $recoveryRequest) { MacRecoveryView(workspace: store, request: $0) }
+        .macRevisionExternalDialog($revisionExternalPrompt) { prompt, choice in quickRevision(prompt.path, external: choice) }
         .macSheet(item: $vaultIconRequest) { request in MacVaultIconPicker(workspace: store, request: request) }
 
         .macSheet(item: $folderIconRequest, onDismiss: { store.editorSheetActive = false }) { request in MacFolderIconPicker(workspace: store, request: request) }
@@ -495,6 +497,7 @@ struct MacWorkspaceView: View {
     @ViewBuilder private func noteActions(_ note: NoteDocument) -> some View {
         Section {
             Button("Find in Note", systemImage: "text.magnifyingglass") { MacNoteFind.show() }
+            Button("New Revision", systemImage: "plus.circle") { quickRevision(note.path) }
             Button("Version History…", systemImage: "clock.arrow.circlepath") { recoveryRequest = .init(workspaceID: store.workspaceID, path: note.path) }
             Button(focusMode ? "Exit Focus Mode" : "Focus Mode", systemImage: focusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") { focusMode.toggle() }
             Button("Copy Note Link", systemImage: "link") {
@@ -637,10 +640,21 @@ struct MacWorkspaceView: View {
     }
     private func inspectorSection<Content: View>(_ section: MacPaneSection, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            MacPaneHeader(workspace: store, section: section)
+            MacPaneHeader(workspace: store, section: section, newRevision: section == .revisions && store.selection != nil ? { if let path = store.selection { quickRevision(path) } } : nil)
             if !store.paneLayout.collapsed.contains(section) {
                 VStack(alignment: .leading, spacing: 2) { content() }.frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+    }
+    /// Creates a revision in one click. A document linked from outside the
+    /// vault asks first whether to keep its location or copy it in.
+    private func quickRevision(_ path: String, external: NativeRevisionExternalChoice? = nil) {
+        let origin = store.workspaceID
+        Task {
+            do { try await store.quickCreateRevision(path: path, external: external) }
+            catch let choice as NativeRevisionExternalFileChoice { if store.workspaceID == origin { revisionExternalPrompt = .init(path: path, name: choice.name) } }
+            catch is CancellationError {}
+            catch { if store.workspaceID == origin { store.issue = error.localizedDescription } }
         }
     }
     private var currentDefinitions: [NativePropertyDefinition] {

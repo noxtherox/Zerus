@@ -15,6 +15,7 @@ struct NativeRevisionsView: View {
     @State private var busy = false
     @State private var issue: String?
     @State private var review = false
+    @State private var externalPrompt: (action: NativeRevisionAction, name: String)?
     var body: some View {
         NavigationStack {
             Group {
@@ -50,6 +51,13 @@ struct NativeRevisionsView: View {
                 }
             }
         }
+        .confirmationDialog("“\(externalPrompt?.name ?? "This file")” is outside the vault", isPresented: Binding(get: { externalPrompt != nil }, set: { if !$0 { externalPrompt = nil } }), titleVisibility: .visible) {
+            Button("Copy into Vault") { if let action = externalPrompt?.action { externalPrompt = nil; prepareChoosing(action, external: .copyIntoVault) } }
+            Button("Keep Original Location") { if let action = externalPrompt?.action { externalPrompt = nil; prepareChoosing(action, external: .keepOriginal) } }
+            Button("Cancel", role: .cancel) { externalPrompt = nil }
+        } message: {
+            Text("Copy into Vault saves a snapshot of the file with the revision, and this note uses the vault copy from now on. Keep Original Location leaves the file where it is; restoring a revision shows the file as it is then.")
+        }
         .task { await reload(); if let initialRevision, snapshot?.index.revisions.contains(where: { $0.id == initialRevision }) == true { selected = initialRevision } }
         .sheet(isPresented: $review) {
             if let plan, let action {
@@ -81,12 +89,14 @@ struct NativeRevisionsView: View {
         do { snapshot = try await vault.revisionSnapshot(note: session.document); issue = nil }
         catch { issue = error.localizedDescription }
     }
-    private func prepare(_ action: NativeRevisionAction) {
+    private func prepare(_ action: NativeRevisionAction) { prepareChoosing(action, external: nil) }
+    private func prepareChoosing(_ action: NativeRevisionAction, external: NativeRevisionExternalChoice?) {
         guard let snapshot, !busy else { return }
         busy = true; issue = nil
         Task {
             defer { busy = false }
-            do { plan = try await vault.prepareRevision(snapshot, action: action); self.action = action; review = true }
+            do { plan = try await vault.prepareRevision(snapshot, action: action, external: external, document: session.document); self.action = action; review = true }
+            catch let choice as NativeRevisionExternalFileChoice { externalPrompt = (action, choice.name) }
             catch { issue = error.localizedDescription }
         }
     }
