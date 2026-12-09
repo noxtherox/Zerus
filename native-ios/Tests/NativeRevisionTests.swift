@@ -168,18 +168,20 @@ final class NativeRevisionTests: XCTestCase {
 
     func testExternalDocumentsRequireAChoiceThenKeepOrCopy() async throws {
         let io = VaultFiles(root: root!)
-        let content = "---
-zerus-id: plans
-zerus-file-id: hub
-zerus-file-name: Plans v2.xlsx
-zerus-file-kind: location
-zerus-file-location: drive
-zerus-file-path: Plans v2.xlsx
----
-# Plans
+        let content = """
+        ---
+        zerus-id: plans
+        zerus-file-id: hub
+        zerus-file-name: Plans v2.xlsx
+        zerus-file-kind: location
+        zerus-file-location: drive
+        zerus-file-path: Plans v2.xlsx
+        ---
+        # Plans
 
-Body
-"
+        Body
+
+        """
         try await io.write("Plans.md", data: Data(content.utf8), expected: nil)
         var snapshot = try await io.revisionSnapshot(notePath: "Plans.md")
         do { _ = try await io.prepareRevision(snapshot, action: .create); XCTFail("An external document must ask first") }
