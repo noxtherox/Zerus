@@ -1002,4 +1002,48 @@ final class NativeVaultTests: XCTestCase {
         relaunched.forget(vault); relaunched.drain()
         XCTAssertTrue(NativeInventoryCache(directory: cacheDirectory).needsFullRead(root: key, now: later))
     }
+
+    func testNoteTitlesSkipFencedCodeBlocksAndSupportSetextHeadings() {
+        let cases: [(String, String)] = [
+            ("```sh\n# install\n```\n\n# Real Heading\n", "Real Heading"),
+            ("~~~\n# comment\n~~~\n\nBody without heading\n", "Fallback"),
+            ("````md\n```\n# nested\n```\n````\n# Outside\n", "Outside"),
+            ("```sh\r\n# install\r\n```\r\nSetext Title\r\n===\r\n", "Setext Title"),
+            ("Setext Title\n===\n\n# Later ATX\n", "Setext Title"),
+            ("```python\n# only code\n```\n", "Fallback")
+        ]
+        for (content, expected) in cases {
+            XCTAssertEqual(NoteDocument(path: "Folder/Fallback.md", content: content, modified: .distantPast).title, expected, content.debugDescription)
+        }
+    }
+
+    @MainActor
+    func testCreateAndDuplicateSanitizeUnsafeFilenames() async throws {
+        let store = VaultStore(); await store.open(root)
+        let dotCreated = await store.createNote(title: ".NET notes", folder: "")
+        let dotNote = try XCTUnwrap(dotCreated)
+        XCTAssertEqual(dotNote.path, "NET notes.md")
+        XCTAssertEqual(dotNote.title, ".NET notes")
+        let slashCreated = await store.createNote(title: "Planning/2027", folder: "")
+        let slashNote = try XCTUnwrap(slashCreated)
+        XCTAssertEqual(slashNote.path, "Planning-2027.md")
+        XCTAssertEqual(slashNote.title, "Planning/2027")
+        let reservedCreated = await store.createNote(title: "CON", folder: "")
+        let reservedNote = try XCTUnwrap(reservedCreated)
+        XCTAssertEqual(reservedNote.path, "_CON.md")
+        XCTAssertEqual(reservedNote.title, "CON")
+        let duplicateCreated = await store.createNote(title: "net notes", folder: "")
+        let duplicateCase = try XCTUnwrap(duplicateCreated)
+        XCTAssertEqual(duplicateCase.path, "net notes 2.md")
+
+        let io = VaultFiles(root: root!)
+        try await io.write("Script.md", data: Data("---\nzerus-id: script1\n---\n```sh\n# install\n```\n\n# Real Title\n".utf8), expected: nil)
+        await store.refresh()
+        let original = try XCTUnwrap(store.notes.first { $0.path == "Script.md" })
+        XCTAssertEqual(original.title, "Real Title")
+        await store.duplicate(original)
+        let copied = try XCTUnwrap(store.notes.first { $0.path == "Real Title copy.md" })
+        XCTAssertTrue(copied.content.contains("```sh\n# install\n```"), "Duplicating must not overwrite a fenced code comment")
+        XCTAssertEqual(copied.title, "Real Title copy")
+    }
 }

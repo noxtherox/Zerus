@@ -65,20 +65,109 @@ struct NoteDocument: Identifiable, Hashable, Sendable {
     var id: String { path }
     var parts: (header: String, body: String) { Self.split(content) }
     var title: String {
-        let body = parts.body as NSString
+        Self.cachedTitle(content) ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+    }
+    /// Extracts the first top-level H1 heading outside fenced code blocks,
+    /// supporting ATX (`# `) and Setext (`===`) headings across CRLF and Unicode newlines.
+    static func extractHeadingTitle(from body: String) -> String? {
+        let source = body as NSString
         var offset = 0
-        while offset < body.length {
-            let newline = body.rangeOfCharacter(from: .newlines, range: NSRange(location: offset, length: body.length - offset))
-            let end = newline.location == NSNotFound ? body.length : newline.location
-            if end - offset >= 2, body.character(at: offset) == 35, body.character(at: offset + 1) == 32 {
-                let line = body.substring(with: NSRange(location: offset, length: end - offset))
-                // Preserve Swift's grapheme-aware heading prefix and trimming.
-                if line.hasPrefix("# ") { return String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+        var fence: (char: Character, count: Int)?
+        var paragraphLines: [String] = []
+        while offset < source.length {
+            let newline = source.rangeOfCharacter(from: .newlines, range: NSRange(location: offset, length: source.length - offset))
+            let end = newline.location == NSNotFound ? source.length : newline.location
+            let line = source.substring(with: NSRange(location: offset, length: end - offset))
+            var nextOffset = newline.location == NSNotFound ? source.length : NSMaxRange(newline)
+            if newline.location != NSNotFound,
+               source.character(at: newline.location) == 13,
+               nextOffset < source.length,
+               source.character(at: nextOffset) == 10 {
+                nextOffset += 1
             }
-            guard newline.location != NSNotFound else { break }
-            offset = NSMaxRange(newline)
+
+            if let active = fence {
+                if isClosingFence(line, char: active.char, count: active.count) { fence = nil }
+                paragraphLines.removeAll(keepingCapacity: true)
+                offset = nextOffset
+                continue
+            }
+            if let opened = openingFence(line) {
+                fence = opened
+                paragraphLines.removeAll(keepingCapacity: true)
+                offset = nextOffset
+                continue
+            }
+
+            // Preserve Swift's grapheme-aware heading prefix and trimming.
+            if line.hasPrefix("# ") {
+                return String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            if !paragraphLines.isEmpty, isSetextH1Underline(line) {
+                return paragraphLines.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+            }
+
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || isBlockInterruptor(line) {
+                paragraphLines.removeAll(keepingCapacity: true)
+            } else {
+                paragraphLines.append(line)
+            }
+            offset = nextOffset
         }
-        return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        return nil
+    }
+    private static func stripUpToThreeLeadingSpaces(_ line: String) -> Substring? {
+        var index = line.startIndex, spaces = 0
+        while index < line.endIndex, line[index] == " ", spaces < 3 {
+            index = line.index(after: index); spaces += 1
+        }
+        guard index < line.endIndex, line[index] != " ", line[index] != "\t" else { return nil }
+        return line[index...]
+    }
+    private static func openingFence(_ line: String) -> (char: Character, count: Int)? {
+        guard let rest = stripUpToThreeLeadingSpaces(line), let marker = rest.first, marker == "`" || marker == "~" else { return nil }
+        let count = rest.prefix(while: { $0 == marker }).count
+        guard count >= 3 else { return nil }
+        if marker == "`", rest.dropFirst(count).contains("`") { return nil }
+        return (marker, count)
+    }
+    private static func isClosingFence(_ line: String, char: Character, count: Int) -> Bool {
+        guard let rest = stripUpToThreeLeadingSpaces(line), rest.first == char else { return false }
+        let run = rest.prefix(while: { $0 == char }).count
+        guard run >= count else { return false }
+        return rest.dropFirst(run).allSatisfy { $0 == " " || $0 == "\t" }
+    }
+    private static func isSetextH1Underline(_ line: String) -> Bool {
+        guard let rest = stripUpToThreeLeadingSpaces(line), rest.first == "=" else { return false }
+        let run = rest.prefix(while: { $0 == "=" }).count
+        guard run >= 1 else { return false }
+        return rest.dropFirst(run).allSatisfy { $0 == " " || $0 == "\t" }
+    }
+    private static func isBlockInterruptor(_ line: String) -> Bool {
+        guard let rest = stripUpToThreeLeadingSpaces(line), let first = rest.first else { return true }
+        if first == ">" || first == "#" { return true }
+        if first == "-" || first == "*" || first == "_" {
+            let stripped = rest.filter { $0 != " " && $0 != "\t" }
+            if stripped.count >= 3 && stripped.allSatisfy({ $0 == first }) { return true }
+            if (first == "-" || first == "*"), rest.count >= 2 {
+                let second = rest[rest.index(after: rest.startIndex)]
+                if second == " " || second == "\t" { return true }
+            }
+        }
+        if first == "+", rest.count >= 2 {
+            let second = rest[rest.index(after: rest.startIndex)]
+            if second == " " || second == "\t" { return true }
+        }
+        if first.isASCII && first.isNumber {
+            let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
+            let afterDigits = rest.dropFirst(digits.count)
+            if digits.count <= 9, let punct = afterDigits.first, punct == "." || punct == ")" {
+                let afterPunct = afterDigits.dropFirst()
+                if afterPunct.isEmpty || afterPunct.first == " " || afterPunct.first == "\t" { return true }
+            }
+        }
+        return false
     }
     /// The parent folder path; empty for notes at the vault root
     /// (displayed through `NativeVaultRoot.label`).
@@ -114,6 +203,7 @@ struct NoteDocument: Identifiable, Hashable, Sendable {
     // Titles, flags, identities and bodies are read many times per render;
     // parse each exact note text once (see NativeFrontmatterCache).
     private static func readFrontmatter(_ text: String) -> NativeFrontmatter { NativeFrontmatterCache.read(text) }
+    private static func cachedTitle(_ text: String) -> String? { NativeFrontmatterCache.title(text) }
     static func split(_ text: String) -> (header: String, body: String) { NativeFrontmatterCache.parts(text) }
 }
 

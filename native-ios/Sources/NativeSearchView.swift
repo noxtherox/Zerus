@@ -71,8 +71,12 @@ struct NativeSearchView: View {
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var localAsk: Bool { !CloudAIFeature.enabled && NativeLocalAI.shared.canGenerate && !trimmedQuery.isEmpty }
     private var semanticNotes: [NoteDocument] {
-        guard filters.collection == nil || filters.collection == .notes else { return [] }
-        return semantic.compactMap { hit in vault.notes.first { $0.path == hit.path && !$0.trashed && (filters.archived || !$0.archived) } }
+        guard !recent else { return [] }
+        return semantic.compactMap { hit in
+            guard let note = vault.notes.first(where: { $0.path == hit.path }),
+                  NativeSearch.semanticItem(for: note, passage: hit.passage, filters: filters) != nil else { return nil }
+            return note
+        }
     }
     private var recent: Bool { query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && filters.isEmpty }
     private var actionLayout: AnyLayout {
@@ -137,13 +141,15 @@ struct NativeSearchView: View {
                     }
                 }
                 if let result = model.result, result.workspaceID == vault.workspaceID {
+                    let semanticPaths = Set(semanticNotes.map(\.path))
+                    let remainingItems = result.items.filter { item in
+                        guard case .note(let path, _) = item.target else { return true }
+                        return !semanticPaths.contains(path)
+                    }
                     if !result.problems.isEmpty { Section { ForEach(result.problems, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) } } }
-                    if !result.items.isEmpty {
+                    if !remainingItems.isEmpty || result.total > result.items.count {
                         Section {
-                            ForEach(result.items.filter { item in
-                                guard case .note(let path, _) = item.target else { return true }
-                                return !semanticNotes.contains { $0.path == path }
-                            }) { item in
+                            ForEach(remainingItems) { item in
                                 Button { openResult(item, workspace: result.workspaceID) } label: { row(item) }.buttonStyle(.plain).listRowBackground(Accent.card).accessibilityIdentifier("search.result." + item.id)
                                     .contextMenu {
                                         Button("Open", systemImage: "arrow.up.forward.app") { openResult(item, workspace: result.workspaceID) }
@@ -155,13 +161,14 @@ struct NativeSearchView: View {
                             if result.total > result.items.count { Button("Show more results (\(result.total - result.items.count) remaining)") { model.more() } }
                         } header: {
                             actionLayout {
-                                Text(recent ? "Recently opened" : result.total == 1 ? "1 result" : "\(result.total) results")
+                                let headerCount = remainingItems.count + max(0, result.total - result.items.count)
+                                Text(recent ? "Recently opened" : headerCount == 1 ? "1 result" : "\(headerCount) results")
                                     .fixedSize(horizontal: false, vertical: true)
                                 if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                                 if recent { Button("Clear") { model.clearRecent() }.textCase(nil).frame(minHeight: 44) }
                             }
                         }
-                    } else if !model.loading {
+                    } else if semanticNotes.isEmpty && !model.loading {
                         ContentUnavailableView(recent ? "Find a thought." : "No results", systemImage: "magnifyingglass", description: Text(recent ? (CloudAIFeature.conversationsSearchable ? "Search notes, external notes, saved links, tasks, files, and AI conversations." : "Search notes, external notes, saved links, tasks, and files.") : "Try another phrase or change your filters."))
                     }
                 }

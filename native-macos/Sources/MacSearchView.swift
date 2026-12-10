@@ -49,13 +49,16 @@ struct MacSearchView: View {
         return (best.isEmpty ? [] : [("Best matches", nil, best)]) + order.map { ($0.rawValue, $0, buckets[$0] ?? []) }
     }
     private var semanticItems: [NativeSearchItem] {
-        guard model.filters.collection == nil || model.filters.collection == .notes else { return [] }
+        guard !browsingRecent else { return [] }
         return semantic.compactMap { hit in
-            guard let note = workspace.notes.first(where: { $0.path == hit.path }), !note.trashed, model.filters.archived || !note.archived else { return nil }
-            return NativeSearchItem(id: "semantic:" + hit.path, collection: .notes, title: note.title, text: note.parts.body, location: NativeVaultRoot.label(note.folder),
-                                    folder: NativeVaultRoot.label(note.folder), modified: note.modified, archived: note.archived,
-                                    target: .note(path: note.path, stableID: note.stableID), preview: hit.passage)
+            guard let note = workspace.notes.first(where: { $0.path == hit.path }) else { return nil }
+            return NativeSearch.semanticItem(for: note, passage: hit.passage, filters: model.filters)
         }
+    }
+    private func displayedTotal(for result: NativeSearchResult) -> Int {
+        let keywordPaths = Set(result.items.compactMap { if case .note(let path, _) = $0.target { path } else { nil } })
+        let semanticOnly = semanticItems.filter { if case .note(let path, _) = $0.target { return !keywordPaths.contains(path) }; return true }.count
+        return result.total + semanticOnly
     }
     private var localAsk: Bool { !CloudAIFeature.enabled && MacLocalAI.shared.canGenerate && !trimmedQuery.isEmpty }
     private var ordered: [NativeSearchItem] { groups.flatMap(\.items) }
@@ -193,7 +196,7 @@ struct MacSearchView: View {
                                 .id(item.id).disabled(opening)
                         }
                     }
-                    if result.items.isEmpty { emptyState(p) }
+                    if groups.isEmpty { emptyState(p) }
                     if result.total > result.items.count {
                         Button("Show more results") { Task { await model.more() } }.buttonStyle(.plain).foregroundStyle(p.accent).macFont(.caption).padding(.horizontal, 16).padding(.vertical, 10)
                     }
@@ -311,7 +314,10 @@ struct MacSearchView: View {
                 ProgressView().controlSize(.mini)
                 Text(model.filesLoading ? "Indexing file contents…" : "Checking external files…").lineLimit(1)
             } else if let notice = model.fileNotice { Text(notice.replacingOccurrences(of: " Refresh to check file changes.", with: "")).lineLimit(1).help(notice) }
-            if let result = model.result, !browsingRecent { Text("\(result.total) " + (result.total == 1 ? "result" : "results")) }
+            if let result = model.result, !browsingRecent {
+                let count = displayedTotal(for: result)
+                Text("\(count) " + (count == 1 ? "result" : "results"))
+            }
             Button { Task { await workspace.refresh(); refresh = UUID() } } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.plain).disabled(opening).help("Refresh search index")
         }.macFont(.system(size: 11)).foregroundStyle(p.muted).padding(.horizontal, 16).padding(.vertical, 8)

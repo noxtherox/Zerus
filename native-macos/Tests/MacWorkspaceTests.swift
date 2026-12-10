@@ -3060,6 +3060,92 @@ final class MacWorkspaceTests: XCTestCase {
             }
         }
     }
+
+    func testCreateNoteSanitizesHiddenSlashesAndReservedNames() async throws {
+        try await withVault([:]) { root, store in
+            let dotCreated = await store.createNote(title: ".NET notes", folder: "")
+            let dotPath = try XCTUnwrap(dotCreated)
+            XCTAssertEqual(dotPath, "NET notes.md")
+            XCTAssertEqual(store.notes.first(where: { $0.path == dotPath })?.title, ".NET notes")
+
+            let slashCreated = await store.createNote(title: "Planning/2027", folder: "")
+            let slashPath = try XCTUnwrap(slashCreated)
+            XCTAssertEqual(slashPath, "Planning-2027.md")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Planning").path))
+            XCTAssertEqual(store.notes.first(where: { $0.path == slashPath })?.title, "Planning/2027")
+
+            let reservedCreated = await store.createNote(title: "CON", folder: "")
+            let reservedPath = try XCTUnwrap(reservedCreated)
+            XCTAssertEqual(reservedPath, "_CON.md")
+            XCTAssertEqual(store.notes.first(where: { $0.path == reservedPath })?.title, "CON")
+
+            let longTitle = String(repeating: "é", count: 140)
+            let longCreated = await store.createNote(title: longTitle, folder: "")
+            let longPath = try XCTUnwrap(longCreated)
+            XCTAssertLessThanOrEqual((longPath as NSString).deletingPathExtension.utf8.count, 180)
+            XCTAssertEqual(store.notes.first(where: { $0.path == longPath })?.title, longTitle)
+
+            let collisionCreated = await store.createNote(title: "net notes", folder: "")
+            let collisionPath = try XCTUnwrap(collisionCreated)
+            XCTAssertEqual(collisionPath, "net notes 2.md")
+        }
+    }
+
+    func testRenameImportedNoteWithoutStableIDReopensRenamedNoteAndKeepsTab() async throws {
+        try await withVault([
+            "Alpha.md": "# Alpha\n\nAnother unidentified note.\n",
+            "Target.md": "# Target\n\nImported content.\n"
+        ]) { _, store in
+            await store.openNote("Alpha.md", newTab: true)
+            await store.openNote("Target.md", newTab: true)
+            let target = try XCTUnwrap(store.notes.first(where: { $0.path == "Target.md" }))
+            XCTAssertNil(target.stableID)
+
+            await store.rename(target, title: "Renamed Target")
+            XCTAssertNil(store.issue)
+            XCTAssertEqual(store.selection, "Renamed Target.md")
+            let renamed = try XCTUnwrap(store.notes.first(where: { $0.path == "Renamed Target.md" }))
+            XCTAssertEqual(renamed.title, "Renamed Target")
+            XCTAssertNotNil(renamed.stableID)
+            XCTAssertEqual(store.tabs, [.note("Alpha.md"), .note("Renamed Target.md")])
+            XCTAssertEqual(store.activeTab, .note("Renamed Target.md"))
+        }
+    }
+
+    func testFolderRenameRemapsActiveAndPersistedFolderFilters() async throws {
+        try await withVault([
+            "Work/One.md": note("one", title: "One"),
+            "Work/Sub/Two.md": note("two", title: "Two"),
+            "Personal/Three.md": note("three", title: "Three")
+        ]) { root, store in
+            await store.openCollection("All Notes")
+            store.changeCollectionFilters(.init(folders: ["Work", "Work/Sub"]))
+            XCTAssertEqual(Set(store.collection.map(\.path)), ["Work/One.md", "Work/Sub/Two.md"])
+
+            // Also verify recovery helper remaps folder filters across all collections.
+            var saved = MacNavigationState(
+                tabs: [.collection("All Notes"), .folder("Work")],
+                active: .collection("All Notes"),
+                collections: [
+                    "view:All Notes": .init(filters: .init(folders: ["Work", "Work/Sub"])),
+                    "folder:Work": .init(filters: .init(folders: ["Work/Sub"]))
+                ]
+            )
+            saved = saved.remappingFolder("Work", to: "Projects")
+            XCTAssertEqual(saved.collections["view:All Notes"]?.folders, ["Projects", "Projects/Sub"])
+            XCTAssertEqual(saved.collections["folder:Projects"]?.folders, ["Projects/Sub"])
+
+            let plan = try await store.prepareFolderRename("Work", destination: "Projects")
+            try await store.commitFolderRename(plan)
+            XCTAssertEqual(store.filters.folders, ["Projects", "Projects/Sub"])
+            XCTAssertEqual(Set(store.collection.map(\.path)), ["Projects/One.md", "Projects/Sub/Two.md"])
+
+            let reopened = MacWorkspace()
+            await reopened.openVault(root)
+            XCTAssertEqual(reopened.filters.folders, ["Projects", "Projects/Sub"])
+            XCTAssertEqual(Set(reopened.collection.map(\.path)), ["Projects/One.md", "Projects/Sub/Two.md"])
+        }
+    }
     private func note(_ id: String, title: String, body: String = "Body.\n") -> String { "---\nzerus-id: \(id)\n---\n# \(title)\n\n" + body }
     private func withVault(_ files: [String: String], operation: (URL, MacWorkspace) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Zerus-Mac-tests-" + UUID().uuidString)

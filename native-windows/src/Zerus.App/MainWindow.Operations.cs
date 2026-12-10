@@ -493,7 +493,11 @@ public sealed partial class MainWindow
                 UpdateSaveStatus();
                 NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
                 RefreshInspector();
-            }, automatic);
+            }, automatic,
+            async () =>
+            {
+                if (library.Find(session.RelativePath) is { } note) await ToggleTrashAsync(note);
+            });
         if (App.Automation) window.AppWindow.Show(activateWindow: false);
         else window.Activate();
     }

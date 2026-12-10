@@ -1383,12 +1383,14 @@ final class MacWorkspace {
         guard !isDirty else { issue = "Writing arrived while saving. Save your draft before creating another note."; return nil }
         let origin = generation
         do {
-            let name = try NativeNoteRename.cleanTitle(title)
+            let titleText = try NativeNoteRename.cleanTitle(title)
+            let suggested = NativeNoteRename.suggestedFilename(titleText, path: "Untitled.md")
+            let stem = (suggested as NSString).deletingPathExtension
             let parent = directory.isEmpty ? "" : directory + "/"
-            var path = parent + name + ".md", number = 2
-            while notes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) { path = parent + name + " \(number).md"; number += 1 }
+            var path = parent + stem + ".md", number = 2
+            while notes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) { path = parent + stem + " \(number).md"; number += 1 }
             let noteID = UUID().uuidString.lowercased()
-            let text = "---\nzerus-id: \(noteID)\n---\n# \(name)\n\n"
+            let text = "---\nzerus-id: \(noteID)\n---\n# \(titleText)\n\n"
             try await io.write(path, data: Data(text.utf8), expected: nil)
             let snapshot = try await io.scan()
             // A case-insensitive volume may keep a different directory spelling.
@@ -1491,12 +1493,10 @@ final class MacWorkspace {
         navigation = navigation.map { $0.remappingFolder(source, to: target) }
         keptFolders = Set(keptFolders.map { NativeFolderPath.remap($0, from: source, to: target) })
         collapsedFolders = Set(collapsedFolders.map { NativeFolderPath.remap($0, from: source, to: target) })
-        var remapped: [String: MacCollectionState] = [:]
-        for (key, value) in navigationState.collections {
-            let mapped = key.hasPrefix("folder:") ? "folder:" + NativeFolderPath.remap(String(key.dropFirst(7)), from: source, to: target) : key
-            remapped[mapped] = value
+        navigationState.collections = MacNavigationState.remappedCollections(navigationState.collections, from: source, to: target)
+        if !filters.folders.isEmpty {
+            filters.folders = Set(filters.folders.map { NativeFolderPath.remap($0, from: source, to: target) })
         }
-        navigationState.collections = remapped
         if folderCollection { destination = NativeFolderPath.remap(destination, from: source, to: target) }
         apply(snapshot)
         if let oldSelected { selection = NativeFolderRenamePlan.notePath(oldSelected, source: source, destination: target) }
@@ -1570,9 +1570,14 @@ final class MacWorkspace {
         do {
             let snapshot = try await io.relationDefinitionSnapshot()
             let plan = try await io.prepareRename(snapshot, source: note.path, title: title, renameFile: true)
-            apply(try await io.applyRelationMaintenance(plan.maintenance))
-            tabs.removeAll { $0 == .note(note.path) }; selection = nil; baseline = nil
-            if let newNote = notes.first(where: { $0.stableID == note.stableID }) { await openNote(newNote.path) }
+            let result = try await io.applyRelationMaintenance(plan.maintenance)
+            let destination = result.notes.first(where: { !$0.trashed && $0.path == plan.destination })?.path
+                ?? result.notes.first(where: { !$0.trashed && $0.path.caseInsensitiveCompare(plan.destination) == .orderedSame })?.path
+                ?? plan.destination
+            apply(result)
+            if destination != note.path { remapMovedNotePaths([note.path: destination]) }
+            selection = nil; baseline = nil
+            if notes.contains(where: { $0.path == destination }) { await openNote(destination, preserveCollection: true) }
         } catch { issue = error.localizedDescription }
     }
     func noteMoveDraftLocations(_ paths: Set<String>) -> [String: URL] {

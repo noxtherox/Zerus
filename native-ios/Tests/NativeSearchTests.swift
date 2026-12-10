@@ -245,4 +245,39 @@ final class NativeSearchTests: XCTestCase {
             for (name, bytes) in originals { XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent(name)), bytes) }
         }
     }
+
+    func testSemanticItemHonorsAllActiveSearchFilters() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let recent = now.addingTimeInterval(-2 * 86400)
+        let old = now.addingTimeInterval(-60 * 86400)
+        let workNote = NoteDocument(
+            path: "Work/Plan.md",
+            content: "---\nzerus-id: plan\nStatus: Active\n---\n# Plan\nDetails\n",
+            modified: recent
+        )
+        let archivedNote = NoteDocument(
+            path: "Work/Old.md",
+            content: "---\nzerus-id: old\nzerus-archived: true\nStatus: Done\n---\n# Old\n",
+            modified: old
+        )
+        let trashedNote = NoteDocument(path: ".trash/Work/Gone.md", content: "# Gone\n", modified: recent)
+
+        XCTAssertNotNil(NativeSearch.semanticItem(for: workNote, passage: "Details", filters: .init(), now: now))
+        XCTAssertNil(NativeSearch.semanticItem(for: trashedNote, passage: "Gone", filters: .init(), now: now))
+        XCTAssertNil(NativeSearch.semanticItem(for: archivedNote, passage: "Old", filters: .init(), now: now))
+        XCTAssertNotNil(NativeSearch.semanticItem(for: archivedNote, passage: "Old", filters: .init(archived: true), now: now))
+
+        XCTAssertNil(NativeSearch.semanticItem(for: workNote, passage: "Details", filters: .init(collection: .tasks), now: now))
+        XCTAssertNil(NativeSearch.semanticItem(for: workNote, passage: "Details", filters: .init(folder: "Personal"), now: now))
+        XCTAssertNotNil(NativeSearch.semanticItem(for: workNote, passage: "Details", filters: .init(folder: "Work"), now: now))
+
+        XCTAssertNil(NativeSearch.semanticItem(for: archivedNote, passage: "Old", filters: .init(days: 7, archived: true), now: now))
+        XCTAssertNotNil(NativeSearch.semanticItem(for: workNote, passage: "Details", filters: .init(days: 7), now: now))
+
+        XCTAssertNotNil(NativeSearch.semanticItem(for: workNote, passage: "Details", filters: .init(property: "Status", value: "active"), now: now))
+        XCTAssertNil(NativeSearch.semanticItem(for: workNote, passage: "Details", filters: .init(property: "Status", value: "Done"), now: now))
+        XCTAssertNil(NativeSearch.semanticItem(for: workNote, passage: "Details", filters: .init(property: "Priority"), now: now))
+        XCTAssertNil(NativeSearch.semanticItem(for: workNote, passage: "Details", filters: .init(status: "open"), now: now))
+        XCTAssertNil(NativeSearch.semanticItem(for: workNote, passage: "Details", filters: .init(priority: "high"), now: now))
+    }
 }
