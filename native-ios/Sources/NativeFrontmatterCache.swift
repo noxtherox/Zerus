@@ -9,12 +9,21 @@ enum NativeFrontmatterCache {
         let value: NativeFrontmatter
         private let lock = NSLock()
         private var split: (header: String, body: String)?
+        private var cachedTitle: (computed: Bool, value: String?) = (false, nil)
         init(_ text: String) { value = NativeFrontmatter(text) }
         func parts() -> (header: String, body: String) {
             lock.lock(); defer { lock.unlock() }
             if let split { return split }
             let result = (header: value.header, body: value.body)
             split = result
+            return result
+        }
+        func title() -> String? {
+            lock.lock(); defer { lock.unlock() }
+            if cachedTitle.computed { return cachedTitle.value }
+            let body = split?.body ?? value.body
+            let result = NoteDocument.extractHeadingTitle(from: body)
+            cachedTitle = (true, result)
             return result
         }
     }
@@ -40,5 +49,6 @@ enum NativeFrontmatterCache {
     /// Share immutable substrings too: rebuilding them through NSString on
     /// every title/editor read otherwise scales with the complete note body.
     static func parts(_ text: String) -> (header: String, body: String) { parsed(text).parts() }
+    static func title(_ text: String) -> String? { parsed(text).title() }
 
 }

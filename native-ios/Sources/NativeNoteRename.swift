@@ -19,7 +19,7 @@ enum NativeNoteRename {
     static func suggestedFilename(_ title: String, path: String) -> String {
         var stem = title.replacingOccurrences(of: #"[/\\:*?"<>|#\[\]\x00-\x1F]"#, with: "-", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
         while stem.hasPrefix(".") { stem.removeFirst() }
-        while stem.utf8.count > 180 { stem.removeLast() }
+        while max(stem.utf8.count, stem.decomposedStringWithCanonicalMapping.utf8.count) > 180 { stem.removeLast() }
         while stem.hasSuffix(".") || stem.hasSuffix(" ") { stem.removeLast() }
         if stem.range(of: #"(?i)^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$"#, options: .regularExpression) != nil { stem = "_" + stem }
         if stem.isEmpty { stem = "Untitled" }

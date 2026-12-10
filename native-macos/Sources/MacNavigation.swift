@@ -57,13 +57,21 @@ struct MacNavigationState: Codable {
         next.keptFolders = Set(keptFolders.map { NativeFolderPath.remap($0, from: source, to: destination) })
         next.collapsedFolders = Set(collapsedFolders.map { NativeFolderPath.remap($0, from: source, to: destination) })
         if currentCollectionIsFolder { next.currentCollection = NativeFolderPath.remap(currentCollection, from: source, to: destination) }
-        // A moved folder's current view takes precedence over stale state once
-        // stored for a now-absent destination with the same path.
-        next.collections = collections.filter { !$0.key.hasPrefix("folder:") || !MacFolderOrdering.within(String($0.key.dropFirst(7)), source) }
-        for (key, value) in collections where key.hasPrefix("folder:") && MacFolderOrdering.within(String(key.dropFirst(7)), source) {
-            next.collections["folder:" + NativeFolderPath.remap(String(key.dropFirst(7)), from: source, to: destination)] = value
-        }
+        next.collections = Self.remappedCollections(collections, from: source, to: destination)
         return next
+    }
+    static func remappedCollections(_ collections: [String: MacCollectionState], from source: String, to destination: String) -> [String: MacCollectionState] {
+        // Remap folder filters in every collection, and let a moved folder's
+        // current view take precedence over stale state once stored for a
+        // now-absent destination with the same path.
+        var remapped: [String: MacCollectionState] = [:]
+        for (key, value) in collections where !key.hasPrefix("folder:") || !MacFolderOrdering.within(String(key.dropFirst(7)), source) {
+            remapped[key] = value.remappingFolder(source, to: destination)
+        }
+        for (key, value) in collections where key.hasPrefix("folder:") && MacFolderOrdering.within(String(key.dropFirst(7)), source) {
+            remapped["folder:" + NativeFolderPath.remap(String(key.dropFirst(7)), from: source, to: destination)] = value.remappingFolder(source, to: destination)
+        }
+        return remapped
     }
     static func key(_ root: URL) -> String { "zerus.mac.navigation.v1." + NativeHistory.hash(root.resolvingSymlinksInPath().standardizedFileURL.path) }
 }
@@ -104,6 +112,12 @@ struct MacCollectionState: Codable {
         .init(sort: sort.flatMap(NativeNoteSort.init(rawValue:)) ?? .preferred, date: NativeNoteDate(rawValue: date) ?? .any, includeArchived: includeArchived, folders: folders, extensions: extensions, matchAnyProperty: matchAnyProperty, properties: properties.map { property in
             .init(name: property.name, values: property.values.map { Set($0.compactMap { value in NativeCollectionValue.Kind(rawValue: value.kind).map { NativeCollectionValue(kind: $0, value: value.value) } }) }, dateComparison: property.comparison.flatMap(NativePropertyDateComparison.init(rawValue:)), date: property.date, endDate: property.endDate, condition: property.condition.flatMap(NativePropertyCondition.init(rawValue:)), numberComparison: property.numberComparison.flatMap(NativeNumberComparison.init(rawValue:)) ?? .equal, number: property.number ?? "", endNumber: property.endNumber ?? "", relativeDate: property.relativeDate.flatMap(NativeRelativeDate.init(rawValue:)) ?? .today)
         })
+    }
+    func remappingFolder(_ source: String, to destination: String) -> Self {
+        guard !folders.isEmpty else { return self }
+        var next = self
+        next.folders = Set(folders.map { NativeFolderPath.remap($0, from: source, to: destination) })
+        return next
     }
 }
 

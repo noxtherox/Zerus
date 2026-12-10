@@ -21,6 +21,7 @@ internal sealed partial class HistoryWindow : Window
     private readonly string _notePath;
     private readonly Func<string> _currentRevision;
     private readonly Func<Task> _restored;
+    private readonly Func<Task>? _trashNote;
     private readonly ListView _list = new() { SelectionMode = ListViewSelectionMode.Single };
     private readonly ScrollViewer _previewScroller = new() { Padding = new Thickness(12), CornerRadius = new CornerRadius(6) };
     private readonly TextBlock _heading = new() { Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"], TextWrapping = TextWrapping.Wrap };
@@ -42,13 +43,14 @@ internal sealed partial class HistoryWindow : Window
     /// <param name="automatic">Which saved versions to show first
     /// (MacRecoveryRequest <c>history</c>): Automatic history, Revisions with
     /// the current revision selected, or null for the kind that has versions.</param>
-    public HistoryWindow(string root, string notePath, string title, Func<string> currentRevision, Func<Task> restored, bool? automatic = null)
+    public HistoryWindow(string root, string notePath, string title, Func<string> currentRevision, Func<Task> restored, bool? automatic = null, Func<Task>? trashNote = null)
     {
         _automatic = automatic;
         _root = root;
         _notePath = notePath;
         _currentRevision = currentRevision;
         _restored = restored;
+        _trashNote = trashNote;
         Title = $"Version History – {title}";
         SystemBackdrop = new MicaBackdrop();
         var scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
@@ -103,8 +105,7 @@ internal sealed partial class HistoryWindow : Window
         _historyActions.Children.Add(annotation);
         _historyActions.Children.Add(restoreRow);
 
-        var revisionActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var button in RevisionButtons()) revisionActions.Children.Add(button);
+        var revisionActions = BuildRevisionActions();
         _revisionActions = revisionActions;
         var footer = new StackPanel { Spacing = 8 };
         footer.Children.Add(_historyActions);

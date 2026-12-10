@@ -18,12 +18,15 @@ struct MacRecoveryView: View {
     @State private var notice: String?
     @State private var file: NativeFileLease?
     @State private var externalPrompt: MacRevisionExternalPrompt?
+    @State private var confirmWholeNoteTrash = false
     @Environment(\.dismiss) private var dismiss
     init(workspace: MacWorkspace, request: MacRecoveryRequest) {
         self.workspace = workspace; self.request = request
         _history = State(initialValue: request.history); _selected = State(initialValue: request.selectedID)
     }
-    private var revision: NativeNoteRevision? { snapshot?.revisions?.index.revisions.first { $0.id == selected && $0.deletedAt == nil } }
+    private var liveRevisions: [NativeNoteRevision] { (snapshot?.revisions?.index.revisions ?? []).filter { $0.deletedAt == nil } }
+    private var onlyRevision: Bool { liveRevisions.count == 1 }
+    private var revision: NativeNoteRevision? { liveRevisions.first { $0.id == selected } }
     private var version: NativeHistoryVersion? { snapshot?.history?.versions.first { $0.id == selected } }
     private var previewContent: String? {
         guard let snapshot else { return nil }
@@ -46,6 +49,14 @@ struct MacRecoveryView: View {
         .macSheet(isPresented: $management, onDismiss: { Task { await reload() } }) { MacHistoryManagementView(workspace: workspace, noteID: snapshot?.note.stableID) }
         .onChange(of: selected) { loadAnnotation() }
         .macRevisionExternalDialog($externalPrompt) { prompt, choice in if let snapshot { prepare(snapshot, action: prompt.action, external: choice) } }
+        .confirmationDialog("Move the whole note to Trash?", isPresented: $confirmWholeNoteTrash, titleVisibility: .visible) {
+            Button("Move note to Trash", role: .destructive) {
+                guard let note = snapshot?.note else { return }
+                busy = true; issue = nil
+                Task { defer { busy = false }; await workspace.trash(note); dismiss() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("This is the note’s only remaining revision. The note and all its versions stay together in Trash, where you can restore them.") }
     }
     private func browser(_ snapshot: MacRecoverySnapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -91,11 +102,20 @@ struct MacRecoveryView: View {
                 if let problems = snapshot.history?.problems, !problems.isEmpty { Text(problems.joined(separator: "\n")).macFont(.caption).foregroundStyle(.orange).lineLimit(3) }
                 HStack { Button("History settings…") { management = true }; Text("Restoring requires a review first.").macFont(.caption).foregroundStyle(.secondary); Spacer(); Button("Review restore…") { prepareHistory(snapshot) }.disabled(version == nil || version?.incomplete == true) }
             } else {
-                HStack {
-                    Button("New revision…") { prepare(snapshot, action: .create) }.disabled(snapshot.revisions == nil)
-                    Spacer()
-                    Button("Move revision to Trash…") { if let revision { prepare(snapshot, action: .trash(revision.id)) } }.disabled(revision == nil)
-                    Button("Make current…") { if let revision { prepare(snapshot, action: .promote(revision.id)) } }.disabled(revision == nil || revision?.id == snapshot.revisions?.index.currentID)
+                VStack(alignment: .leading, spacing: 6) {
+                    if onlyRevision && !snapshot.note.trashed {
+                        Text("This is the only revision. Move the whole note to Trash to remove it.").macFont(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Button("New revision…") { prepare(snapshot, action: .create) }.disabled(snapshot.revisions == nil || snapshot.note.trashed)
+                        Spacer()
+                        if onlyRevision {
+                            Button("Move whole note to Trash…", role: .destructive) { confirmWholeNoteTrash = true }.disabled(snapshot.note.trashed)
+                        } else {
+                            Button("Move revision to Trash…") { if let revision { prepare(snapshot, action: .trash(revision.id)) } }.disabled(revision == nil || snapshot.note.trashed)
+                        }
+                        Button("Make current…") { if let revision { prepare(snapshot, action: .promote(revision.id)) } }.disabled(revision == nil || revision?.id == snapshot.revisions?.index.currentID || snapshot.note.trashed)
+                    }
                 }
             }
         }

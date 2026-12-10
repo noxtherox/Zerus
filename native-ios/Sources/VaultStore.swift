@@ -580,14 +580,18 @@ final class VaultStore {
             guard stableID.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil else { error = "This note link has an invalid identifier."; return nil }
             guard !notes.contains(where: { $0.stableID == stableID }) else { error = "That note already exists. Check Recently Deleted if it is not visible."; return nil }
         }
-        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filename = (clean.isEmpty ? "Untitled" : clean).replacingOccurrences(of: #"[/\\:\x00-\x1F]"#, with: "-", options: .regularExpression)
+        let raw = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = raw.replacingOccurrences(of: #"[\r\n\x00-\x1F]+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+        let heading = normalized.isEmpty ? "Untitled" : String(normalized.prefix(250)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHeading = heading.isEmpty ? "Untitled" : heading
+        let suggested = NativeNoteRename.suggestedFilename(cleanHeading, path: "Untitled.md")
+        let stem = (suggested as NSString).deletingPathExtension
         let destination = folder ?? defaultNoteFolder
         let parent = NativeVaultRoot.isRoot(destination) ? "" : destination + "/"
-        var path = parent + filename + ".md"
+        var path = parent + stem + ".md"
         var index = 2
-        while notes.contains(where: { $0.path == path }) { path = parent + filename + " \(index).md"; index += 1 }
-        let content = "---\nzerus-id: \(stableID ?? UUID().uuidString.lowercased())\n---\n# \(clean.isEmpty ? "Untitled" : clean)\n\n" + body
+        while notes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) { path = parent + stem + " \(index).md"; index += 1 }
+        let content = "---\nzerus-id: \(stableID ?? UUID().uuidString.lowercased())\n---\n# \(cleanHeading)\n\n" + body
         do {
             try await io.write(path, data: Data(content.utf8), expected: nil)
             guard workspaceID == origin else { return nil }
@@ -605,16 +609,16 @@ final class VaultStore {
         guard workspaceID == origin else { return }
         guard !session.dirty else { error = session.failure; return }
         let title = session.document.title + " copy"
-        var body = session.document.parts.body
-        if let heading = body.range(of: #"(?m)^# [^\r\n]*"#, options: .regularExpression) { body.replaceSubrange(heading, with: "# " + title) }
-        else { body = "# " + title + "\n\n" + body }
         var copy = session.document
-        copy.content = copy.replacingBody(body)
-        let filename = title.replacingOccurrences(of: #"[/\\:\x00-\x1F]"#, with: "-", options: .regularExpression)
+        copy.content = NativeNoteRename.content(session.document.content, title: title)
+        let suggested = NativeNoteRename.suggestedFilename(title, path: note.path)
+        let stem = (suggested as NSString).deletingPathExtension
+        let ext = (suggested as NSString).pathExtension
+        let suffix = ext.isEmpty ? ".md" : "." + ext
         let parent = (note.path as NSString).deletingLastPathComponent
         let prefix = parent.isEmpty ? "" : parent + "/"
-        var path = prefix + filename + ".md", index = 2
-        while notes.contains(where: { $0.path == path }) { path = prefix + filename + " \(index).md"; index += 1 }
+        var path = prefix + stem + suffix, index = 2
+        while notes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) { path = prefix + stem + " \(index)" + suffix; index += 1 }
         do {
             let copiedID = UUID().uuidString.lowercased()
             copy.content = try copy.setting("zerus-id", to: copiedID)

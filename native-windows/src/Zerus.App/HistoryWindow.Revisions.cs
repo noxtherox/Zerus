@@ -15,14 +15,39 @@ internal sealed partial class HistoryWindow
     private Button? _newRevision;
     private Button? _makeCurrent;
     private Button? _trashRevision;
+    private Button? _trashWholeNote;
+    private TextBlock? _onlyRevisionHint;
+
+    private StackPanel BuildRevisionActions()
+    {
+        _onlyRevisionHint ??= new TextBlock
+        {
+            Text = "This is the only revision. Move the whole note to Trash to remove it.",
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.75,
+            Visibility = Visibility.Collapsed,
+        };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var button in RevisionButtons()) row.Children.Add(button);
+        var panel = new StackPanel { Spacing = 6 };
+        panel.Children.Add(_onlyRevisionHint);
+        panel.Children.Add(row);
+        return panel;
+    }
 
     private Button[] RevisionButtons()
     {
         _newRevision ??= Wire(new Button { Content = "New revision…" }, () => RevisionAction.Create);
         _makeCurrent ??= Wire(new Button { Content = "Make current…" }, () => Selected is { } entry ? new RevisionAction(RevisionActionKind.Promote, entry.Id) : null);
         _trashRevision ??= Wire(new Button { Content = "Move revision to Trash…" }, () => Selected is { } entry ? new RevisionAction(RevisionActionKind.Trash, entry.Id) : null);
+        if (_trashWholeNote is null)
+        {
+            _trashWholeNote = new Button { Content = "Move whole note to Trash…", Visibility = Visibility.Collapsed };
+            _trashWholeNote.Click += async (_, _) => await ConfirmTrashWholeNoteAsync();
+        }
         UpdateRevisionButtons();
-        return [_newRevision, _makeCurrent, _trashRevision];
+        return [_newRevision, _makeCurrent, _trashRevision, _trashWholeNote];
     }
 
     private Button Wire(Button button, Func<RevisionAction?> action)
@@ -36,12 +61,47 @@ internal sealed partial class HistoryWindow
 
     private void UpdateRevisionButtons()
     {
-        if (_newRevision is null || _makeCurrent is null || _trashRevision is null) return;
+        if (_newRevision is null || _makeCurrent is null || _trashRevision is null || _trashWholeNote is null || _onlyRevisionHint is null) return;
         var revisions = _listing?.Revisions.Count ?? 0;
+        var trashed = NoteOperations.IsTrashed(_notePath);
+        var onlyRevision = revisions == 1;
         var entry = Selected is { Kind: HistoryEntryKind.Revision, Incomplete: false } selected ? selected : null;
-        _newRevision.IsEnabled = _listing is not null && _listing.RevisionIssue is null;
-        _makeCurrent.IsEnabled = entry is { Current: false };
-        _trashRevision.IsEnabled = entry is not null && revisions > 1;
+        _newRevision.IsEnabled = _listing is not null && _listing.RevisionIssue is null && !trashed;
+        _makeCurrent.IsEnabled = entry is { Current: false } && !trashed;
+        _onlyRevisionHint.Visibility = onlyRevision && !trashed ? Visibility.Visible : Visibility.Collapsed;
+        var offerWholeNote = onlyRevision && !trashed && _trashNote is not null;
+        _trashWholeNote.Visibility = offerWholeNote ? Visibility.Visible : Visibility.Collapsed;
+        _trashWholeNote.IsEnabled = offerWholeNote;
+        _trashRevision.Visibility = offerWholeNote ? Visibility.Collapsed : Visibility.Visible;
+        _trashRevision.IsEnabled = entry is not null && revisions > 1 && !trashed;
+    }
+
+    private async Task ConfirmTrashWholeNoteAsync()
+    {
+        if (_trashNote is null || Content?.XamlRoot is not { } xamlRoot) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = xamlRoot,
+            Title = "Move the whole note to Trash?",
+            Content = new TextBlock
+            {
+                Text = "This is the note's only remaining revision. The note and all its versions stay together in Trash, where you can restore them.",
+                TextWrapping = TextWrapping.Wrap,
+            },
+            PrimaryButtonText = "Move note to Trash",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        try
+        {
+            await _trashNote();
+            Close();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or EditException)
+        {
+            _detail.Text = error.Message;
+        }
     }
 
     private async Task ReviewRevisionAsync(RevisionAction action)

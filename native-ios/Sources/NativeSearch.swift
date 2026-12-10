@@ -153,7 +153,7 @@ enum NativeSearch {
         return (start > 0 ? "…" : "") + excerpt
     }
     private static func fields(_ note: NoteDocument) -> (properties: [String: [String]], excerpts: [String]) {
-        let fields = NativeFrontmatter(note.content)
+        let fields = NativeFrontmatterCache.read(note.content)
         var properties: [String: [String]] = [:], excerpts: [String] = []
         for entry in fields.entries where !entry.key.lowercased().hasPrefix("zerus-") {
             if case .number(let value) = entry.value, let number = Double(value) { properties[entry.key] = [NSNumber(value: number).stringValue] }
@@ -161,6 +161,27 @@ enum NativeSearch {
             excerpts.append((note.content as NSString).substring(with: entry.range).components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " "))
         }
         return (properties, excerpts)
+    }
+    static func matches(_ item: NativeSearchItem, filters: NativeSearchFilters, now: Date = Date()) -> Bool {
+        guard filters.collection == nil || item.collection == filters.collection,
+              !item.archived || filters.archived,
+              filters.days == 0 || item.modified >= now.addingTimeInterval(-Double(filters.days) * 86400),
+              filters.folder.isEmpty || item.folder == filters.folder,
+              filters.property.isEmpty || item.properties[filters.property].map({ values in filters.value.isEmpty || values.contains { normalize($0) == normalize(filters.value) } }) == true,
+              filters.status.isEmpty || item.completed == (filters.status == "completed"),
+              filters.priority.isEmpty || item.priority == filters.priority else { return false }
+        return true
+    }
+    static func semanticItem(for note: NoteDocument, passage: String, filters: NativeSearchFilters, now: Date = Date()) -> NativeSearchItem? {
+        guard !note.trashed else { return nil }
+        let (properties, excerpts) = fields(note)
+        let file = note.fileHub != nil || note.unfiledFileHub
+        let collection: NativeSearchCollection = file ? .files : note.savedLink != nil || note.unfiledSavedLink ? .links : .notes
+        let item = NativeSearchItem(id: "semantic:" + note.path, collection: collection, title: note.title, text: note.parts.body,
+                                    location: NativeVaultRoot.label(note.folder), folder: NativeVaultRoot.label(note.folder),
+                                    modified: note.modified, archived: note.archived, properties: properties, propertyExcerpts: excerpts,
+                                    target: .note(path: note.path, stableID: note.stableID), preview: passage)
+        return matches(item, filters: filters, now: now) ? item : nil
     }
     static func externalItems(_ records: [NativeExternalSearchRecord]) throws -> [NativeSearchItem] {
         try records.map { record in
@@ -240,10 +261,7 @@ actor NativeSearchEngine {
         var matches: [(item: NativeSearchItem, score: Int)] = []
         for item in items {
             try Task.checkCancellation()
-            guard filters.collection == nil || item.collection == filters.collection, !item.archived || filters.archived,
-                  filters.days == 0 || item.modified >= now.addingTimeInterval(-Double(filters.days) * 86400), filters.folder.isEmpty || item.folder == filters.folder,
-                  filters.property.isEmpty || item.properties[filters.property].map({ values in filters.value.isEmpty || values.contains { NativeSearch.normalize($0) == NativeSearch.normalize(filters.value) } }) == true,
-                  filters.status.isEmpty || item.completed == (filters.status == "completed"), filters.priority.isEmpty || item.priority == filters.priority else { continue }
+            guard NativeSearch.matches(item, filters: filters, now: now) else { continue }
             let score = NativeSearch.score(item, query: query)
             if score > 0 { matches.append((item, score)) }
         }
