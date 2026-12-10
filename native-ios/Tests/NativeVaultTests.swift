@@ -401,6 +401,32 @@ final class NativeVaultTests: XCTestCase {
     }
 
     @MainActor
+    func testTypedInlineMarkdownBecomesFormatting() throws {
+        func typed(_ literal: String, block: String = "") -> String? {
+            let attributes: [NSAttributedString.Key: Any] = [.font: MarkdownText.font(prefix: block), .zerusBlock: block, .paragraphStyle: MarkdownText.paragraphStyle(prefix: block)]
+            let value = NSAttributedString(string: literal, attributes: attributes)
+            guard let result = MarkdownText.inlineShortcut(in: value, caret: value.length) else { return nil }
+            XCTAssertEqual(result.caret, result.text.length)
+            return MarkdownText.serialize(result.text)
+        }
+        XCTAssertEqual(typed("Make **this** bold"), nil, "Only a span ending at the caret converts")
+        XCTAssertEqual(typed("Make **this**"), "Make **this**")
+        XCTAssertNil(typed("Make **this*"), "A strong span waits for its second closing marker")
+        XCTAssertEqual(typed("Say *soft*"), "Say *soft*")
+        XCTAssertEqual(typed("Say _soft_"), "Say *soft*")
+        XCTAssertEqual(typed("Run `pnpm test`"), "Run `pnpm test`")
+        XCTAssertEqual(typed("Old ~~idea~~"), "Old ~~idea~~")
+        XCTAssertNil(typed("Old ~idea~"), "Single tildes stay literal")
+        XCTAssertEqual(typed("See [docs](https://example.com)"), "See [docs](https://example.com)")
+        XCTAssertNil(typed("snake_case_"), "Intraword underscores stay literal")
+        XCTAssertNil(typed("2 * 3 *"))
+        XCTAssertEqual(typed("Item **done**", block: "- "), "- Item **done**")
+        XCTAssertEqual(typed("Title *draft*", block: "## "), "## Title *draft*")
+        let unconverted = NSAttributedString(string: "Make **this**", attributes: [.font: MarkdownText.font(), .zerusBlock: ""])
+        XCTAssertEqual(MarkdownText.serialize(unconverted), "Make \\*\\*this\\*\\*", "Without the shortcut the markers stay literal")
+    }
+
+    @MainActor
     func testNativeRichTextRendersAndSerializesUserFormatting() throws {
         let inlineCode = "Before `@Al [[literal]]` after."
         XCTAssertEqual(MarkdownText.serialize(MarkdownText.render(inlineCode)), inlineCode, "Editing prose must not strip existing inline-code delimiters or turn literal shortcuts into links")
