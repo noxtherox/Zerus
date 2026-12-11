@@ -1620,7 +1620,7 @@ final class MacWorkspace {
         guard let io else { return }
         let plan = try await io.prepareMove(snapshot, source: note.path, destination: path)
         let moved = try await io.applyMacNoteMove(plan, source: note.path, destination: path)
-        apply(moved.snapshot); selection = nil; baseline = nil; tabs.removeAll { $0 == .note(note.path) }; await openNote(path)
+        apply(moved.snapshot); selection = nil; baseline = nil; tabs.removeAll { $0 == .note(note.path) }; await openNote(path, awaitInspector: false)
         if !moved.warnings.isEmpty { issue = moved.warnings.map(\.reason).joined(separator: "\n") }
     }
     func commitBulk(_ plan: NativeBulkPlan) async throws {

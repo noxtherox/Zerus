@@ -28,10 +28,20 @@ extension VaultFiles {
         func record(_ reference: String, notePath: String, resolved: String?) {
             if seen.insert(notePath + "\n" + reference).inserted { bindings.append(NativeMoveResourceBinding(notePath: notePath, reference: reference, resolved: resolved)) }
         }
+        let lookup = NoteLookupIndex(notes: snapshot.notes, includeTrash: false)
+        var stableIDCounts: [String: Int] = [:]
+        stableIDCounts.reserveCapacity(notes.count)
+        for note in notes.values { if let id = note.stableID { stableIDCounts[id, default: 0] += 1 } }
+        let includeMarkdownDestinations = source != destination
         for original in snapshot.notes {
-            let path = original.path == source ? destination : original.path
+            let isSource = original.path == source
+            let body = original.parts.body
+            if !isSource && !MarkdownMoveLinks.mayContainIncomingMoveLink(body, includeMarkdownDestinations: includeMarkdownDestinations) {
+                continue
+            }
+            let path = isSource ? destination : original.path
             var edits: [(MarkdownMoveLinks.Link, String)] = []
-            for link in try MarkdownMoveLinks.links(in: original.parts.body) {
+            for link in try MarkdownMoveLinks.links(in: body, incomingOnly: !isSource) {
                 let reference: NoteReference?
                 switch link.kind {
                 case .wiki: reference = NoteReference(wikilink: link.value)
@@ -40,16 +50,16 @@ extension VaultFiles {
                 }
                 if let reference {
                     guard !reference.target.hasPrefix("zerus:") else { continue }
-                    let matches = reference.targets(in: snapshot.notes, includeHeadingFragments: true)
-                    guard (rebasing && original.path == source) || matches.contains(where: { $0.path == source }) else { continue }
+                    let matches = lookup.targets(for: reference, includeHeadingFragments: true)
+                    guard (rebasing && isSource) || matches.contains(where: { $0.path == source }) else { continue }
                     guard matches.count <= 1 else {
-                        let line = (original.parts.body as NSString).substring(to: link.range.location).components(separatedBy: "\n").count
+                        let line = (body as NSString).substring(to: link.range.location).components(separatedBy: "\n").count
                         throw VaultFailure(message: "\(original.path) has an ambiguous note link ‘\(reference.target)’ on body line \(line). Resolve its target before moving.")
                     }
                     guard let target = matches.first else { continue }
                     let targetPath = target.path == source ? destination : target.path
                     guard let current = notes[targetPath] else { throw VaultFailure(message: "A linked note changed. Reload this move.") }
-                    let (updated, stable) = try NativeRelationSnapshot.stableReference(current, notes: Array(notes.values))
+                    let (updated, stable) = try NativeRelationSnapshot.stableReference(current, stableIDCounts: &stableIDCounts)
                     notes[targetPath] = updated
                     let id = String(stable.split(separator: "|", maxSplits: 1)[0]) + (reference.heading(in: target).map { "#" + $0 } ?? "")
                     if case .wiki = link.kind { edits.append((link, "[[" + id + "|" + reference.label + "]]")) }
@@ -63,16 +73,16 @@ extension VaultFiles {
                     // Only Markdown file destinations can be incoming links to
                     // this Markdown note. Avoid probing unrelated cloud assets
                     // in every other note just to prepare one folder move.
-                    guard source != destination, (rebasing && original.path == source) || url.pathExtension.lowercased() == "md" else { continue }
+                    guard source != destination, (rebasing && isSource) || url.pathExtension.lowercased() == "md" else { continue }
                     let location = try? resolveResource(link.value, notePath: original.path)
                     let resolved = location.flatMap { try? Self.confinedPath(for: $0, root: root) }
                     record(link.value, notePath: original.path, resolved: resolved)
                     guard let location else {
-                        if original.path == source && rebasing { throw VaultFailure(message: "The linked file ‘\(link.value)’ is unavailable. Restore it or update its link before moving this note.") }
+                        if isSource && rebasing { throw VaultFailure(message: "The linked file ‘\(link.value)’ is unavailable. Restore it or update its link before moving this note.") }
                         continue
                     }
                     let oldPath = String(location.path.dropFirst(prefix.count))
-                    guard original.path == source || oldPath == source else { continue }
+                    guard isSource || oldPath == source else { continue }
                     let target = oldPath == source ? destination : oldPath
                     // Leave globally anchored references byte-identical if they
                     // will still resolve to the same existing file.
@@ -81,7 +91,7 @@ extension VaultFiles {
                 }
             }
             if !edits.isEmpty, var current = notes[path] {
-                current.content = current.replacingBody(MarkdownMoveLinks.replacing(original.parts.body, edits: edits))
+                current.content = current.replacingBody(MarkdownMoveLinks.replacing(body, edits: edits))
                 notes[path] = current; rewrites += edits.count
             }
         }

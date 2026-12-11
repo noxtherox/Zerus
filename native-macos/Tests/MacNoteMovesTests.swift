@@ -168,6 +168,30 @@ import XCTest
             XCTAssertFalse(try XCTUnwrap(workspace.notes.first { $0.path == "Watch.md" }).parts.body.contains("Source/A.md"))
         }
     }
+    func testSingleNoteMoveDoesNotMutateUnchangedNoteMetadataAndStaysFastAcrossLargeVault() async throws {
+        var files: [String: String] = [
+            "Source/Target.md": "---\nzerus-id: target\n---\n# Target\n\n![Plot](../assets/plot.png)\n",
+            "Incoming.md": "# Incoming\n\nSee [Target](Source/Target.md) and [[Source/Target|Target]].\n",
+        ]
+        for index in 0..<150 {
+            files["Archive/Note \(index).md"] = "# Note \(index)\n\nReference [Example](https://example.com/\(index)) and some prose.\n"
+        }
+        try await fixture(files) { root, workspace in
+            let sampleURL = root.appendingPathComponent("Archive/Note 42.md")
+            let ctimeBefore = try sampleURL.resourceValues(forKeys: [.attributeModificationDateKey]).attributeModificationDate
+            let note = try XCTUnwrap(workspace.notes.first { $0.path == "Source/Target.md" })
+            await workspace.move(note, folder: "Destination/Sub")
+            XCTAssertNil(workspace.issue)
+            let moved = try XCTUnwrap(workspace.notes.first { $0.path == "Destination/Sub/Target.md" })
+            XCTAssertEqual(moved.created, Date(timeIntervalSince1970: 1_600_000_000))
+            let incoming = try XCTUnwrap(workspace.notes.first { $0.path == "Incoming.md" })
+            XCTAssertTrue(incoming.parts.body.contains("./Destination/Sub/Target.md"))
+            XCTAssertTrue(incoming.parts.body.contains("[[zerus:target|Target]]"))
+            // Moving one note must never rewrite or touch metadata (ctime) of unrelated notes.
+            let ctimeAfter = try URL(fileURLWithPath: sampleURL.path).resourceValues(forKeys: [.attributeModificationDateKey]).attributeModificationDate
+            XCTAssertEqual(ctimeAfter, ctimeBefore)
+        }
+    }
     func testMoveHistoryRejectsLaterWorkStaleReviewsAndRetainedDraftsWithoutWriting() async throws {
         for undoing in [true, false] {
             for hazard in ["later edit", "occupied path", "settings", "review edit", "private draft", "reopen", "peer draft", "symlink occupant", "receipt path", "new incoming link"] {

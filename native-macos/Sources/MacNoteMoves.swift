@@ -29,6 +29,7 @@ struct MacNoteMoveResult: Sendable {
     let warnings: [MacNoteMoveIssue]
     let snapshot: VaultSnapshot
     let undoRecord: MacNoteMoveRecord?
+    var previousFolders: [String] = []
 }
 
 extension VaultFiles {
@@ -52,12 +53,21 @@ extension VaultFiles {
     }
     func applyMacNoteMove(_ plan: NativeRelationMaintenancePlan, source: String, destination: String) throws -> (snapshot: VaultSnapshot, warnings: [MacNoteMoveIssue]) {
         var snapshot = try applyRelationMaintenance(plan), warnings: [MacNoteMoveIssue] = []
-        for change in plan.changes where (change.path as NSString).pathExtension.lowercased() == "md" {
+        var restoredPaths: [String] = []
+        // Existing files replaced via MacAtomicFileWrite already retain their
+        // original birth date; only newly created files (before == nil) need it
+        // restored. Unchanged read-dependency notes must never be touched.
+        let createdByPath = Dictionary(uniqueKeysWithValues: plan.snapshot.notes.compactMap { note in note.created.map { (note.path, $0) } })
+        for change in plan.changes where change.before == nil && change.after != nil && (change.path as NSString).pathExtension.lowercased() == "md" {
             guard let bytes = change.after,
-                  let date = plan.snapshot.notes.first(where: { $0.path == (change.path == destination ? source : change.path) })?.created else { continue }
-            if let warning = retainMacMoveCreationDate(date, destination: change.path, expected: bytes) { warnings.append(.init(path: change.path, reason: warning)) }
+                  let date = createdByPath[change.path == destination ? source : change.path] else { continue }
+            if let warning = retainMacMoveCreationDate(date, destination: change.path, expected: bytes) {
+                warnings.append(.init(path: change.path, reason: warning))
+            } else {
+                restoredPaths.append(change.path)
+            }
         }
-        snapshot = (try? scan()) ?? snapshot
+        snapshot = refreshingNoteMetadata(in: snapshot, paths: restoredPaths)
         return (snapshot, warnings)
     }
     private func macMoveData(_ path: String) throws -> Data? {
@@ -106,19 +116,27 @@ extension VaultFiles {
     /// earlier successes remain explicit if a later source or dependency changes.
     func applyMacNoteMoves(_ review: MacNoteMoveReview, progress: @Sendable (Int, Int) -> Void) throws -> MacNoteMoveResult {
         guard review.snapshot.schema.root == root else { throw VaultFailure(message: "The vault changed. Reopen the move review.") }
-        var expected = Dictionary(uniqueKeysWithValues: review.snapshot.notes.map { ($0.path, Data($0.content.utf8)) })
+        var expectedContent = Dictionary(uniqueKeysWithValues: review.snapshot.notes.map { ($0.path, $0.content) })
+        var noteHashes = Dictionary(uniqueKeysWithValues: review.snapshot.notes.map { ($0.path, MacNoteMoveRecord.noteHash($0.content)) })
+        let initialCreated = Dictionary(uniqueKeysWithValues: review.snapshot.notes.compactMap { note in note.created.map { (note.path, $0) } })
         var sidecars = Dictionary(uniqueKeysWithValues: review.sidecars.map { ($0.path, $0.before) })
         var moved: [MacNoteMove] = [], failed: [MacNoteMoveIssue] = [], warnings: [MacNoteMoveIssue] = []
-        var last = try scan()
-        var record = MacNoteMoveRecord(id: UUID().uuidString.lowercased(), date: Date(), moves: [], changes: [], noteHashes: [:], created: [:], undone: false)
+        var last: VaultSnapshot?
+        var previousFolders: [String]?
+        var record = MacNoteMoveRecord(id: UUID().uuidString.lowercased(), date: Date(), moves: [], changes: [], noteHashes: [:], created: initialCreated, undone: false)
         var recordBytes: Data?
         for (index, move) in review.moves.enumerated() {
             do {
                 try Task.checkCancellation()
                 if !(try MacNoteRecoveryStore.locations(root: root, path: move.source)).isEmpty { throw VaultFailure(message: "A recovery draft appeared for this note. Resolve it before moving.") }
-                let current = try relationDefinitionSnapshot()
-                let actual = Dictionary(uniqueKeysWithValues: current.notes.map { ($0.path, Data($0.content.utf8)) })
-                guard actual == expected else { throw VaultFailure(message: "Notes changed after review. Review the remaining moves again.") }
+                let scanned = try scan()
+                if previousFolders == nil { previousFolders = scanned.folders }
+                last = scanned
+                let current = NativeRelationDefinitionSnapshot(schema: try schemaSnapshot(), notes: scanned.notes)
+                guard current.notes.count == expectedContent.count,
+                      current.notes.allSatisfy({ expectedContent[$0.path]?.utf8.elementsEqual($0.content.utf8) == true }) else {
+                    throw VaultFailure(message: "Notes changed after review. Review the remaining moves again.")
+                }
                 for (path, bytes) in sidecars where try macMoveData(path) != bytes { throw VaultFailure(message: "Shared settings or link records changed. Review the remaining moves again.") }
                 if index == 0 {
                     for binding in review.bindings where NativeMoveResourceBinding.path(binding.reference, notePath: binding.notePath, root: root) != binding.resolved { throw VaultFailure(message: "A linked file changed after review. Reopen the move review.") }
@@ -127,23 +145,29 @@ extension VaultFiles {
                 var nextRecord = record
                 nextRecord.moves.append(move)
                 var composed = Dictionary(uniqueKeysWithValues: record.changes.map { ($0.path, $0) })
-                for change in plan.changes {
+                for change in plan.changes where change.before != change.after || !change.path.lowercased().hasSuffix(".md") {
                     if let previous = composed[change.path] { composed[change.path] = .init(path: change.path, before: previous.before, after: change.after) }
                     else { composed[change.path] = change }
                 }
                 nextRecord.changes = composed.values.filter { $0.before != $0.after || !$0.path.lowercased().hasSuffix(".md") }.sorted { $0.path < $1.path }
-                nextRecord.noteHashes = expected.mapValues { MacNoteMoveRecord.noteHash(String(decoding: $0, as: UTF8.self)) }
+                var nextHashes = noteHashes
                 // Dictionary subscripting removes deleted sources and inserts the moved destination.
-                for change in plan.changes where change.path.lowercased().hasSuffix(".md") { nextRecord.noteHashes[change.path] = change.after.map { MacNoteMoveRecord.noteHash(String(decoding: $0, as: UTF8.self)) } }
-                for note in review.snapshot.notes where nextRecord.created[note.path] == nil { nextRecord.created[note.path] = note.created }
+                for change in plan.changes where change.before != change.after && change.path.lowercased().hasSuffix(".md") {
+                    nextHashes[change.path] = change.after.map { MacNoteMoveRecord.noteHash(String(decoding: $0, as: UTF8.self)) }
+                }
+                nextRecord.noteHashes = nextHashes
                 let nextBytes = try JSONEncoder().encode(nextRecord)
                 plan = NativeRelationMaintenancePlan(snapshot: plan.snapshot, changes: plan.changes + [.init(path: record.path, before: recordBytes, after: nextBytes)], sourcePath: plan.sourcePath, destination: plan.destination, summaries: plan.summaries, issues: plan.issues, resourceBindings: plan.resourceBindings)
                 let applied = try applyMacNoteMove(plan, source: move.source, destination: move.destination)
                 last = applied.snapshot; warnings += applied.warnings
-                for change in plan.changes {
-                    if (change.path as NSString).pathExtension.lowercased() == "md" { expected[change.path] = change.after }
-                    else { sidecars[change.path] = .some(change.after) }
+                for change in plan.changes where change.before != change.after || !(change.path as NSString).pathExtension.lowercased().elementsEqual("md") {
+                    if (change.path as NSString).pathExtension.lowercased() == "md" {
+                        expectedContent[change.path] = change.after.map { String(decoding: $0, as: UTF8.self) }
+                    } else {
+                        sidecars[change.path] = .some(change.after)
+                    }
                 }
+                noteHashes = nextHashes
                 record = nextRecord; recordBytes = nextBytes
                 moved.append(move); progress(index + 1, review.moves.count)
             } catch {
@@ -153,7 +177,8 @@ extension VaultFiles {
                 break
             }
         }
-        return .init(moved: moved, skipped: review.skipped, failed: failed, warnings: warnings, snapshot: last, undoRecord: moved.isEmpty ? nil : record)
+        let finalSnapshot = try last ?? scan()
+        return .init(moved: moved, skipped: review.skipped, failed: failed, warnings: warnings, snapshot: finalSnapshot, undoRecord: moved.isEmpty ? nil : record, previousFolders: previousFolders ?? finalSnapshot.folders)
     }
 }
 
@@ -172,10 +197,9 @@ extension MacWorkspace {
         peers.forEach { $0.noteMovesSaving = true }; noteMoveProgress = (0, review.moves.count)
         defer { peers.forEach { $0.noteMovesSaving = false } }
         let origin = workspaceID
-        let previousFolders = try await io.scan().folders
         let applied = try await io.applyMacNoteMoves(review) { [weak self] done, total in Task { @MainActor in if let self, self.workspaceID == origin, done >= self.noteMoveProgress.0 { self.noteMoveProgress = (done, total) } } }
         guard origin == workspaceID else { throw CancellationError() }
-        let decorated = await suggestingFolderIcons(in: applied.snapshot, destinations: applied.moved.map { ($0.destination as NSString).deletingLastPathComponent }, previousFolders: previousFolders, using: io)
+        let decorated = await suggestingFolderIcons(in: applied.snapshot, destinations: applied.moved.map { ($0.destination as NSString).deletingLastPathComponent }, previousFolders: applied.previousFolders, using: io)
         guard origin == workspaceID else { throw CancellationError() }
         let result = MacNoteMoveResult(moved: applied.moved, skipped: applied.skipped, failed: applied.failed, warnings: applied.warnings + (decorated.warning.map { [.init(path: "Destination folders", reason: $0)] } ?? []), snapshot: decorated.snapshot, undoRecord: applied.undoRecord)
         let mapping = Dictionary(uniqueKeysWithValues: result.moved.map { ($0.source, $0.destination) })

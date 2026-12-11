@@ -124,11 +124,15 @@ extension VaultFiles {
                 throw VaultFailure(message: "A retained draft exists for \(path). Save or resolve it before changing these moves.")
             }
         }
-        for change in review.plan.changes where change.path.lowercased().hasSuffix(".md") && change.before != change.after {
+        var restoredPaths: [String] = []
+        for change in review.plan.changes where change.path.lowercased().hasSuffix(".md") && change.before == nil && change.after != nil {
             let original = review.undo ? change.path : review.record.moves.first(where: { $0.destination == change.path })?.source ?? change.path
-            if let bytes = change.after, let date = review.record.created[original] { _ = retainMacMoveCreationDate(date, destination: change.path, expected: bytes) }
+            if let bytes = change.after, let date = review.record.created[original],
+               retainMacMoveCreationDate(date, destination: change.path, expected: bytes) == nil {
+                restoredPaths.append(change.path)
+            }
         }
-        return (try? scan()) ?? snapshot
+        return refreshingNoteMetadata(in: snapshot, paths: restoredPaths)
     }
 }
 

@@ -103,8 +103,35 @@ extension VaultFiles {
         let historyValidation = cleanupSnapshot
         let journalPath = ".zerus/native-transactions/" + UUID().uuidString.lowercased() + ".json"
         let journal = try url(for: journalPath)
-        let locations = try changes.map { change -> URL in
+        // Coordinate every mutated file and every non-note read dependency via
+        // NSFileCoordinator. Unchanged note read-dependencies (before == after)
+        // are validated inside the coordinator block via kernel metadata stamps
+        // (falling back to exact byte reads on any cache miss or stamp change),
+        // avoiding N simultaneous NSFileAccessIntents for large vaults.
+        var coordinatedChanges: [VaultFileChange] = []
+        var readOnlyNotes: [(change: VaultFileChange, location: URL)] = []
+        coordinatedChanges.reserveCapacity(changes.count)
+        let rootPath = try Self.canonicalPath(root)
+        let rootKey = root.standardizedFileURL.path
+        var lowerCounts: [String: Int] = [:]
+        lowerCounts.reserveCapacity(changes.count)
+        for change in changes { lowerCounts[change.path.lowercased(), default: 0] += 1 }
+        for change in changes {
             guard !change.path.hasPrefix(".zerus/native-transactions/") else { throw VaultFailure(message: "A change cannot overwrite its recovery records.") }
+            if change.before == change.after, change.before != nil,
+               (change.path as NSString).pathExtension.lowercased() == "md",
+               lowerCounts[change.path.lowercased()] == 1 {
+                guard !change.path.isEmpty, !change.path.hasPrefix("/"), !change.path.contains("\\"),
+                      !change.path.split(separator: "/", omittingEmptySubsequences: false).contains(where: { $0 == ".." || $0 == "." || $0.isEmpty }) else {
+                    throw VaultFailure(message: "This path is outside the vault.")
+                }
+                let location = root.appendingPathComponent(change.path).standardizedFileURL
+                readOnlyNotes.append((change, location))
+            } else {
+                coordinatedChanges.append(change)
+            }
+        }
+        let locations = try coordinatedChanges.map { change -> URL in
             let location = try url(for: change.path)
             if change.before != change.after { try FileManager.default.createDirectory(at: location.deletingLastPathComponent(), withIntermediateDirectories: true) }
             return location
@@ -113,30 +140,52 @@ extension VaultFiles {
         let internalReads = reading.filter { !locations.contains($0) }
         let selected = selectedReading.filter { !locations.contains($0.url) && !internalReads.contains($0.url) }
         let extra = internalReads + selected.map(\.url)
-        let readOnly = Set(changes.indices.filter { changes[$0].before == changes[$0].after } + Array((locations.count + 1)..<(locations.count + 1 + extra.count)))
+        let readOnly = Set(coordinatedChanges.indices.filter { coordinatedChanges[$0].before == coordinatedChanges[$0].after } + Array((locations.count + 1)..<(locations.count + 1 + extra.count)))
         let capabilities = Dictionary(uniqueKeysWithValues: selected.enumerated().map { (locations.count + 1 + internalReads.count + $0.offset, $0.element) })
+        let readOnlySnapshot = readOnlyNotes
+        let coordinatedSnapshot = coordinatedChanges
         try Self.coordinateTransaction(locations: locations + [journal] + extra, root: root, reading: readOnly, selectedReading: capabilities) { urls in
-            let journal = urls[changes.count], targets = Array(urls.prefix(changes.count))
-            for (index, change) in changes.enumerated() {
+            let journal = urls[coordinatedSnapshot.count], targets = Array(urls.prefix(coordinatedSnapshot.count))
+            for (index, change) in coordinatedSnapshot.enumerated() {
                 guard try Self.existingData(targets[index]) == change.before else {
                     throw VaultFailure(message: "\(change.path) changed outside Zerus. No files were changed; reload the folder properties and try again.")
                 }
             }
+            if !readOnlySnapshot.isEmpty {
+                let cache = NativeInventoryCache.shared, now = Date()
+                let stampKeys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isRegularFileKey, .contentModificationDateKey, .attributeModificationDateKey, .fileSizeKey]
+                for item in readOnlySnapshot {
+                    let expected = item.change.before!
+                    _ = try Self.confinedPath(for: item.location, rootPath: rootPath)
+                    if let values = try? item.location.resourceValues(forKeys: stampKeys),
+                       values.isSymbolicLink != true,
+                       values.isRegularFile == true,
+                       let modified = values.contentModificationDate,
+                       let changed = values.attributeModificationDate,
+                       let size = values.fileSize,
+                       size == expected.count,
+                       cache.matches(root: rootKey, path: item.change.path, modified: modified, changed: changed, size: size, expected: expected, now: now) {
+                        continue
+                    }
+                    guard try Self.existingData(item.location) == expected else {
+                        throw VaultFailure(message: "\(item.change.path) changed outside Zerus. No files were changed; reload the folder properties and try again.")
+                    }
+                }
+            }
             try validate()
             if let historyValidation { try Self.validateHistoryMaintenance(historyValidation) }
-            guard changes.contains(where: { $0.before != $0.after }) else { return }
+            let mutated = coordinatedSnapshot.enumerated().filter { $0.element.before != $0.element.after }
+            guard !mutated.isEmpty else { return }
             // Read dependencies must be checked, but never become rollback
             // payloads or duplicate every unchanged note in the recovery record.
-            var record = VaultTransactionRecord(version: 1, committed: false, changes: changes.filter { $0.before != $0.after })
+            var record = VaultTransactionRecord(version: 1, committed: false, changes: mutated.map(\.element))
             try JSONEncoder().encode(record).write(to: journal, options: .atomic)
             var attempted: [Int] = []
             do {
-                for (index, change) in changes.enumerated() {
+                for (index, change) in mutated {
                     guard try Self.existingData(targets[index]) == change.before else { throw VaultFailure(message: "\(change.path) changed while this operation was preparing. The change was canceled.") }
-                    if change.before != change.after {
-                        attempted.append(index)
-                        try Self.replaceFile(targets[index], data: change.after)
-                    }
+                    attempted.append(index)
+                    try Self.replaceFile(targets[index], data: change.after)
                 }
                 record.committed = true
                 try JSONEncoder().encode(record).write(to: journal, options: .atomic)
@@ -145,7 +194,7 @@ extension VaultFiles {
                 // roll back without overwriting an outside writer.
                 var rollbackFailed = false
                 for index in attempted.reversed() {
-                    let change = changes[index]
+                    let change = coordinatedSnapshot[index]
                     do {
                         let current = try Self.existingData(targets[index])
                         if current == change.after { try Self.replaceFile(targets[index], data: change.before) }
@@ -271,12 +320,13 @@ extension VaultFiles {
         let coordinator = NSFileCoordinator(), queue = OperationQueue(), result = TransactionResult()
         queue.maxConcurrentOperationCount = 1
         let intents = locations.enumerated().map { reading.contains($0.offset) ? NSFileAccessIntent.readingIntent(with: $0.element, options: []) : NSFileAccessIntent.writingIntent(with: $0.element, options: .forReplacing) }
+        let rootPath = try canonicalPath(root)
         @Sendable func checkedPath(_ url: URL, at index: Int) throws -> String {
             if let lease = selectedReading[index] {
                 guard reading.contains(index), url.resolvingSymlinksInPath().standardizedFileURL.path == lease.canonicalPath else { throw VaultFailure(message: "The selected document moved. Choose it again before saving.") }
                 return lease.canonicalPath
             }
-            return try confinedPath(for: url, root: root)
+            return try confinedPath(for: url, rootPath: rootPath)
         }
         let expectedPaths = try locations.enumerated().map { try checkedPath($0.element, at: $0.offset) }
         guard Set(expectedPaths).count == expectedPaths.count else { throw VaultFailure(message: "Two transaction paths refer to the same file.") }

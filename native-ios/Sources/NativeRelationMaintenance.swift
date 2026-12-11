@@ -38,15 +38,56 @@ extension NativeSchemaSnapshot {
 private final class NativeRelationMaintenance {
     let snapshot: NativeRelationDefinitionSnapshot
     var notes: [NoteDocument]
-    var bytes: Data?
+    var bytes: Data? {
+        didSet {
+            if bytes != oldValue {
+                parsedObject = nil
+                hasParsedObject = false
+                effectiveByOwner = [:]
+            }
+        }
+    }
     var reads = Set<String>()
     var summaries: [String] = []
+    private var parsedObject: [String: Any]?
+    private var hasParsedObject = false
+    private var effectiveByOwner: [String: [NativePropertyDefinition]] = [:]
     init(_ snapshot: NativeRelationDefinitionSnapshot) { self.snapshot = snapshot; notes = snapshot.notes; bytes = snapshot.schema.bytes }
     var schema: NativeSchemaSnapshot { NativeSchemaSnapshot(root: snapshot.schema.root, bytes: bytes) }
     func object() throws -> [String: Any] {
-        guard let bytes else { return [:] }
+        if hasParsedObject { return parsedObject ?? [:] }
+        guard let bytes else { hasParsedObject = true; parsedObject = [:]; return [:] }
         guard let object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw VaultFailure(message: "The property definitions are not a JSON object.") }
+        parsedObject = object; hasParsedObject = true
         return object
+    }
+    func hasAnyRelationDefinitions() throws -> Bool {
+        for value in try object().values {
+            guard let definitions = value as? [[String: Any]] else { continue }
+            if definitions.contains(where: { ($0["type"] as? String) == "relation" }) { return true }
+        }
+        return false
+    }
+    func cachedCheckedEffective(notePath: String) throws -> [NativePropertyDefinition] {
+        let logical = notePath.hasPrefix(".trash/") ? String(notePath.dropFirst(7)) : notePath
+        let parts = logical.split(separator: "/").dropLast().prefix(8)
+        let folderKey = parts.joined(separator: "/")
+        if let cached = effectiveByOwner[folderKey] { return cached }
+        let schemas = try object()
+        let owners = parts.isEmpty ? [""] : (1...parts.count).map { parts.prefix($0).joined(separator: "/") }
+        var result: [NativePropertyDefinition] = []
+        for owner in owners {
+            guard let raw = schemas[owner] else { continue }
+            guard let definitions = raw as? [[String: Any]] else { throw VaultFailure(message: "This folder’s definitions use an unsupported format.") }
+            var seen = Set<String>()
+            for definition in definitions {
+                let value = try NativePropertyDefinition.decoded(definition, owner: owner)
+                guard seen.insert(value.id).inserted else { throw VaultFailure(message: "\(NativeVaultRoot.label(owner)) has duplicate definitions. Resolve them before changing relations.") }
+                if let index = result.firstIndex(where: { $0.id == value.id }) { result[index] = value } else { result.append(value) }
+            }
+        }
+        effectiveByOwner[folderKey] = result
+        return result
     }
     func store(_ object: [String: Any]) throws { bytes = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) }
     func raw(_ definition: NativePropertyDefinition) throws -> [String: Any] {
@@ -98,40 +139,49 @@ private final class NativeRelationMaintenance {
         let managed = source.hasPrefix(".zerus/")
         var incomingFields: [(String, String)] = []
         // Upgrade incoming legacy path/title references before changing the path.
-        for note in notes where !note.trashed && !note.path.hasPrefix(".zerus/") && note.path != source {
-            guard let definitions = try? schema.checkedEffective(notePath: note.path) else { continue }
-            for definition in definitions where definition.type == .relation {
-                guard let references = try? NativeRelationSnapshot.values(note, name: definition.name) else { continue }
-                let resolver = NativeRelationSnapshot(schema: schema, notes: notes, sourcePath: note.path, name: definition.name)
-                var incoming = false, referencesAfter: [String] = []
-                for reference in references {
-                    let matches = resolver.matches(reference)
-                    if matches.contains(where: { $0.path == source }) {
-                        guard matches.count == 1 else { throw VaultFailure(message: "\(note.path) has an ambiguous incoming relation to this note. Resolve its target before moving.") }
-                        incoming = true
-                        let index = notes.firstIndex { $0.path == source }!
-                        let (updated, stable) = try NativeRelationSnapshot.stableReference(notes[index], notes: notes)
-                        notes[index] = updated; reads.insert(source); referencesAfter.append(stable)
-                    } else { referencesAfter.append(reference) }
-                }
-                if incoming {
-                    let index = notes.firstIndex { $0.path == note.path }!
-                    let entry = NativeFrontmatter(notes[index].content).entry(definition.name)
-                    let value: NativePropertyValue = { if case .list = entry?.value { return .list(referencesAfter) }; return referencesAfter.count > 1 ? .list(referencesAfter) : .text(referencesAfter[0]) }()
-                    notes[index].content = try NativeFrontmatter(notes[index].content).setting(definition.name, value: value)
-                    reads.insert(note.path); incomingFields.append((note.path, definition.name))
+        // Skip the full-vault scan immediately when no relation definitions exist.
+        if (try? hasAnyRelationDefinitions()) == true {
+            let lookup = NoteLookupIndex(notes: notes, includeTrash: true)
+            var indexByPath = Dictionary(uniqueKeysWithValues: notes.enumerated().map { ($0.element.path, $0.offset) })
+            var stableIDCounts: [String: Int] = [:]
+            for note in notes { if let id = note.stableID { stableIDCounts[id, default: 0] += 1 } }
+            let sourceIndex = indexByPath[source]!
+            for note in notes where !note.trashed && !note.path.hasPrefix(".zerus/") && note.path != source {
+                guard let definitions = try? cachedCheckedEffective(notePath: note.path) else { continue }
+                let relations = definitions.filter { $0.type == .relation }
+                guard !relations.isEmpty else { continue }
+                for definition in relations {
+                    guard let references = try? NativeRelationSnapshot.values(note, name: definition.name), !references.isEmpty else { continue }
+                    var incoming = false, referencesAfter: [String] = []
+                    for reference in references {
+                        let matches = lookup.relationMatches(reference)
+                        if matches.contains(where: { $0.path == source }) {
+                            guard matches.count == 1 else { throw VaultFailure(message: "\(note.path) has an ambiguous incoming relation to this note. Resolve its target before moving.") }
+                            incoming = true
+                            let (updated, stable) = try NativeRelationSnapshot.stableReference(notes[sourceIndex], stableIDCounts: &stableIDCounts)
+                            notes[sourceIndex] = updated; reads.insert(source); referencesAfter.append(stable)
+                        } else { referencesAfter.append(reference) }
+                    }
+                    if incoming {
+                        let index = indexByPath[note.path]!
+                        let entry = NativeFrontmatter(notes[index].content).entry(definition.name)
+                        let value: NativePropertyValue = { if case .list = entry?.value { return .list(referencesAfter) }; return referencesAfter.count > 1 ? .list(referencesAfter) : .text(referencesAfter[0]) }()
+                        notes[index].content = try NativeFrontmatter(notes[index].content).setting(definition.name, value: value)
+                        reads.insert(note.path); incomingFields.append((note.path, definition.name))
+                    }
                 }
             }
         }
-        var definitions = managed ? [] : try schema.checkedEffective(notePath: source)
-        for definition in definitions where definition.type == .relation && NativeFrontmatter(notes.first { $0.path == source }!.content).entry(definition.name) != nil {
+        var definitions = managed ? [] : try cachedCheckedEffective(notePath: source)
+        let sourceNoteIndex = notes.firstIndex { $0.path == source }!
+        for definition in definitions where definition.type == .relation && NativeFrontmatter(notes[sourceNoteIndex].content).entry(definition.name) != nil {
             try reconcile(source, name: definition.name)
         }
-        definitions = managed ? [] : try schema.checkedEffective(notePath: source)
-        let destinationDefinitions = try schema.checkedEffective(notePath: destination)
+        definitions = managed ? [] : try cachedCheckedEffective(notePath: source)
+        let destinationDefinitions = try cachedCheckedEffective(notePath: destination)
         var restores: [(String, NativePropertyValue?)] = []
         for definition in definitions where definition.type == .relation {
-            let current = notes.first { $0.path == source }!
+            let current = notes[sourceNoteIndex]
             guard let entry = NativeFrontmatter(current.content).entry(definition.name) else { continue }
             if let target = destinationDefinitions.first(where: { $0.id == definition.id }) {
                 if target.type != .relation || target.relationPairID == nil || target.relationPairID != definition.relationPairID {
@@ -144,15 +194,14 @@ private final class NativeRelationMaintenance {
                 summaries.append("Keep \(definition.name) as a relation on \(NativeVaultRoot.label(destinationOwner)).")
             }
         }
-        let index = notes.firstIndex { $0.path == source }!
-        for (name, value) in restores { notes[index].content = try NativeFrontmatter(notes[index].content).setting(name, value: value) }
-        notes[index].path = destination; reads.insert(source)
-        let moved = notes[index]
-        let carried = try schema.checkedEffective(notePath: destination).filter { $0.type == .relation && NativeFrontmatter(moved.content).entry($0.name) != nil }
+        for (name, value) in restores { notes[sourceNoteIndex].content = try NativeFrontmatter(notes[sourceNoteIndex].content).setting(name, value: value) }
+        notes[sourceNoteIndex].path = destination; reads.insert(source)
+        let moved = notes[sourceNoteIndex]
+        let carried = try cachedCheckedEffective(notePath: destination).filter { $0.type == .relation && NativeFrontmatter(moved.content).entry($0.name) != nil }
         for definition in carried { try reconcile(destination, name: definition.name) }
         for (path, name) in incomingFields { try reconcile(path, name: name) }
-        let pairs = Set(try schema.checkedEffective(notePath: destination).filter { $0.type == .relation && NativeFrontmatter(notes.first { $0.path == destination }!.content).entry($0.name) != nil }.compactMap(\.relationPairID))
-        try broaden(pairs: pairs, sourceOwners: [sourceOwner], destinationOwner: destinationOwner)
+        let pairs = Set(try cachedCheckedEffective(notePath: destination).filter { $0.type == .relation && NativeFrontmatter(notes[sourceNoteIndex].content).entry($0.name) != nil }.compactMap(\.relationPairID))
+        if !pairs.isEmpty { try broaden(pairs: pairs, sourceOwners: [sourceOwner], destinationOwner: destinationOwner) }
         return try finish(source: source, destination: destination)
     }
     func broaden(pairs: Set<String>, sourceOwners: Set<String>, destinationOwner: String) throws {

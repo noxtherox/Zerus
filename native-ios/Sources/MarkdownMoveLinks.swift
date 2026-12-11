@@ -29,8 +29,44 @@ enum MarkdownMoveLinks {
         }
         return output as String
     }
-    static func links(in source: String) throws -> [Link] {
+    private static let htmlTagRegex = try! NSRegularExpression(pattern: #"(?is)<!--.*?(?:-->|$)|<\s*(/?)\s*([a-z][a-z0-9:-]*)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>"#)
+
+    /// Fast substring check to decide whether an arbitrary note body could
+    /// contain any incoming link (wikilink, `#zerus-note:`, or `.md` link).
+    static func mayContainIncomingMoveLink(_ source: String, includeMarkdownDestinations: Bool) -> Bool {
+        let text = source as NSString
+        if text.range(of: "[[", options: .literal).location != NSNotFound { return true }
+        if text.range(of: "zerus-note:", options: .caseInsensitive).location != NSNotFound { return true }
+        guard includeMarkdownDestinations else { return false }
+        if text.range(of: ".md", options: .caseInsensitive).location != NSNotFound { return true }
+        // Percent-encoded or HTML-entity-encoded destinations (e.g., `.%6dd` or `&#109;d`)
+        // still require link syntax to appear as a destination.
+        let hasLinkSyntax = text.range(of: "](", options: .literal).location != NSNotFound
+            || text.range(of: "]:", options: .literal).location != NSNotFound
+            || text.range(of: "<", options: .literal).location != NSNotFound
+        guard hasLinkSyntax else { return false }
+        return text.range(of: "%", options: .literal).location != NSNotFound
+            || text.range(of: "&", options: .literal).location != NSNotFound
+            || text.range(of: "\\", options: .literal).location != NSNotFound
+    }
+
+    private static func mayMatchIncomingDestination(_ raw: String) -> Bool {
+        let text = raw as NSString
+        return text.range(of: "zerus-note:", options: .caseInsensitive).location != NSNotFound
+            || text.range(of: ".md", options: .caseInsensitive).location != NSNotFound
+            || text.range(of: "%", options: .literal).location != NSNotFound
+            || text.range(of: "&", options: .literal).location != NSNotFound
+            || text.range(of: "\\", options: .literal).location != NSNotFound
+    }
+
+    static func links(in source: String, incomingOnly: Bool = false) throws -> [Link] {
         let text = source as NSString, length = text.length
+        guard length > 0 else { return [] }
+        let hasWiki = text.range(of: "[[", options: .literal).location != NSNotFound
+        let hasInline = text.range(of: "](", options: .literal).location != NSNotFound
+        let hasRef = text.range(of: "]:", options: .literal).location != NSNotFound
+        let hasAngle = text.range(of: "<", options: .literal).location != NSNotFound
+        guard hasWiki || hasInline || hasRef || hasAngle else { return [] }
         let parsed = Document(parsing: source)
         var code = [Bool](repeating: false, count: length), masked = code, rendered = code, imageLabels = code
         var lines: [NSRange] = [], position = 0
@@ -81,79 +117,91 @@ enum MarkdownMoveLinks {
         var links: [Link] = []
         // HTML destinations are independent of Markdown interpretation. Content
         // of comments and literal HTML elements is never treated as Markdown.
-        let tag = try NSRegularExpression(pattern: #"(?is)<!--.*?(?:-->|$)|<\s*(/?)\s*([a-z][a-z0-9:-]*)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>"#)
-
-        var literal: String?
-        for match in tag.matches(in: source, range: NSRange(location: 0, length: length)) {
-            guard !code[match.range.location], !imageLabels[match.range.location], !escaped(match.range.location) else { continue }
-            let markup = text.substring(with: match.range)
-            if markup.hasPrefix("<!--") { mark(match.range, in: &masked); continue }
-            let name = text.substring(with: match.range(at: 2)).lowercased(), closing = match.range(at: 1).length > 0
-            if let active = literal {
+        if hasAngle {
+            var literal: String?
+            for match in Self.htmlTagRegex.matches(in: source, range: NSRange(location: 0, length: length)) {
+                guard !code[match.range.location], !imageLabels[match.range.location], !escaped(match.range.location) else { continue }
+                let markup = text.substring(with: match.range)
+                if markup.hasPrefix("<!--") { mark(match.range, in: &masked); continue }
+                let name = text.substring(with: match.range(at: 2)).lowercased(), closing = match.range(at: 1).length > 0
+                if let active = literal {
+                    mark(match.range, in: &masked)
+                    if closing && name == active { literal = nil }
+                    continue
+                }
                 mark(match.range, in: &masked)
-                if closing && name == active { literal = nil }
-                continue
-            }
-            mark(match.range, in: &masked)
-            guard !closing else { continue }
-            let allowed: Set<String>
-            switch name {
-            case "a", "link": allowed = ["href"]
-            case "img", "source": allowed = ["src", "srcset"]
-            case "video": allowed = ["src", "poster"]
-            case "audio", "track", "embed", "iframe", "script", "input": allowed = ["src"]
-            case "object": allowed = ["data"]
-            default: allowed = []
-            }
-            // Lex complete attributes so data-src and text such as
-            // alt="src='example.png'" cannot become destinations.
-            var attributes: [(String, NSRange)] = [], position = NSMaxRange(match.range(at: 2))
-            while position < NSMaxRange(match.range) {
-                while position < NSMaxRange(match.range) && [9, 10, 12, 13, 32, 47].contains(text.character(at: position)) { position += 1 }
-                let beginning = position
-                while position < NSMaxRange(match.range) && ![9, 10, 12, 13, 32, 47, 61, 62].contains(text.character(at: position)) { position += 1 }
-                guard position > beginning else { break }
-                let key = text.substring(with: NSRange(location: beginning, length: position - beginning)).lowercased()
-                while position < NSMaxRange(match.range) && [9, 10, 12, 13, 32].contains(text.character(at: position)) { position += 1 }
-                guard position < NSMaxRange(match.range), text.character(at: position) == 61 else { continue }
-                position += 1
-                while position < NSMaxRange(match.range) && [9, 10, 12, 13, 32].contains(text.character(at: position)) { position += 1 }
-                guard position < NSMaxRange(match.range) else { break }
-                let quote = text.character(at: position), quoted = quote == 34 || quote == 39
-                if quoted { position += 1 }
-                let start = position
-                while position < NSMaxRange(match.range) && (quoted ? text.character(at: position) != quote : ![9, 10, 12, 13, 32, 62].contains(text.character(at: position))) { position += 1 }
-                attributes.append((key, NSRange(location: start, length: position - start)))
-                if quoted { position += 1 }
-            }
-            for (key, range) in attributes where allowed.contains(key) {
-                if key == "srcset" {
-                    // A URL token may contain commas (notably a data URL). Only
-                    // whitespace ends it; trailing commas separate candidates.
-                    var offset = range.location
-                    while offset < NSMaxRange(range) {
-                        while offset < NSMaxRange(range) && ([9, 10, 12, 13, 32].contains(text.character(at: offset)) || text.character(at: offset) == 44) { offset += 1 }
-                        let start = offset
-                        while offset < NSMaxRange(range) && ![9, 10, 13, 32].contains(text.character(at: offset)) { offset += 1 }
-                        var end = offset
-                        while end > start && text.character(at: end - 1) == 44 { end -= 1 }
-                        if end > start { let urlRange = NSRange(location: start, length: end - start); links.append(Link(range: urlRange, value: htmlDecoded(text.substring(with: urlRange)), kind: .html)) }
-                        if end != offset { continue }
-                        var depth = 0
+                guard !closing else { continue }
+                let allowed: Set<String>
+                switch name {
+                case "a", "link": allowed = ["href"]
+                case "img", "source": allowed = ["src", "srcset"]
+                case "video": allowed = ["src", "poster"]
+                case "audio", "track", "embed", "iframe", "script", "input": allowed = ["src"]
+                case "object": allowed = ["data"]
+                default: allowed = []
+                }
+                // Lex complete attributes so data-src and text such as
+                // alt="src='example.png'" cannot become destinations.
+                var attributes: [(String, NSRange)] = [], position = NSMaxRange(match.range(at: 2))
+                while position < NSMaxRange(match.range) {
+                    while position < NSMaxRange(match.range) && [9, 10, 12, 13, 32, 47].contains(text.character(at: position)) { position += 1 }
+                    let beginning = position
+                    while position < NSMaxRange(match.range) && ![9, 10, 12, 13, 32, 47, 61, 62].contains(text.character(at: position)) { position += 1 }
+                    guard position > beginning else { break }
+                    let key = text.substring(with: NSRange(location: beginning, length: position - beginning)).lowercased()
+                    while position < NSMaxRange(match.range) && [9, 10, 12, 13, 32].contains(text.character(at: position)) { position += 1 }
+                    guard position < NSMaxRange(match.range), text.character(at: position) == 61 else { continue }
+                    position += 1
+                    while position < NSMaxRange(match.range) && [9, 10, 12, 13, 32].contains(text.character(at: position)) { position += 1 }
+                    guard position < NSMaxRange(match.range) else { break }
+                    let quote = text.character(at: position), quoted = quote == 34 || quote == 39
+                    if quoted { position += 1 }
+                    let start = position
+                    while position < NSMaxRange(match.range) && (quoted ? text.character(at: position) != quote : ![9, 10, 12, 13, 32, 62].contains(text.character(at: position))) { position += 1 }
+                    attributes.append((key, NSRange(location: start, length: position - start)))
+                    if quoted { position += 1 }
+                }
+                for (key, range) in attributes where allowed.contains(key) {
+                    if key == "srcset" {
+                        // A URL token may contain commas (notably a data URL). Only
+                        // whitespace ends it; trailing commas separate candidates.
+                        var offset = range.location
                         while offset < NSMaxRange(range) {
-                            let character = text.character(at: offset); offset += 1
-                            if character == 40 { depth += 1 }; if character == 41 { depth -= 1 }; if character == 44 && depth == 0 { break }
+                            while offset < NSMaxRange(range) && ([9, 10, 12, 13, 32].contains(text.character(at: offset)) || text.character(at: offset) == 44) { offset += 1 }
+                            let start = offset
+                            while offset < NSMaxRange(range) && ![9, 10, 13, 32].contains(text.character(at: offset)) { offset += 1 }
+                            var end = offset
+                            while end > start && text.character(at: end - 1) == 44 { end -= 1 }
+                            if end > start {
+                                let urlRange = NSRange(location: start, length: end - start)
+                                let raw = text.substring(with: urlRange)
+                                if !incomingOnly || Self.mayMatchIncomingDestination(raw) {
+                                    links.append(Link(range: urlRange, value: htmlDecoded(raw), kind: .html))
+                                }
+                            }
+                            if end != offset { continue }
+                            var depth = 0
+                            while offset < NSMaxRange(range) {
+                                let character = text.character(at: offset); offset += 1
+                                if character == 40 { depth += 1 }; if character == 41 { depth -= 1 }; if character == 44 && depth == 0 { break }
+                            }
+                        }
+                    } else {
+                        let raw = text.substring(with: range)
+                        if !incomingOnly || Self.mayMatchIncomingDestination(raw) {
+                            links.append(Link(range: range, value: htmlDecoded(raw), kind: .html, image: name == "img" && key == "src"))
                         }
                     }
-                } else { links.append(Link(range: range, value: htmlDecoded(text.substring(with: range)), kind: .html, image: name == "img" && key == "src")) }
-            }
-            if ["pre", "code", "script", "style", "textarea"].contains(name) {
-                literal = name
-                let closing = text.range(of: "</" + name, options: .caseInsensitive, range: NSRange(location: NSMaxRange(match.range), length: length - NSMaxRange(match.range)))
-                mark(NSRange(location: NSMaxRange(match.range), length: (closing.location == NSNotFound ? length : closing.location) - NSMaxRange(match.range)), in: &masked)
+                }
+                if ["pre", "code", "script", "style", "textarea"].contains(name) {
+                    literal = name
+                    let closing = text.range(of: "</" + name, options: .caseInsensitive, range: NSRange(location: NSMaxRange(match.range), length: length - NSMaxRange(match.range)))
+                    mark(NSRange(location: NSMaxRange(match.range), length: (closing.location == NSNotFound ? length : closing.location) - NSMaxRange(match.range)), in: &masked)
+                }
             }
         }
-        let tables = MarkdownTable.blocks(in: source, excluding: FencedCode.blocks(in: source).map(\.range)).map(\.range)
+        guard hasWiki || hasInline || hasRef else { return links.sorted { $0.range.location < $1.range.location } }
+        let tables = hasWiki ? MarkdownTable.blocks(in: source, excluding: FencedCode.blocks(in: source).map(\.range)).map(\.range) : []
         func destination(at start: Int) -> NSRange? {
             var beginning = start
             while beginning < length && [9, 10, 13, 32].contains(text.character(at: beginning)) { beginning += 1 }
@@ -203,9 +251,11 @@ enum MarkdownMoveLinks {
                 guard brackets == 0, labelEnd < NSMaxRange(bounds) else { index += 1; continue }
                 if text.character(at: labelEnd) == 58, !rendered[index], let range = destination(at: labelEnd + 1) {
                     let value = text.substring(with: range)
-                    // Foundation already excluded a valid reference definition
-                    // from rendered text; decode its destination using a real link.
-                    if let url = markdownURL(value) { links.append(Link(range: range, value: url.relativeString, kind: .destination)) }
+                    if !incomingOnly || Self.mayMatchIncomingDestination(value) {
+                        // Foundation already excluded a valid reference definition
+                        // from rendered text; decode its destination using a real link.
+                        if let url = markdownURL(value) { links.append(Link(range: range, value: url.relativeString, kind: .destination)) }
+                    }
                     index = NSMaxRange(range); continue
                 }
                 guard text.character(at: labelEnd) == 40, let range = destination(at: labelEnd + 1) else { index += 1; continue }
@@ -221,9 +271,20 @@ enum MarkdownMoveLinks {
                     close += 1
                 }
                 guard close < NSMaxRange(bounds) else { index = labelEnd; continue }
+                let rawDestination = text.substring(with: range)
+                if incomingOnly && !Self.mayMatchIncomingDestination(rawDestination) {
+                    if !image, labelEnd - index > 2 {
+                        let inner = NSRange(location: index + 1, length: labelEnd - index - 2)
+                        if text.range(of: "[", options: .literal, range: inner).location != NSNotFound {
+                            scan(inner, depth: depth + 1)
+                        }
+                    }
+                    index = close + 1
+                    continue
+                }
                 let start = image ? index - 1 : index, markup = text.substring(with: NSRange(location: start, length: close + 1 - start))
                 let attributed = try? AttributedString(markdown: markup, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-                let expected = markdownURL(text.substring(with: range))
+                let expected = markdownURL(rawDestination)
                 if let url = attributed?.runs.compactMap({ image ? $0.imageURL : $0.link }).first(where: { $0 == expected }) {
                     links.append(Link(range: range, value: url.relativeString, kind: .destination, image: image))
                     if !image { scan(NSRange(location: index + 1, length: labelEnd - index - 2), depth: depth + 1) }

@@ -20,6 +20,9 @@ struct NativeMoveNoteView: View {
         }
         return result.sorted()
     }
+    private var currentFolder: String? {
+        (snapshot?.notes.first { $0.path == notePath } ?? vault.notes.first { $0.path == notePath })?.folder
+    }
     var body: some View {
         NavigationStack {
             List {
@@ -28,25 +31,22 @@ struct NativeMoveNoteView: View {
                     Text("Note links, attachments and populated relations stay connected. Review the affected files before moving.").font(.subheadline).foregroundStyle(.secondary)
                 }
                 if let failure { Section { Text(failure).foregroundStyle(.orange); Button("Reload folders") { Task { await reload() } } } }
-                if busy && snapshot != nil { ProgressView("Preparing move…") }
-                if snapshot != nil {
-                    Section {
-                        TextField("New folder", text: $newFolder).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("move.newFolder")
-                        Button("Review move") { prepare(newFolder.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(newFolder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("move.review")
-                    } header: { Text("Create a folder") } footer: { Text("Use / for subfolders, up to eight levels. An existing note is never replaced.") }
-                    Section("Choose a folder") {
-                        ForEach(folders, id: \.self) { folder in
-                            Button(NativeVaultRoot.label(folder)) { prepare(folder) }.accessibilityIdentifier("move.folder." + folder)
-                                .disabled(folder == (snapshot?.notes.first { $0.path == notePath }?.folder))
-                        }
+                if busy { ProgressView("Preparing move…") }
+                Section {
+                    TextField("New folder", text: $newFolder).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("move.newFolder")
+                    Button("Review move") { prepare(newFolder.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(newFolder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("move.review")
+                } header: { Text("Create a folder") } footer: { Text("Use / for subfolders, up to eight levels. An existing note is never replaced.") }
+                Section("Choose a folder") {
+                    ForEach(folders, id: \.self) { folder in
+                        Button(NativeVaultRoot.label(folder)) { prepare(folder) }.accessibilityIdentifier("move.folder." + folder)
+                            .disabled(folder == currentFolder)
                     }
-                } else if failure == nil { ProgressView("Loading folders…") }
+                }
             }
             .disabled(busy)
             .navigationTitle("Move note").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy).accessibilityIdentifier("move.cancel") } }
             .interactiveDismissDisabled(busy)
-            .task { await reload() }
             .sheet(item: $plan) { plan in NativeRelationMaintenanceReview(plan: plan) { self.plan = nil; moved() } }
             .confirmationDialog("A note with this name already exists", isPresented: Binding(get: { conflict != nil }, set: { if !$0 { conflict = nil } }), titleVisibility: .visible, presenting: conflict) { conflict in
                 if let titled = conflict.fromTitle { Button("Name it “\(Self.name(titled))”") { review(titled) }.accessibilityIdentifier("move.conflict.title") }
@@ -64,21 +64,33 @@ struct NativeMoveNoteView: View {
         catch { snapshot = nil; failure = error.localizedDescription }
     }
     private func prepare(_ folder: String) {
-        guard let snapshot else { return }
-        let source = notePath, prefix = NativeVaultRoot.isRoot(folder) ? "" : folder + "/"
-        var filename = (notePath as NSString).lastPathComponent
-        if notePath.hasPrefix(".zerus/links/"), let note = snapshot.notes.first(where: { $0.path == notePath }) {
-            let stem = note.title.replacingOccurrences(of: #"[/\\:\x00-\x1F]"#, with: "-", options: .regularExpression)
-            filename = (stem.isEmpty ? "Link" : stem) + ".md"
-            var number = 2
-            while snapshot.notes.contains(where: { $0.path.caseInsensitiveCompare(prefix + filename) == .orderedSame }) { filename = stem + " \(number).md"; number += 1 }
+        guard workspace == vault.workspaceID else { return }
+        busy = true; failure = nil
+        Task {
+            defer { busy = false }
+            do {
+                let current: NativeRelationDefinitionSnapshot
+                if let existing = snapshot { current = existing }
+                else { current = try await vault.relationDefinitionSnapshot(); snapshot = current }
+                let source = notePath, prefix = NativeVaultRoot.isRoot(folder) ? "" : folder + "/"
+                var filename = (notePath as NSString).lastPathComponent
+                if notePath.hasPrefix(".zerus/links/"), let note = current.notes.first(where: { $0.path == notePath }) {
+                    let stem = note.title.replacingOccurrences(of: #"[/\\:\x00-\x1F]"#, with: "-", options: .regularExpression)
+                    filename = (stem.isEmpty ? "Link" : stem) + ".md"
+                    var number = 2
+                    while current.notes.contains(where: { $0.path.caseInsensitiveCompare(prefix + filename) == .orderedSame }) { filename = stem + " \(number).md"; number += 1 }
+                }
+                // The filename is taken there: let the person pick a name instead of failing.
+                if !notePath.hasPrefix(".zerus/links/"), let note = current.notes.first(where: { $0.path == notePath }),
+                   let conflict = NativeMoveDestination.conflict(source: source, folder: String(prefix.dropLast()), title: note.title, taken: { path in current.notes.contains { $0.path.caseInsensitiveCompare(path) == .orderedSame } }) {
+                    self.conflict = conflict; return
+                }
+                plan = try await vault.prepareMove(current, source: source, destination: prefix + filename)
+            } catch {
+                snapshot = nil
+                failure = error.localizedDescription
+            }
         }
-        // The filename is taken there: let the person pick a name instead of failing.
-        if !notePath.hasPrefix(".zerus/links/"), let note = snapshot.notes.first(where: { $0.path == notePath }),
-           let conflict = NativeMoveDestination.conflict(source: source, folder: String(prefix.dropLast()), title: note.title, taken: { path in snapshot.notes.contains { $0.path.caseInsensitiveCompare(path) == .orderedSame } }) {
-            self.conflict = conflict; return
-        }
-        review(prefix + filename)
     }
     private func review(_ destination: String) {
         guard let snapshot else { return }
