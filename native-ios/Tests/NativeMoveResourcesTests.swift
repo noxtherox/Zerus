@@ -135,4 +135,30 @@ final class NativeMoveResourcesTests: XCTestCase {
         XCTAssertEqual(saved, Data(expected.utf8))
     }
 
+    func testIncomingMovePrefilterPreservesNestedLinksAndRejectsSameSizeOutsideEdit() async throws {
+        let io = VaultFiles(root: root!)
+        let source = Data("---\nzerus-id: moving\n---\n# Moving\nBody.\n".utf8)
+        let nested = Data("# Nested\n[See [[Work/Moving.md|Move label]]](https://example.com)\n[External](https://example.com/page)\n".utf8)
+        let bystander = Data("# Bystander\nAlpha.\n".utf8)
+        try await io.write("Work/Moving.md", data: source, expected: nil)
+        try await io.write("Nested.md", data: nested, expected: nil)
+        try await io.write("Bystander.md", data: bystander, expected: nil)
+        let snapshot = try await io.relationDefinitionSnapshot()
+        let plan = try await io.prepareMove(snapshot, source: "Work/Moving.md", destination: "Archive/Moving.md")
+        // Same-length outside edit to an unrelated note must still invalidate the reviewed move.
+        let sameSizeEdit = Data("# Bystander\nOmega.\n".utf8)
+        XCTAssertEqual(sameSizeEdit.count, bystander.count)
+        try await io.write("Bystander.md", data: sameSizeEdit, expected: bystander)
+        do { _ = try await io.applyRelationMaintenance(plan); XCTFail("Same-size edit to an unrelated note during review must invalidate the move") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("changed outside"), error.localizedDescription) }
+        // Re-plan against current disk state and verify the nested wikilink inside an external link label is still updated.
+        let fresh = try await io.relationDefinitionSnapshot()
+        let freshPlan = try await io.prepareMove(fresh, source: "Work/Moving.md", destination: "Archive/Moving.md")
+        let moved = try await io.applyRelationMaintenance(freshPlan)
+        XCTAssertTrue(moved.notes.contains { $0.path == "Archive/Moving.md" })
+        let nestedAfter = String(decoding: try await io.read("Nested.md"), as: UTF8.self)
+        XCTAssertTrue(nestedAfter.contains("[[zerus:moving|Move label]]"))
+        XCTAssertTrue(nestedAfter.contains("[External](https://example.com/page)"))
+    }
+
 }

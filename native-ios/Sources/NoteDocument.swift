@@ -261,27 +261,31 @@ actor VaultFiles {
         return result
     }
 
-    nonisolated static func confinedPath(for location: URL, root: URL) throws -> String {
+    nonisolated static func canonicalPath(_ url: URL) throws -> String {
         // Foundation does not reliably resolve an aliased parent when the full
         // descendant does not exist yet. Resolve the nearest existing ancestor
         // before appending missing components; retain the scoped URL for IO.
-        func canonicalPath(_ url: URL) throws -> String {
-            var ancestor = url.standardizedFileURL
-            var missing: [String] = []
-            while !FileManager.default.fileExists(atPath: ancestor.path) {
-                if (try? FileManager.default.destinationOfSymbolicLink(atPath: ancestor.path)) != nil {
-                    throw VaultFailure(message: "An unavailable link in the vault cannot be opened.")
-                }
-                let parent = ancestor.deletingLastPathComponent()
-                guard parent.path != ancestor.path else { throw VaultFailure(message: "The vault location is unavailable.") }
-                missing.append(ancestor.lastPathComponent)
-                ancestor = parent
+        var ancestor = url.standardizedFileURL
+        var missing: [String] = []
+        while !FileManager.default.fileExists(atPath: ancestor.path) {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: ancestor.path)) != nil {
+                throw VaultFailure(message: "An unavailable link in the vault cannot be opened.")
             }
-            var resolved = ancestor.resolvingSymlinksInPath()
-            for component in missing.reversed() { resolved.appendPathComponent(component) }
-            return resolved.standardizedFileURL.path
+            let parent = ancestor.deletingLastPathComponent()
+            guard parent.path != ancestor.path else { throw VaultFailure(message: "The vault location is unavailable.") }
+            missing.append(ancestor.lastPathComponent)
+            ancestor = parent
         }
-        let rootPath = try canonicalPath(root)
+        var resolved = ancestor.resolvingSymlinksInPath()
+        for component in missing.reversed() { resolved.appendPathComponent(component) }
+        return resolved.standardizedFileURL.path
+    }
+
+    nonisolated static func confinedPath(for location: URL, root: URL) throws -> String {
+        try confinedPath(for: location, rootPath: canonicalPath(root))
+    }
+
+    nonisolated static func confinedPath(for location: URL, rootPath: String) throws -> String {
         let path = try canonicalPath(location)
         let prefix = rootPath == "/" ? "/" : rootPath + "/"
         guard path != rootPath, path.hasPrefix(prefix) else { throw VaultFailure(message: "Links outside the vault cannot be opened.") }
@@ -471,6 +475,102 @@ actor VaultFiles {
 
     nonisolated static func visibleHiddenDirectory(_ path: String) -> Bool {
         [".trash", ".zerus", ".zerus/links", ".zerus/files", ".trash/.zerus", ".trash/.zerus/links", ".trash/.zerus/files"].contains(path)
+    }
+
+    nonisolated static func isScannedNotePath(_ path: String) -> Bool {
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard let file = components.last, !file.isEmpty, !file.hasPrefix("."),
+              (String(file) as NSString).pathExtension.lowercased() == "md" else { return false }
+        var prefix = ""
+        for part in components.dropLast() {
+            let name = String(part)
+            let parent = prefix
+            prefix = prefix.isEmpty ? name : prefix + "/" + name
+            let allowedHidden = visibleHiddenDirectory(prefix)
+            if name.hasPrefix(".") && !allowedHidden { return false }
+            if (parent == ".zerus" || parent == ".trash/.zerus") && !allowedHidden { return false }
+        }
+        return true
+    }
+
+    /// Incrementally patches a pre-transaction `VaultSnapshot` and warms
+    /// `NativeInventoryCache` for the written `.md` files instead of rescanning
+    /// the whole vault. Returns `nil` when non-note metadata/files changed.
+    func patchedSnapshot(from base: VaultSnapshot, applying changes: [VaultFileChange]) throws -> VaultSnapshot? {
+        let written = changes.filter { $0.before != $0.after }
+        if written.isEmpty { return base }
+        for change in written {
+            if change.path == ".zerus/type-icons.json"
+                || change.path == ".zerus/note-defaults.json"
+                || change.path.hasPrefix(".zerus/native-folder-renames/")
+                || change.path.hasPrefix(".zerus/native-folder-trash/")
+                || change.path.hasPrefix(".zerus/native-folder-trash-pending/") {
+                return nil
+            }
+            let isMarkdown = (change.path as NSString).pathExtension.lowercased() == "md"
+            if !isMarkdown && !change.path.hasPrefix(".zerus/") && !change.path.hasPrefix(".trash/") { return nil }
+        }
+        var noteMap = Dictionary(uniqueKeysWithValues: base.notes.map { ($0.path, $0) })
+        var folderSet = Set(base.folders)
+        var cacheUpdated: [(entry: NativeInventoryEntry, content: String)] = []
+        var cacheRemoved: [String] = []
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .creationDateKey, .attributeModificationDateKey, .fileSizeKey]
+        for change in written where Self.isScannedNotePath(change.path) {
+            if let data = change.after {
+                guard let text = NoteDocument.decodeUTF8(data) else { return nil }
+                let location = try url(for: change.path)
+                let values = try location.resourceValues(forKeys: keys)
+                let modified = values.contentModificationDate ?? Date()
+                let created = values.creationDate
+                noteMap[change.path] = NoteDocument(path: change.path, content: text, modified: modified, created: created)
+                cacheUpdated.append((.init(path: change.path, modified: modified, created: created, changed: values.attributeModificationDate, size: values.fileSize), text))
+                let parts = change.path.split(separator: "/").dropLast()
+                if !parts.isEmpty {
+                    for depth in 1...parts.count {
+                        let dir = parts.prefix(depth).joined(separator: "/")
+                        if !dir.hasPrefix("."), dir != "assets", !dir.hasPrefix("assets/") { folderSet.insert(dir) }
+                    }
+                }
+            } else {
+                noteMap.removeValue(forKey: change.path)
+                cacheRemoved.append(change.path)
+            }
+        }
+        NativeInventoryCache.shared.applyMutations(root: root.standardizedFileURL.path, updated: cacheUpdated, removed: cacheRemoved)
+        #if os(macOS)
+        return VaultSnapshot(notes: noteMap.values.sorted { $0.modified > $1.modified }, files: base.files, fileDates: base.fileDates, folders: folderSet.sorted(), folderIcons: base.folderIcons, folderIssue: base.folderIssue, noteDefaultsBytes: base.noteDefaultsBytes, macFolderIconBytes: base.macFolderIconBytes)
+        #else
+        return VaultSnapshot(notes: noteMap.values.sorted { $0.modified > $1.modified }, files: base.files, fileDates: base.fileDates, folders: folderSet.sorted(), folderIcons: base.folderIcons, folderIssue: base.folderIssue, noteDefaultsBytes: base.noteDefaultsBytes)
+        #endif
+    }
+
+    /// Updates a single note's metadata in `snapshot` and `NativeInventoryCache`
+    /// after an in-place attribute mutation (such as creation-date restoration).
+    func refreshingNoteMetadata(in snapshot: VaultSnapshot, paths: [String]) -> VaultSnapshot {
+        guard !paths.isEmpty else { return snapshot }
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .creationDateKey, .attributeModificationDateKey, .fileSizeKey]
+        var notes = snapshot.notes
+        var indexByPath = Dictionary(uniqueKeysWithValues: notes.enumerated().map { ($0.element.path, $0.offset) })
+        var cacheUpdated: [(entry: NativeInventoryEntry, content: String)] = []
+        var modifiedChanged = false
+        for path in paths {
+            guard let index = indexByPath[path],
+                  let location = try? url(for: path),
+                  let values = try? location.resourceValues(forKeys: keys) else { continue }
+            let modified = values.contentModificationDate ?? notes[index].modified
+            let created = values.creationDate
+            if modified != notes[index].modified { modifiedChanged = true }
+            notes[index].modified = modified
+            notes[index].created = created
+            cacheUpdated.append((.init(path: path, modified: modified, created: created, changed: values.attributeModificationDate, size: values.fileSize), notes[index].content))
+        }
+        NativeInventoryCache.shared.applyMutations(root: root.standardizedFileURL.path, updated: cacheUpdated, removed: [])
+        if modifiedChanged { notes.sort { $0.modified > $1.modified } }
+        #if os(macOS)
+        return VaultSnapshot(notes: notes, files: snapshot.files, fileDates: snapshot.fileDates, folders: snapshot.folders, folderIcons: snapshot.folderIcons, folderIssue: snapshot.folderIssue, noteDefaultsBytes: snapshot.noteDefaultsBytes, macFolderIconBytes: snapshot.macFolderIconBytes)
+        #else
+        return VaultSnapshot(notes: notes, files: snapshot.files, fileDates: snapshot.fileDates, folders: snapshot.folders, folderIcons: snapshot.folderIcons, folderIssue: snapshot.folderIssue, noteDefaultsBytes: snapshot.noteDefaultsBytes)
+        #endif
     }
     #if !os(macOS)
     /// Read each note that changed since the last inventory (every note on a

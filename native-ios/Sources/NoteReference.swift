@@ -155,3 +155,103 @@ struct NoteReference: Equatable, Identifiable {
         return output
     }
 }
+
+/// Pre-indexed note lookup tables replacing repeated O(N) scans during move planning.
+struct NoteLookupIndex {
+    private let byStableID: [String: [NoteDocument]]
+    private let byPathLower: [String: [NoteDocument]]
+    private let byTitleFolded: [String: [NoteDocument]]
+    private let byTitleLocalized: [String: [NoteDocument]]
+    private let relationByPathLower: [String: [NoteDocument]]
+    private let relationByTitleFolded: [String: [NoteDocument]]
+
+    init(notes: [NoteDocument], includeTrash: Bool = false) {
+        var stable: [String: [NoteDocument]] = [:]
+        var pathLower: [String: [NoteDocument]] = [:]
+        var titleFolded: [String: [NoteDocument]] = [:]
+        var titleLocalized: [String: [NoteDocument]] = [:]
+        var relPath: [String: [NoteDocument]] = [:]
+        var relTitle: [String: [NoteDocument]] = [:]
+        stable.reserveCapacity(notes.count)
+        pathLower.reserveCapacity(notes.count * 2)
+        titleLocalized.reserveCapacity(notes.count)
+        for note in notes {
+            if let id = note.stableID { stable[id, default: []].append(note) }
+            let lower = note.path.lowercased()
+            let stem = (note.path as NSString).deletingPathExtension.lowercased()
+            relPath[lower, default: []].append(note)
+            if stem != lower { relPath[stem, default: []].append(note) }
+            let folded = note.title.folding(options: .caseInsensitive, locale: nil)
+            relTitle[folded, default: []].append(note)
+            guard includeTrash || !note.trashed else { continue }
+            pathLower[lower, default: []].append(note)
+            if stem != lower { pathLower[stem, default: []].append(note) }
+            titleFolded[folded, default: []].append(note)
+            let localized = note.title.folding(options: .caseInsensitive, locale: .current)
+            titleLocalized[localized, default: []].append(note)
+        }
+        self.byStableID = stable
+        self.byPathLower = pathLower
+        self.byTitleFolded = titleFolded
+        self.byTitleLocalized = titleLocalized
+        self.relationByPathLower = relPath
+        self.relationByTitleFolded = relTitle
+    }
+
+    private func exactTargets(for target: String) -> [NoteDocument] {
+        if target.hasPrefix("zerus:") {
+            let id = String(target.dropFirst(6))
+            return (byStableID[id] ?? []).filter { !$0.trashed }
+        }
+        let normalized = target.lowercased().replacingOccurrences(of: "\\", with: "/")
+        if let paths = byPathLower[normalized], !paths.isEmpty { return paths }
+        let localized = target.folding(options: .caseInsensitive, locale: .current)
+        if let bucket = byTitleLocalized[localized] {
+            let matched = bucket.filter { $0.title.localizedCaseInsensitiveCompare(target) == .orderedSame }
+            if !matched.isEmpty { return matched }
+        }
+        let folded = target.folding(options: .caseInsensitive, locale: nil)
+        if let bucket = byTitleFolded[folded] {
+            return bucket.filter { $0.title.localizedCaseInsensitiveCompare(target) == .orderedSame }
+        }
+        return []
+    }
+
+    func targets(for reference: NoteReference, includeHeadingFragments: Bool = false) -> [NoteDocument] {
+        let direct = exactTargets(for: reference.target)
+        if !direct.isEmpty || !includeHeadingFragments { return direct }
+        for index in reference.target.indices.reversed() where reference.target[index] == "#" {
+            let base = String(reference.target[..<index])
+            guard !base.isEmpty else { continue }
+            let found = exactTargets(for: base)
+            if !found.isEmpty { return found }
+        }
+        return []
+    }
+
+    /// Matches `NativeRelationSnapshot.matches(_:)` semantics in O(1) average time.
+    func relationMatches(_ reference: String) -> [NoteDocument] {
+        guard let link = NoteReference(wikilink: "[[" + reference + "]]") else { return [] }
+        if link.target.hasPrefix("zerus:") {
+            return byStableID[String(link.target.dropFirst(6))] ?? []
+        }
+        let lower = link.target.lowercased()
+        let folded = link.target.folding(options: .caseInsensitive, locale: nil)
+        let pathCandidates = relationByPathLower[lower] ?? []
+        let titleCandidates = relationByTitleFolded[folded] ?? []
+        if pathCandidates.isEmpty && titleCandidates.isEmpty { return [] }
+        var seen = Set<String>(), result: [NoteDocument] = []
+        for note in pathCandidates where seen.insert(note.path).inserted {
+            if note.path.caseInsensitiveCompare(link.target) == .orderedSame
+                || (note.path as NSString).deletingPathExtension.caseInsensitiveCompare(link.target) == .orderedSame {
+                result.append(note)
+            }
+        }
+        for note in titleCandidates where seen.insert(note.path).inserted {
+            if note.title.caseInsensitiveCompare(link.target) == .orderedSame {
+                result.append(note)
+            }
+        }
+        return result
+    }
+}

@@ -49,15 +49,23 @@ struct NativeRelationSnapshot: Sendable {
         return owner == key || owner.hasPrefix(key + "/")
     }
     static func stableReference(_ original: NoteDocument, notes: [NoteDocument]) throws -> (NoteDocument, String) {
+        var counts: [String: Int] = [:]
+        if let entry = NativeFrontmatter(original.content).entry("zerus-id"), case .text(let existing) = entry.value {
+            counts[existing] = notes.filter { $0.stableID == existing }.count
+        }
+        return try stableReference(original, stableIDCounts: &counts)
+    }
+    static func stableReference(_ original: NoteDocument, stableIDCounts: inout [String: Int]) throws -> (NoteDocument, String) {
         var note = original
         let id: String
         if let entry = NativeFrontmatter(note.content).entry("zerus-id") {
             guard case .text(let existing) = entry.value, existing.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil else { throw VaultFailure(message: "\(note.path) has an unsupported note identifier. It was left unchanged.") }
-            guard notes.filter({ $0.stableID == existing }).count == 1 else { throw VaultFailure(message: "\(note.path) shares a note identifier with another note. Resolve the duplicate before linking it.") }
+            guard stableIDCounts[existing] == 1 else { throw VaultFailure(message: "\(note.path) shares a note identifier with another note. Resolve the duplicate before linking it.") }
             id = existing
         } else {
             id = UUID().uuidString.lowercased()
             note.content = try note.setting("zerus-id", to: id)
+            stableIDCounts[id, default: 0] += 1
         }
         let label = note.title.replacingOccurrences(of: #"[\[\]\r\n]"#, with: " ", options: .regularExpression)
         return (note, "zerus:" + id + "|" + label)
@@ -247,6 +255,7 @@ extension VaultFiles {
         let now = Set(current.notes.map { Identity(path: $0.path, title: $0.title, stableID: $0.stableID) })
         guard before == now else { throw VaultFailure(message: "Notes were added, moved or renamed while this relation was being reviewed. Reload it to use the latest targets.") }
         try applyTransaction(changes, historyLabels: historyLabels, reading: reading, validate: validate)
+        if let patched = try patchedSnapshot(from: current, applying: changes) { return patched }
         return try scan()
     }
 }

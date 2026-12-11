@@ -51,6 +51,40 @@ final class NativeInventoryCache: @unchecked Sendable {
               let cached = vault.notes[Data(entry.path.utf8)], cached.stamp == stamp, cached.path.utf8.elementsEqual(entry.path.utf8) else { return nil }
         return cached.content
     }
+    /// True when the cache holds a fresh entry matching `stamp` and exact UTF-8 `expected` bytes.
+    func matches(root: String, path: String, modified: Date, changed: Date, size: Int, expected: Data, now: Date) -> Bool {
+        let stamp = Stamp(modified: modified, changed: changed, size: size)
+        let key = Data(path.utf8)
+        lock.lock(); defer { lock.unlock() }
+        guard let vault = vaults[root], now.timeIntervalSince(vault.lastFull) < Self.fullReadInterval,
+              let cached = vault.notes[key], cached.stamp == stamp,
+              cached.path.utf8.elementsEqual(path.utf8),
+              cached.content.utf8.elementsEqual(expected) else { return false }
+        return true
+    }
+    /// Incrementally updates a warm vault entry after targeted file mutations
+    /// without re-scanning or re-comparing every unchanged note.
+    func applyMutations(root: String, updated: [(entry: NativeInventoryEntry, content: String)], removed: [String]) {
+        guard !updated.isEmpty || !removed.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard var vault = vaults[root] else { return }
+        var changed = false
+        for path in removed {
+            if vault.notes.removeValue(forKey: Data(path.utf8)) != nil { changed = true }
+        }
+        for item in updated {
+            let key = Data(item.entry.path.utf8)
+            if let stamp = Self.stamp(item.entry) {
+                vault.notes[key] = (stamp, item.entry.path, item.content)
+                changed = true
+            } else if vault.notes.removeValue(forKey: key) != nil {
+                changed = true
+            }
+        }
+        guard changed else { return }
+        vaults[root] = vault
+        persist(root: root, notes: vault.notes)
+    }
     func needsFullRead(root: String, now: Date) -> Bool {
         restorePersisted(root: root, now: now)
         lock.lock(); defer { lock.unlock() }
