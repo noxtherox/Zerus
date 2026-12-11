@@ -443,8 +443,38 @@ extension VaultFiles {
                     if let data = try? portable.data(from: all, documentAttributes: [.documentType: format]), data.count <= NativeClipboardFragment.limit { item.setData(data, forType: type) }
                 }
             }
+            if let bytes = soleImage(rich, fragment: fragment) { addImage(bytes, to: item) }
         }
         return item
+    }
+    /// Bytes of the only image in a selection that holds nothing else but
+    /// whitespace. Other apps (Messages, Mail, Preview, Slack) paste image data,
+    /// not Markdown or RTFD, so a lone image also goes on the board as an image.
+    static func soleImage(_ rich: NSAttributedString, fragment: NativeClipboardFragment) -> Data? {
+        var found: Data?, count = 0, other = false
+        rich.enumerateAttributes(in: NSRange(location: 0, length: rich.length)) { attrs, range, stop in
+            if let attachment = attrs[.attachment] as? NSTextAttachment {
+                count += range.length
+                guard count == 1, attachment is MacImageAttachment || attachment.image != nil || attachment.fileWrapper != nil else { other = true; stop.pointee = true; return }
+                let reference = (attrs[.macLiteral] as? String).flatMap { MarkdownResources.localReferences(in: $0).first }
+                let resource = fragment.resources.first { $0.reference == reference } ?? (fragment.resources.count == 1 ? fragment.resources.first : nil)
+                found = resource?.bytes.flatMap { NSImage(data: $0) != nil ? $0 : nil }
+                    ?? attachment.fileWrapper?.regularFileContents.flatMap { NSImage(data: $0) != nil ? $0 : nil }
+                    ?? attachment.image?.tiffRepresentation
+            } else if !(rich.string as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                other = true; stop.pointee = true
+            }
+        }
+        return other || count != 1 ? nil : found
+    }
+    static func addImage(_ bytes: Data, to item: NSPasteboardItem) {
+        guard bytes.count <= NativeClipboardFragment.limit, let image = NSImage(data: bytes) else { return }
+        if let source = CGImageSourceCreateWithData(bytes as CFData, nil), let identifier = CGImageSourceGetType(source) as String?,
+           ![UTType.png.identifier, UTType.tiff.identifier].contains(identifier) {
+            item.setData(bytes, forType: .init(identifier))
+        }
+        if let png = image.tiffRepresentation.flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }) { item.setData(png, forType: .png) }
+        if let tiff = image.tiffRepresentation { item.setData(tiff, forType: .tiff) }
     }
     enum Payload {
         case fragment(NativeClipboardFragment), html(Data, attachments: [NativeHTMLClipboard.Attachment] = []), plain(String)
