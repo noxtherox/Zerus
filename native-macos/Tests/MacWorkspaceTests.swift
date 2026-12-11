@@ -129,6 +129,9 @@ final class MacWorkspaceTests: XCTestCase {
                 }
                 try await settle()
                 guard let fieldEditor = window.firstResponder as? NSTextView, fieldEditor.isFieldEditor else {
+                    let hit = window.contentView?.hitTest(window.contentView!.convert(point, from: nil))
+                    print("DBGHIT", zoom, mode, search.frame, search.convert(search.bounds, to: nil), point, hit.map { String(describing: type(of: $0)) } ?? "nil", hit?.frame ?? .zero, String(describing: window.firstResponder))
+                    if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) { host.cacheDisplay(in: host.bounds, to: bitmap); try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/private/tmp/claude-501/-Users-tiagopereira--t3-worktrees-Zerus-remote-legacy-t3-3d750a80-32b82223c0e14031/d4396d60-8189-458c-b7a5-55493f78ae9c/scratchpad/search.png")) }
                     XCTFail("A pointer click must focus collection search at \(zoom)% in \(mode)"); return
                 }
                 for (key, code): (String, UInt16) in [("a", 0), ("l", 37), ("p", 35), ("h", 4), ("a", 0)] {
@@ -1093,7 +1096,10 @@ final class MacWorkspaceTests: XCTestCase {
                     host.cacheDisplay(in: host.bounds, to: bitmap)
                     let image = try XCTUnwrap(bitmap.cgImage)
                     let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
-                    request.regionOfInterest = CGRect(x: 0, y: 0, width: 1, height: 0.1)
+                    // The word count sits in the inspector's status bar at the very
+                    // bottom. A taller full-width strip makes Vision skip it in favor
+                    // of the larger collection footer.
+                    request.regionOfInterest = CGRect(x: 0, y: 0, width: 1, height: 0.05)
                     try VNImageRequestHandler(cgImage: image).perform([request])
                     observed = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
                     let pattern = #"(?i)(?<![0-9])"# + String(expected) + #"\s*words\b"#
@@ -1438,7 +1444,11 @@ final class MacWorkspaceTests: XCTestCase {
                     request.regionOfInterest = CGRect(x: 0.745, y: 0, width: 0.255, height: 1)
                     try VNImageRequestHandler(cgImage: image).perform([request])
                     let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-                    observed = text.compactMap { value in known.first { $0.caseInsensitiveCompare(value) == .orderedSame } }
+                    // The active heading carries an accent bar that Vision may read as "|".
+                    observed = text.compactMap { raw in
+                        let value = raw.drop { !$0.isLetter && !$0.isNumber }
+                        return known.first { $0.caseInsensitiveCompare(value) == .orderedSame }
+                    }
                     if observed == titles { return }
                 }
                 XCTFail("The rendered Outline must reflect the current draft; observed: \(observed)")
@@ -3098,6 +3108,10 @@ final class MacWorkspaceTests: XCTestCase {
         ]) { _, store in
             await store.openNote("Alpha.md", newTab: true)
             await store.openNote("Target.md", newTab: true)
+            // Opening the vault may already show either note first: the fixture
+            // files share a write order that Swift randomizes per process.
+            let before = store.tabs
+            XCTAssertEqual(Set(before), [.note("Alpha.md"), .note("Target.md")])
             let target = try XCTUnwrap(store.notes.first(where: { $0.path == "Target.md" }))
             XCTAssertNil(target.stableID)
 
@@ -3107,7 +3121,7 @@ final class MacWorkspaceTests: XCTestCase {
             let renamed = try XCTUnwrap(store.notes.first(where: { $0.path == "Renamed Target.md" }))
             XCTAssertEqual(renamed.title, "Renamed Target")
             XCTAssertNotNil(renamed.stableID)
-            XCTAssertEqual(store.tabs, [.note("Alpha.md"), .note("Renamed Target.md")])
+            XCTAssertEqual(store.tabs, before.map { $0 == .note("Target.md") ? .note("Renamed Target.md") : $0 }, "The renamed note keeps its tab position")
             XCTAssertEqual(store.activeTab, .note("Renamed Target.md"))
         }
     }
