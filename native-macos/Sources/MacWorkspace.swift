@@ -818,11 +818,13 @@ final class MacWorkspace {
             return
         }
         guard let io, !busy, !schemaMaintenanceSaving, !noteMovesSaving, !imageSaving, !recoverySaving, !boardSaving, refreshID == nil else { return }
-        let origin = generation, request = UUID(); refreshID = request
+        let origin = generation, request = UUID(), revision = snapshotRevision; refreshID = request
         defer { if refreshID == request { refreshID = nil } }
         do {
             let snapshot = try await io.scan()
-            guard origin == generation, refreshID == request, !schemaMaintenanceSaving, !noteMovesSaving, !boardSaving else { return }
+            // A local change (such as Trash) landed during this scan; the scan
+            // may predate it. The change's own file event schedules a newer refresh.
+            guard origin == generation, refreshID == request, revision == snapshotRevision, !schemaMaintenanceSaving, !noteMovesSaving, !boardSaving else { return }
             apply(snapshot)
             if writes == nil, reconcileRefreshedNote() { await loadInspector() }
             await refreshMetadata()
@@ -1642,7 +1644,23 @@ final class MacWorkspace {
             let path = try await io.availablePath(current.trashed ? String(current.path.dropFirst(7)) : ".trash/" + current.path)
             try await io.move(current.path, to: path, expected: Data(current.content.utf8))
             tabs.removeAll { $0 == .note(note.path) }; if selection == note.path { selection = nil; baseline = nil; body = ""; activeTab = nil }
-            apply(try await io.scan())
+            // The move keeps the verified bytes and file dates, so the result is
+            // known without rescanning. A full scan here re-reads every note in a
+            // large or cloud vault before Trash updates; the vault watcher's
+            // refresh (triggered by this move) reconciles folders in the background.
+            var updated = notes
+            if let index = updated.firstIndex(where: { $0.path == current.path }) { updated[index].path = path }
+            else { var moved = current; moved.path = path; updated.append(moved); updated.sort { $0.modified > $1.modified } }
+            snapshotRevision += 1
+            if !restoringNavigation { remapRefreshedNavigation(updated) }
+            notes = updated
+            let parent = (path as NSString).deletingLastPathComponent
+            if !path.hasPrefix(".trash/"), !parent.isEmpty, !folders.contains(parent) {
+                var chain: [String] = [], components: [String] = []
+                for part in parent.split(separator: "/") { components.append(String(part)); chain.append(components.joined(separator: "/")) }
+                folders = Array(Set(folders).union(chain)).sorted()
+            }
+            cacheCurrentSnapshot()
         } catch { issue = error.localizedDescription }
     }
     /// Reviews permanent removal of every note currently in Trash.
