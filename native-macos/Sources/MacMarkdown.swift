@@ -5268,6 +5268,55 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
         }
         return result
     }
+    /// A blank row created by typing keeps its full height while the caret
+    /// stays on it, so Return never shrinks the line being written. Arriving
+    /// by navigation does not open a separator, so layout stays still.
+    private(set) var openSeparator: Int?
+    private func blankCaretRow() -> Int? {
+        let selection = selectedRange(), raw = string as NSString
+        guard isRichText, selection.length == 0, selection.location < raw.length, raw.character(at: selection.location) == 10,
+              raw.paragraphRange(for: NSRange(location: selection.location, length: 0)) == NSRange(location: selection.location, length: 1) else { return nil }
+        return selection.location
+    }
+    private func invalidateRow(_ location: Int) {
+        guard let manager = layoutManager, location < (textStorage?.length ?? 0) else { return }
+        let row = (string as NSString).paragraphRange(for: NSRange(location: location, length: 0))
+        manager.invalidateLayout(forCharacterRange: row, actualCharacterRange: nil)
+        manager.invalidateDisplay(forCharacterRange: row)
+    }
+    private func setOpenSeparator(_ value: Int?) {
+        guard value != openSeparator else { return }
+        let old = openSeparator; openSeparator = value
+        for location in [old, value].compactMap({ $0 }) { invalidateRow(location) }
+    }
+    private func isOpenSeparator(_ location: Int) -> Bool {
+        let selection = selectedRange()
+        return openSeparator == location && selection.length == 0 && selection.location == location
+    }
+    override func didChangeText() {
+        super.didChangeText()
+        guard isRichText else { return }
+        // A separator depends on the row above it. Rows after the edit
+        // may have gained or lost that content without being edited.
+        let raw = string as NSString
+        var next = NSMaxRange(raw.paragraphRange(for: NSRange(location: min(selectedRange().location, raw.length), length: 0)))
+        for _ in 0..<2 where next < raw.length {
+            invalidateRow(next)
+            next = NSMaxRange(raw.paragraphRange(for: NSRange(location: next, length: 0)))
+        }
+        setOpenSeparator(blankCaretRow())
+    }
+    func layoutManager(_ layoutManager: NSLayoutManager, shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>, lineFragmentUsedRect: UnsafeMutablePointer<NSRect>, baselineOffset: UnsafeMutablePointer<CGFloat>, in textContainer: NSTextContainer, forGlyphRange glyphRange: NSRange) -> Bool {
+        guard isRichText, glyphRange.length == 1, let text = layoutManager.textStorage else { return false }
+        let characters = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        guard characters.length == 1, !isOpenSeparator(characters.location),
+              let height = MacBlankSeparator.collapsedHeight(text, row: characters.location),
+              height < lineFragmentRect.pointee.height else { return false }
+        lineFragmentRect.pointee.size.height = height
+        lineFragmentUsedRect.pointee.size.height = min(lineFragmentUsedRect.pointee.height, height)
+        baselineOffset.pointee = min(baselineOffset.pointee, height)
+        return true
+    }
     private func drawListBullets(_ dirtyRect: NSRect) {
         guard isRichText, let manager = layoutManager, let container = textContainer else { return }
         let rich = attributedString(), raw = rich.string as NSString
@@ -5380,6 +5429,7 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
     }
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting flag: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: flag); needsDisplay = true
+        if let open = openSeparator, !isOpenSeparator(open) { setOpenSeparator(nil) }
     }
     override func mouseDragged(with event: NSEvent) {
         guard var drag = imageDrag else { super.mouseDragged(with: event); return }

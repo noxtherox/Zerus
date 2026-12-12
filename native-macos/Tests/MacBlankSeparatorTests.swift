@@ -1,0 +1,290 @@
+import XCTest
+import SwiftUI
+@testable import Zerus_Native
+
+/// One Markdown blank line between blocks is drawn as paragraph spacing, not
+/// a full empty row. Presentation only: the note's Markdown never changes.
+@MainActor
+final class MacBlankSeparatorTests: XCTestCase {
+    /// The shape `userstory` writes: one blank line between every block.
+    private let story = "# Open SDS from WireID scan\n\nEvery filler metal type has a **Safety Data Sheet (SDS)** that is renewed every three years.\n\n**WireID** already reads the item number from the filler metal barcode.\n\n# Acceptance Criteria\n\n- After scanning a filler metal barcode in **WireID**, the user can open the **SDS**.\n- The SDS shown matches the **item number** from the barcode.\n"
+
+    override func setUp() {
+        super.setUp()
+        for key in [MacTypography.keys.paragraphSpacing, MacTypography.keys.lineHeight, MacTypography.keys.tightLists] { UserDefaults.standard.removeObject(forKey: key) }
+        MacTypography.refresh()
+    }
+
+    // MARK: Rules
+
+    private func blankRows(_ text: NSAttributedString) -> [Int] {
+        let raw = text.string as NSString
+        var rows: [Int] = [], offset = 0
+        while offset < raw.length {
+            let row = raw.paragraphRange(for: NSRange(location: offset, length: 0))
+            if row.length == 1, raw.character(at: row.location) == 10 { rows.append(row.location) }
+            offset = NSMaxRange(row)
+        }
+        return rows
+    }
+
+    func testEachSingleBlankLineInAStoryIsSpacing() throws {
+        let rich = MacMarkdown.render(story)
+        let blanks = blankRows(rich)
+        XCTAssertEqual(blanks.count, 4)
+        let heights = blanks.map { MacBlankSeparator.collapsedHeight(rich, row: $0) }
+        XCTAssertFalse(heights.contains(nil), "\(heights)")
+        let body = try XCTUnwrap(heights[0])
+        XCTAssertLessThan(body, 15, "A separator must be much shorter than a text row")
+        XCTAssertEqual(Set(heights), [body], "Every separator has the same height")
+        XCTAssertEqual(MacMarkdown.markdown(rich), story)
+    }
+
+    func testOnlyTheFirstOfSeveralBlankLinesCollapses() {
+        let source = "Alpha\n\n\n\nBeta\n"
+        let rich = MacMarkdown.render(source), blanks = blankRows(rich)
+        XCTAssertEqual(blanks.count, 3)
+        XCTAssertNotNil(MacBlankSeparator.collapsedHeight(rich, row: blanks[0]))
+        XCTAssertNil(MacBlankSeparator.collapsedHeight(rich, row: blanks[1]), "Deliberate extra space stays visible")
+        XCTAssertNil(MacBlankSeparator.collapsedHeight(rich, row: blanks[2]))
+        XCTAssertEqual(MacMarkdown.markdown(rich), source)
+    }
+
+    func testSoftLinesAndLooseListsKeepTheirLayout() {
+        let soft = MacMarkdown.render("One\nTwo\nThree\n")
+        XCTAssertTrue(blankRows(soft).isEmpty)
+        let loose = "- Alpha\n\n- Beta\n"
+        let rich = MacMarkdown.render(loose)
+        for row in blankRows(rich) { XCTAssertNotNil(MacBlankSeparator.collapsedHeight(rich, row: row), "A loose list gap is a block separator too") }
+        XCTAssertEqual(MacMarkdown.markdown(rich), loose)
+    }
+
+    func testStructuralRowsAndCardNeighboursKeepTheirFullHeight() {
+        let cases = [
+            "> One\n>\n> Two\n",
+            "Intro\n\n```swift\nlet a = 1\n```\n\nAfter\n",
+            "Intro\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\nAfter\n",
+            "Intro\n\n---\n\nAfter\n",
+            "\nLeading blank\n",
+        ]
+        for source in cases {
+            let rich = MacMarkdown.render(source)
+            for row in blankRows(rich) {
+                XCTAssertNil(MacBlankSeparator.collapsedHeight(rich, row: row), "\(source.debugDescription) row \(row)")
+            }
+            XCTAssertEqual(MacMarkdown.markdown(rich), source)
+        }
+    }
+
+    func testIntentionalEmptyParagraphIsContentNotASeparator() {
+        let source = "Alpha\n\n\u{200B}\n\nBeta\n"
+        let rich = MacMarkdown.render(source), raw = rich.string as NSString
+        let anchor = raw.paragraphRange(for: NSRange(location: raw.range(of: "Beta").location - 2, length: 0))
+        XCTAssertNil(MacBlankSeparator.collapsedHeight(rich, row: anchor.location))
+        for row in blankRows(rich) where rich.attribute(.macEmptyParagraph, at: row, effectiveRange: nil) == nil {
+            XCTAssertNotNil(MacBlankSeparator.collapsedHeight(rich, row: row), "\(row) in \(raw.debugDescription)")
+        }
+        XCTAssertEqual(MacMarkdown.markdown(rich), source)
+    }
+
+    // MARK: Hosted editor
+
+    private func withEditor(_ markdown: String, source: Bool = false, _ operation: (NSTextView, MacRichEditor.Coordinator, NSWindow) throws -> Void) throws {
+        let editor = MacRichEditor(markdown: markdown, source: source, editable: true, onChange: { _ in }, onLink: { _ in })
+        let host = NSHostingView(rootView: editor)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        func textView(_ view: NSView) -> NSTextView? { (view as? NSTextView) ?? view.subviews.lazy.compactMap { textView($0) }.first }
+        for _ in 0..<30 where textView(host) == nil { host.layoutSubtreeIfNeeded(); RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        let view = try XCTUnwrap(textView(host)), coordinator = try XCTUnwrap(view.delegate as? MacRichEditor.Coordinator)
+        window.makeFirstResponder(view)
+        for _ in 0..<5 { host.layoutSubtreeIfNeeded(); RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        try operation(view, coordinator, window)
+        if let directory = ProcessInfo.processInfo.environment["ZERUS_SEPARATOR_SNAPSHOTS"] {
+            window.displayIfNeeded()
+            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name.filter { $0.isLetter || $0.isNumber } + ".png"))
+            }
+        }
+    }
+
+    private func fragment(_ view: NSTextView, at location: Int) -> NSRect {
+        let manager = view.layoutManager!
+        manager.ensureLayout(for: view.textContainer!)
+        let length = (view.string as NSString).length
+        if location >= length {
+            // The caret after a final newline sits on AppKit's extra fragment;
+            // otherwise it is on the last line of text.
+            if length == 0 || (view.string as NSString).character(at: length - 1) == 10 { return manager.extraLineFragmentRect }
+            return manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: length - 1), effectiveRange: nil)
+        }
+        return manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: location), effectiveRange: nil)
+    }
+
+    private func press(_ view: NSTextView, _ window: NSWindow, _ keys: String) {
+        for character in keys {
+            let chars: String, code: UInt16, flags: NSEvent.ModifierFlags
+            switch character {
+            case "⏎": chars = "\r"; code = 36; flags = []
+            case "↓": chars = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!)); code = 125; flags = [.numericPad, .function]
+            case "↑": chars = String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)); code = 126; flags = [.numericPad, .function]
+            case "⌫": chars = "\u{7f}"; code = 51; flags = []
+            default: chars = String(character); code = character == " " ? 49 : 0; flags = []
+            }
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+                if type == .keyDown { view.keyDown(with: event) } else { view.keyUp(with: event) }
+            }
+        }
+    }
+
+    private func location(of text: String, in view: NSTextView) -> Int { (view.string as NSString).range(of: text).location }
+
+    func testStoryDrawsSeparatorsAsSpacingInTheEditor() throws {
+        try withEditor(story) { view, coordinator, _ in
+            let rich = view.attributedString()
+            for row in blankRows(rich) {
+                let expected = try XCTUnwrap(MacBlankSeparator.collapsedHeight(rich, row: row))
+                XCTAssertEqual(fragment(view, at: row).height, expected, accuracy: 0.5, "row \(row)")
+            }
+            // Body paragraph to body paragraph: its own spacing plus one separator,
+            // far less than the former full empty row.
+            let wireID = location(of: "WireID already", in: view)
+            let first = fragment(view, at: wireID - 2), second = fragment(view, at: wireID)
+            let separator = try XCTUnwrap(MacBlankSeparator.collapsedHeight(rich, row: wireID - 1))
+            XCTAssertEqual(second.minY - first.maxY, separator, accuracy: 0.5)
+            XCTAssertLessThan(second.minY - first.maxY, 15)
+            XCTAssertEqual(coordinator.lastMarkdown, story, "Loading must not rewrite the note")
+        }
+    }
+
+    func testReturnTwiceThenTypingNeverMovesTheLineBeingWritten() throws {
+        let source = "# Title\n\nFirst\n\nLast\n"
+        try withEditor(source) { view, coordinator, window in
+            let normal = fragment(view, at: location(of: "First", in: view)).height
+            let last = fragment(view, at: location(of: "Last", in: view)).minY
+            view.setSelectedRange(NSRange(location: NSMaxRange((view.string as NSString).range(of: "First")), length: 0))
+            press(view, window, "⏎")
+            let opened = view.selectedRange().location
+            XCTAssertEqual(fragment(view, at: opened).height, normal, accuracy: 0.5, "The new line keeps its full height while the caret is on it")
+            press(view, window, "⏎")
+            XCTAssertLessThan(fragment(view, at: opened).height, normal / 2, "The first blank line becomes spacing once the caret moves on")
+            let caret = view.selectedRange().location, line = fragment(view, at: caret).minY
+            for character in "Second" {
+                press(view, window, String(character))
+                XCTAssertEqual(fragment(view, at: caret).minY, line, accuracy: 0.5, "The line being written stays still")
+            }
+            XCTAssertEqual(coordinator.lastMarkdown, "# Title\n\nFirst\n\nSecond\n\nLast\n")
+            // The old separator below now follows content again and is spacing.
+            let below = location(of: "Last", in: view) - 1
+            XCTAssertNotNil(MacBlankSeparator.collapsedHeight(view.attributedString(), row: below))
+            XCTAssertLessThan(fragment(view, at: below).height, normal / 2)
+            // Only the new line and one separator were added above "Last".
+            XCTAssertEqual(fragment(view, at: location(of: "Last", in: view)).minY - last, fragment(view, at: caret).height + fragment(view, at: below).height, accuracy: 0.5)
+            for _ in 0..<12 where coordinator.lastMarkdown != source { coordinator.action("undo") }
+            XCTAssertEqual(coordinator.lastMarkdown, source)
+            let rich = view.attributedString()
+            for row in blankRows(rich) {
+                if let height = MacBlankSeparator.collapsedHeight(rich, row: row), row != view.selectedRange().location {
+                    XCTAssertEqual(fragment(view, at: row).height, height, accuracy: 0.5, "Undo leaves separators drawn as spacing")
+                }
+            }
+        }
+    }
+
+    func testWritingAStoryByHandAtTheEndOfANote() throws {
+        try withEditor("# Title\n") { view, coordinator, window in
+            view.setSelectedRange(NSRange(location: NSMaxRange((view.string as NSString).range(of: "Title")), length: 0))
+            let typed = "⏎⏎Problem text.⏎⏎# Acceptance Criteria⏎⏎- First⏎Second⏎"
+            for key in typed {
+                let caret = view.selectedRange().location, before = fragment(view, at: caret).minY
+                press(view, window, String(key))
+                if key != "⏎" {
+                    XCTAssertEqual(fragment(view, at: view.selectedRange().location).minY, before, accuracy: 0.5, "Typing \(key) moved the current line")
+                }
+            }
+            XCTAssertEqual(coordinator.lastMarkdown, "# Title\n\nProblem text.\n\n# Acceptance Criteria\n\n- First\n- Second\n- \n")
+            let rich = view.attributedString()
+            let separators = blankRows(rich).filter { MacBlankSeparator.collapsedHeight(rich, row: $0) != nil }
+            XCTAssertEqual(separators.count, 3, "Each blank line typed between blocks is drawn as spacing")
+            for row in separators { XCTAssertLessThan(fragment(view, at: row).height, 16) }
+        }
+    }
+
+    func testSingleReturnKeepsOrdinaryLines() throws {
+        try withEditor("Alpha\n") { view, coordinator, window in
+            view.setSelectedRange(NSRange(location: 5, length: 0))
+            press(view, window, "⏎Beta⏎Gamma")
+            let alpha = fragment(view, at: 0), beta = fragment(view, at: location(of: "Beta", in: view))
+            XCTAssertEqual(beta.minY, alpha.maxY, accuracy: 0.5, "Lines without a blank line between them are unchanged")
+            XCTAssertEqual(coordinator.lastMarkdown, "Alpha\nBeta\nGamma\n")
+        }
+    }
+
+    func testExtraReturnsStayVisibleSpace() throws {
+        try withEditor("First\n\nLast\n") { view, coordinator, window in
+            let normal = fragment(view, at: 0).height
+            view.setSelectedRange(NSRange(location: 5, length: 0))
+            press(view, window, "⏎⏎⏎X")
+            let raw = view.string as NSString
+            XCTAssertEqual(coordinator.lastMarkdown, "First\n\n\nX\n\nLast\n")
+            XCTAssertLessThan(fragment(view, at: 6).height, normal / 2, "The first blank line is spacing")
+            XCTAssertEqual(fragment(view, at: 7).height, normal, accuracy: 0.5, "The extra blank line stays a full row")
+            XCTAssertEqual(raw.substring(with: NSRange(location: 8, length: 1)), "X")
+        }
+    }
+
+    func testArrowKeysAcrossASeparatorKeepTheLayoutStill() throws {
+        try withEditor(story) { view, coordinator, window in
+            let raw = view.string as NSString
+            let rows = [location(of: "Every", in: view), location(of: "WireID", in: view), location(of: "Acceptance", in: view)]
+            let before = rows.map { fragment(view, at: $0).minY }
+            view.setSelectedRange(NSRange(location: location(of: "Every", in: view), length: 0))
+            var visitedSeparator = false
+            for _ in 0..<8 {
+                press(view, window, "↓")
+                let caret = view.selectedRange().location
+                if caret < raw.length, raw.paragraphRange(for: NSRange(location: caret, length: 0)).length == 1 { visitedSeparator = true }
+                XCTAssertEqual(rows.map { fragment(view, at: $0).minY }, before, "Navigation must not reflow the note")
+            }
+            XCTAssertTrue(visitedSeparator, "The blank line stays reachable with the keyboard")
+            press(view, window, "↑↑↑")
+            XCTAssertEqual(rows.map { fragment(view, at: $0).minY }, before)
+            XCTAssertEqual(coordinator.lastMarkdown, story)
+        }
+    }
+
+    func testLeavingANewBlankLineTurnsItIntoSpacing() throws {
+        try withEditor("First\nLast\n") { view, coordinator, window in
+            let normal = fragment(view, at: 0).height
+            view.setSelectedRange(NSRange(location: 5, length: 0))
+            press(view, window, "⏎")
+            let blank = view.selectedRange().location
+            XCTAssertEqual(fragment(view, at: blank).height, normal, accuracy: 0.5)
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            XCTAssertLessThan(fragment(view, at: blank).height, normal / 2)
+            XCTAssertEqual(coordinator.lastMarkdown, "First\n\nLast\n")
+            // Backspace at the start of the next paragraph removes the separator.
+            view.setSelectedRange(NSRange(location: location(of: "Last", in: view), length: 0))
+            press(view, window, "⌫")
+            XCTAssertEqual(coordinator.lastMarkdown, "First\nLast\n")
+        }
+    }
+
+    func testSourceModeKeepsEveryLine() throws {
+        try withEditor(story, source: true) { view, coordinator, _ in
+            let raw = view.string as NSString
+            var offset = 0, heights: Set<Int> = []
+            while offset < raw.length {
+                let row = raw.paragraphRange(for: NSRange(location: offset, length: 0))
+                if row.length == 1 { heights.insert(Int(fragment(view, at: row.location).height.rounded())) }
+                offset = NSMaxRange(row)
+            }
+            XCTAssertEqual(heights.count, 1, "Source shows Markdown blank lines as they are")
+            XCTAssertGreaterThan(heights.first ?? 0, 12)
+            XCTAssertEqual(coordinator.lastMarkdown, story)
+        }
+    }
+}
