@@ -1868,6 +1868,11 @@ import Markdown
                     XCTAssertEqual(fragment.markdown, body, "Body-only copy keeps the image/link spelling and excludes its line ending")
                     XCTAssertEqual(fragment.resources.first?.bytes, self.png); XCTAssertTrue(fragment.markdown.contains("External|128"))
                     XCTAssertNotNil(board.data(forType: .rtfd))
+                    if body.contains("https://e/") { XCTAssertNil(board.data(forType: .png), "Mixed selections stay rich text, not a bare image") }
+                    else {
+                        let image = try XCTUnwrap(board.data(forType: .png), "A lone image pastes into other apps as an image")
+                        XCTAssertNotNil(NSImage(data: image)); XCTAssertNotNil(board.data(forType: .tiff))
+                    }
                 }
                 try await self.editor("# Destination\n\n", root: true) { view, coordinator, state, root in
                     view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))

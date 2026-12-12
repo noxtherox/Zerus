@@ -5398,6 +5398,11 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
     @objc private func expandMenuImage() { if let index = menuImageIndex { imageAction?(index, "expand") } }
     @objc private func retryMenuImage() { if let index = menuImageIndex { imageAction?(index, "retry") } }
     @objc private func removeMenuImage() { if let index = menuImageIndex { imageAction?(index, "remove") } }
+    @objc private func copyMenuImage() {
+        guard let index = menuImageIndex, index < attributedString().length, attributedString().attribute(.attachment, at: index, effectiveRange: nil) is MacImageAttachment else { return }
+        setSelectedRange(NSRange(location: index, length: 1)); needsDisplay = true
+        handleCopy?(false)
+    }
     private func imageIndex(at point: NSPoint) -> Int? {
         guard let manager = layoutManager, let container = textContainer else { return nil }
         let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
@@ -5450,7 +5455,9 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
                let image = MacInlineImage.parse(literal), ["http", "https"].contains(URL(string: image.reference)?.scheme?.lowercased() ?? "") {
                 let retry = NSMenuItem(title: "Reload image", action: #selector(retryMenuImage), keyEquivalent: ""); retry.target = self; menu.insertItem(retry, at: 0)
             }
-            menu.insertItem(.separator(), at: min(3, menu.items.count))
+            let copy = NSMenuItem(title: "Copy image", action: #selector(copyMenuImage), keyEquivalent: ""); copy.target = self; menu.insertItem(copy, at: 0)
+            let imageItems: [Selector] = [#selector(copyMenuImage), #selector(retryMenuImage), #selector(expandMenuImage), #selector(editMenuImage), #selector(removeMenuImage)]
+            menu.insertItem(.separator(), at: (menu.items.lastIndex { $0.action.map(imageItems.contains) == true } ?? -1) + 1)
         }
         menuLinkIndex = linkIndex(at: convert(event.locationInWindow, from: nil))
         menuLinkRevision = linkRevision?(); menuLinkText = string
