@@ -1142,20 +1142,38 @@ struct NativeTextEditor: UIViewRepresentable {
                 if text == "\n", typedCode(textView, range: range) { return false }
                 if text == " ", typedBlock(textView, range: range) { return false }
                 if editChecklist(textView, range: range, text: text) { return false }
+                if text == "\n", endBlock(textView, range: range) { return false }
                 textView.typingAttributes.removeValue(forKey: .zerusImageMarkdown)
                 textView.typingAttributes.removeValue(forKey: .zerusRichBlockMarkdown)
                 textView.typingAttributes.removeValue(forKey: .zerusDecoration)
                 textView.typingAttributes.removeValue(forKey: .attachment)
                 if ["zerus-image", "zerus-check"].contains((textView.typingAttributes[.link] as? URL)?.scheme ?? "") { textView.typingAttributes.removeValue(forKey: .link) }
             }
-            if !source && text == "\n" {
-                let current = textView.typingAttributes[.zerusBlock] as? String ?? ""
-                if current.hasPrefix("#") || current == "> " {
-                    DispatchQueue.main.async {
-                        textView.typingAttributes = [.font: MarkdownText.font(), .foregroundColor: NativeThemeUIKit.text, .zerusBlock: ""]
-                    }
-                }
-            }
+            return true
+        }
+        /// Return at the end of a heading or quote starts an ordinary
+        /// paragraph. The edit is applied synchronously so the new line's own
+        /// characters and the typing style both leave the heading; otherwise
+        /// UIKit re-derives the heading style from the preceding newline.
+        private func endBlock(_ view: UITextView, range: NSRange) -> Bool {
+            guard !parent.readOnly, view.markedTextRange == nil, view.attributedText.length > 0 else { return false }
+            let original = view.attributedText!, text = original.string as NSString
+            let paragraph = text.paragraphRange(for: NSRange(location: min(range.location, text.length - 1), length: 0))
+            guard paragraph.location <= range.location, paragraph.length > 0 else { return false }
+            let prefix = original.attribute(.zerusBlock, at: paragraph.location, effectiveRange: nil) as? String ?? ""
+            guard prefix.hasPrefix("#") || prefix == "> " else { return false }
+            let end = NSMaxRange(range)
+            guard end <= NSMaxRange(paragraph) else { return false }
+            let rest = text.substring(with: NSRange(location: end, length: NSMaxRange(paragraph) - end))
+            guard rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            let body: [NSAttributedString.Key: Any] = [.font: MarkdownText.font(), .foregroundColor: NativeThemeUIKit.text, .zerusBlock: "", .paragraphStyle: MarkdownText.paragraphStyle(prefix: "")]
+            let changed = NSMutableAttributedString(attributedString: original)
+            changed.replaceCharacters(in: range, with: NSAttributedString(string: "\n", attributes: [.font: MarkdownText.font(prefix: prefix), .foregroundColor: NativeThemeUIKit.text, .zerusBlock: prefix, .paragraphStyle: MarkdownText.paragraphStyle(prefix: prefix)]))
+            let caret = range.location + 1
+            let next = (changed.string as NSString).paragraphRange(for: NSRange(location: caret, length: 0))
+            if next.location == caret, next.length > 0 { changed.setAttributes(body, range: next) }
+            apply(changed, selection: NSRange(location: caret, length: 0), inverse: original)
+            view.typingAttributes = body
             return true
         }
         private func typedCode(_ view: UITextView, range: NSRange) -> Bool {
@@ -1442,7 +1460,16 @@ struct NativeTextEditor: UIViewRepresentable {
         }
         @objc func bold() { if source { wrap("**") } else { view?.toggleBoldface(nil); if let view { textViewDidChange(view) } } }
         @objc func italic() { if source { wrap("*") } else { view?.toggleItalics(nil); if let view { textViewDidChange(view) } } }
-        @objc func heading() { block("## ") }
+        /// Applies a heading, or removes the current heading at any level.
+        @objc func heading() {
+            guard let view, !source else { block("## "); return }
+            let text = view.attributedText.string as NSString
+            let paragraph = text.paragraphRange(for: view.selectedRange)
+            let current = paragraph.length > 0
+                ? view.attributedText.attribute(.zerusBlock, at: paragraph.location, effectiveRange: nil) as? String ?? ""
+                : view.typingAttributes[.zerusBlock] as? String ?? ""
+            block(current.hasPrefix("#") ? current : "## ")
+        }
         @objc func undo() { view?.undoManager?.undo() }
         @objc func redo() { view?.undoManager?.redo() }
         @objc func dismissKeyboard() { view?.resignFirstResponder() }
@@ -1514,17 +1541,15 @@ struct NativeTextEditor: UIViewRepresentable {
             let selection = view.selectedRange
             let range = text.paragraphRange(for: selection)
             if range.length == 0 {
-                if MarkdownText.isChecklist(prefix) {
+                let target = view.typingAttributes[.zerusBlock] as? String == prefix ? "" : prefix
+                if MarkdownText.isChecklist(target) {
                     let old = view.attributedText!
                     let changed = NSMutableAttributedString(attributedString: old)
-                    let marker = MarkdownText.checkbox(prefix: prefix)
+                    let marker = MarkdownText.checkbox(prefix: target)
                     changed.insert(marker, at: selection.location)
                     apply(changed, selection: NSRange(location: selection.location + marker.length, length: 0), inverse: old)
                 }
-                view.typingAttributes[.zerusBlock] = prefix; view.typingAttributes[.font] = MarkdownText.font(prefix: prefix); view.typingAttributes[.paragraphStyle] = MarkdownText.paragraphStyle(prefix: prefix)
-                view.typingAttributes.removeValue(forKey: .zerusDecoration)
-                view.typingAttributes.removeValue(forKey: .attachment)
-                view.typingAttributes.removeValue(forKey: .link)
+                view.typingAttributes = [.font: MarkdownText.font(prefix: target), .foregroundColor: NativeThemeUIKit.text, .zerusBlock: target, .paragraphStyle: MarkdownText.paragraphStyle(prefix: target)]
                 return
             }
             let old = view.attributedText!
@@ -1568,6 +1593,16 @@ struct NativeTextEditor: UIViewRepresentable {
                 }
             }
             apply(changed, selection: selected, inverse: old)
+            // Typing at the start of a converted paragraph must take its new
+            // block style, not the style of the preceding paragraph's newline.
+            if selected.length == 0, view.attributedText.length > 0 {
+                let current = view.attributedText!, caret = min(selected.location, current.length - 1)
+                let paragraph = (current.string as NSString).paragraphRange(for: NSRange(location: caret, length: 0))
+                if selected.location == paragraph.location {
+                    let target = current.attribute(.zerusBlock, at: paragraph.location, effectiveRange: nil) as? String ?? ""
+                    view.typingAttributes = [.font: MarkdownText.font(prefix: target), .foregroundColor: NativeThemeUIKit.text, .zerusBlock: target, .paragraphStyle: MarkdownText.paragraphStyle(prefix: target)]
+                }
+            }
         }
         func apply(_ value: NSAttributedString, selection: NSRange, inverse: NSAttributedString) {
             guard let view else { return }

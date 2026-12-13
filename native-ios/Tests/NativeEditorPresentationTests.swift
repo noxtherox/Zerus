@@ -431,6 +431,54 @@ final class NativeEditorPresentationTests: XCTestCase {
         await session.save(); XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), header + expected + " source")
     }
 
+    @MainActor
+    func testReturnLeavesHeadingsAndBlockStylesCanReplaceThem() async throws {
+        var saved = ""
+        let editor = NativeTextEditor(markdown: "", source: false, onChange: { saved = $0 }, onImage: { _ in }, onLink: { _ in })
+        let owner = editor.makeCoordinator(), view = ZerusTextView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), textContainer: nil)
+        owner.view = view; view.delegate = owner
+        let previous = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: try XCTUnwrap(previous?.windowScene)), controller = UIViewController()
+        window.rootViewController = controller; controller.view.addSubview(view); window.makeKeyAndVisible()
+        defer { view.resignFirstResponder(); window.isHidden = true; previous?.makeKeyAndVisible() }
+        XCTAssertTrue(view.becomeFirstResponder())
+        // Keyboard input asks the delegate first; programmatic insertText does not.
+        func type(_ text: String) {
+            for character in text where owner.textView(view, shouldChangeTextIn: view.selectedRange, replacementText: String(character)) { view.insertText(String(character)) }
+        }
+        func caret(after marker: String) { view.selectedRange = NSRange(location: NSMaxRange((view.text as NSString).range(of: marker)), length: 0) }
+
+        // Typing at the end of a heading, then Return, continues as a paragraph.
+        owner.load("# Title", source: false)
+        caret(after: "Title"); type("\nBody")
+        XCTAssertEqual(saved, "# Title\nBody")
+        XCTAssertFalse(MarkdownText.font().isEqual(MarkdownText.font(prefix: "# ")))
+        XCTAssertEqual(view.attributedText.attribute(.font, at: view.attributedText.length - 1, effectiveRange: nil) as? UIFont, MarkdownText.font())
+
+        // Return in the middle of a note does not leave an empty heading behind.
+        owner.load("# Title\n\nAfter", source: false)
+        caret(after: "Title"); type("\n"); type("Next")
+        XCTAssertEqual(saved, "# Title\nNext\n\nAfter")
+
+        // A list chosen on the new line replaces the heading style.
+        owner.load("# Title", source: false)
+        caret(after: "Title"); type("\n"); owner.block("- "); type("Item")
+        XCTAssertEqual(saved, "# Title\n- Item")
+        owner.load("# Title\n\nAfter", source: false)
+        caret(after: "Title"); type("\n"); owner.block("- "); type("Item")
+        XCTAssertEqual(saved, "# Title\n- Item\n\nAfter")
+
+        // A heading paragraph can be turned into a list or back into text.
+        owner.load("# Title\n\nAfter", source: false)
+        caret(after: "Tit"); owner.block("- ")
+        XCTAssertEqual(saved, "- Title\n\nAfter")
+        owner.load("# Title\n\nAfter", source: false)
+        caret(after: "Tit"); owner.heading()
+        XCTAssertEqual(saved, "Title\n\nAfter")
+        owner.heading()
+        XCTAssertEqual(saved, "## Title\n\nAfter")
+    }
+
     @MainActor private func waitUntil(_ condition: () -> Bool) async {
         let deadline = ContinuousClock.now + .seconds(3)
         while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(30)) }
