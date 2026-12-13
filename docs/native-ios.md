@@ -407,7 +407,11 @@ pin. Adding that delegate to the standalone SwiftUI target would be incorrect.
   totaling up to 50 MB are supported, with images resized to at most 2400 pixels.
 - Portable rich editing for headings, paragraphs, bold, italic, links, lists,
   quotes, nested lists, native checklist buttons, inline vault images, and
-  tappable wiki links. Stable-ID links survive renames; ambiguous links offer a
+  tappable wiki links. Typed Markdown converts in place: `#`, `-`, `1.`, `>` and
+  `[ ]` followed by a space start a block, ```` ``` ```` and Return insert a code
+  block, and a closing `**bold**`, `*italic*`/`_italic_`, `` `code` ``,
+  `~~strike~~` or `[label](url)` becomes formatting (undo restores the literal
+  markers). Stable-ID links survive renames; ambiguous links offer a
   note picker, and missing links offer note creation or trash recovery.
   Fenced code has a native preview and a separate monospaced editor with
   language options; Cancel preserves the original, and prose edits preserve
