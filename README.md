@@ -28,7 +28,7 @@ same vault with a text editor, Git, sync software, or any other Markdown tool.
 
 - **Plain files, real folders** — choose any folder as a vault. A path such as
   `Projects/Active/Zerus.md` appears as a nested type in the sidebar.
-- **Focused Markdown editing** — the MDXEditor/Lexical editor supports headings,
+- **Focused Markdown editing** — the Windows and web editors support headings,
   lists, links, tags, pasted images, keyboard-friendly formatting, and advanced
   GFM tables, including spreadsheet paste and a compact large-table editor.
   Resized column widths survive save and reload through an unobtrusive HTML
@@ -140,9 +140,11 @@ same vault with a text editor, Git, sync software, or any other Markdown tool.
   revision, and deleting the last one asks to move the whole note to Trash.
   Emptying Trash permanently removes deleted revisions and unreferenced revision
   files. Revision data lives in `.zerus/revisions/`, separately from automatic
-  history, and must travel with the vault. Bring external notes and linked files
-  into the vault first; missing local files block revision creation so an
-  incomplete copy is never presented as preserved. Remote web resources remain
+  history, and must travel with the vault. Import standalone Markdown notes
+  before creating revisions. On macOS, click **New revision** in the inspector.
+  For a linked document, **Copy into Vault** saves a snapshot and switches the
+  note to that copy. **Keep Original Location** keeps a live link, so restoring
+  the revision shows the document’s current contents. Remote web resources remain
   links. Browser revisions use browser storage and are subject to its quota.
 - **Work with files outside the vault** — open standalone Markdown notes without
   importing them; when copying or moving one into the vault, bring its local
@@ -171,10 +173,11 @@ same vault with a text editor, Git, sync software, or any other Markdown tool.
   matches, and move between results. PDF previews support selectable text and
   automatic fit-to-width sizing. Search requires a text layer; scanned PDFs need
   OCR from another tool first.
-- **Context-aware AI chat** — use ChatGPT directly on iOS or through Codex on
-  desktop, OpenAI, Anthropic,
-  OpenRouter, or another compatible API. Choose the notes used as context,
-  stream or cancel answers, save answers as notes, and undo supported AI edits.
+- **Context-aware AI chat** — macOS and iOS offer [on-device AI](#on-device-ai-in-the-native-macos-and-ios-apps).
+  The following cloud chat features apply to the Tauri apps. Choose ChatGPT
+  through Codex on desktop, OpenAI, Anthropic, OpenRouter, or a compatible API.
+  Select notes for context, stream or cancel answers, save replies as notes,
+  and undo supported AI edits.
   On desktop, toggle **Use Pi agent** in AI settings to switch between Pi core
   and the current AI SDK engine. AI SDK remains the default; the choice saves
   on that desktop and applies to the next message. Both engines use the same
@@ -217,7 +220,7 @@ same vault with a text editor, Git, sync software, or any other Markdown tool.
 
 ## Platforms
 
-The mobile workspace has bottom navigation for Notes, Tasks, global Search, and
+The mobile web preview has bottom navigation for Notes, Tasks, global Search, and
 AI, with a highlighted New button in the center. Note navigation swipes start
 at the screen edges so tables can scroll horizontally. Sort and filter opens a
 mobile sheet, and a downward-arrow control dismisses the keyboard while editing. In AI
@@ -248,99 +251,13 @@ workflow. Windows users can also install [Zerus from Microsoft Store](https://ap
 `native-ios/`. It uses Apple's TextKit 2 editor and replaces Tauri mobile under
 the existing `com.zerus.notes` identity as **Zerus**. The old vault bookmark is
 reused on upgrade; Files can renew folder access if needed. Preview-app data
-under `com.zerus.notes.native` stays separate; select its vault through Files. The current native migration goal excludes AI and Google Drive
-integration; their existing preview implementations are retained separately from
-the remaining completion criteria. The preview includes native rich editing, formatted HTML/RTFD
-paste with portable images and an adaptive paste sheet that dismisses the active keyboard,
-a visible keyboard-dismiss button in the iOS 27 formatting toolbar,
-stable formatting across newly typed text runs, and table-cell composition,
-local image loading with automatic retries, visible progress and manual retry,
-bounded provider-image reads for vault notes and external project files,
-metadata-aware external image refresh that retains previews, selection and Undo,
-foreground refresh of loaded vault/revision images and a direct Refresh images action,
-reviewed image removal with Undo, native previews, shared-file protection and image Trash restore/deletion,
-code/table/image previews that follow appearance, text size and available width without clearing Undo,
-with table footers that wrap at accessibility text sizes and full-size native
-collection/task choices at accessibility sizes,
-properties/relations with reviewed conversion between ordinary fields and reciprocal links,
-note-link insertion at the cursor or selection with mixed label formatting,
-`@`/`[[` suggestions and an optional shortcut setting,
-native back/forward note navigation with saved open-note/history/reading-position restoration, a note outline with local/cross-note heading jumps, reviewed title/file renaming and moves, revisions with independent file snapshots, reviewed permanent note/revision cleanup,
-automatic history with image recovery, external-edit capture and reviewed vault-wide
-cleanup, foreground file refresh, saved vault switching with bookmark-based folder identity
-and explicit selection between duplicate registrations, per-vault default note folders,
-device date formats, note-link and code-block creation preferences, undoable conversion
-of existing code blocks to literal text, readable Markdown/link excerpts, native collection sorting with
-date/folder/typed-property filters, reviewed bulk pin/archive/property/relation changes
-with durable undo/redo and repeatable change reviews, saved links with editable addresses and folder
-filing, task planning with lists, categories and supporting notes, private task drafts
-that survive closing and restarting, unified search
-across notes/external Markdown/tasks/files/links/conversations, document notes with portable copies,
-original-file connections, frozen backups and Files-based device folder mappings, editable external
-Markdown files with private recovery drafts, explicitly selected project attachments,
-reviewed copy/move into a vault and interrupted-move recovery, read-only external
-references in Ask’s context picker, inline image retries and refreshed local previews
-when Files reports resource changes, without closing the editor, native PDF/Word/HTML
-exports with system previews and direct Save to Files, local AI chat history bound to saved
-vault identities across folder moves and app-container updates, native editors for
-shared vault instructions and editable AI memory, per-vault AI limits and reasoning
-effort with native token estimation and timed cancellation, built-in and custom
-Markdown workflows with native creation/editing and saved per-run instructions,
-ordered AI plans with saved Pending, In progress and Complete states,
-device-private ChatGPT continuation for native runs across app restarts,
-conversations that reopen at the latest reply with an explicit return from older messages,
-dedicated on-device dictation into unsent prompts, Files/Photos attachments with native previews,
-private drafts, PDF/text extraction and actual image inputs, and native
-Ask/Review/Edit body and typed-property tools with explicit scope, native before/after
-review, inherited-schema reads, coordinated edits to configured reciprocal links,
-durable journals, verified receipts and conflict-aware undo. Linked changes wait
-for review when they affect multiple notes, including in Edit mode; every linked
-note must be in the writable context and freshly read. Configure missing relation
-pairs and legacy note identities in the native property editor first.
-Notes use compact spacing, and bulk-selection controls stack at accessibility
-text sizes so their labels stay readable. Bulk actions have larger touch targets,
-and secondary text in Notes, Tasks and Library uses stronger adaptive contrast. The user accepts the current accessibility options for this native-testing goal.
-See the [native iOS guide](docs/native-ios.md) for build,
-installation, storage safeguards, and the remaining feature-parity limitations.
-The [completion review](docs/native-ios-completion-review.md) records current
-acceptance evidence and remaining work. **AI and Google Drive integration work
-are excluded from the native migration goal.** Existing integrations remain.
-
-Signed native preview **0.3.107/1** is installed and launch-verified on
-**iPhone 18 Pro Max**, running iOS 27.2. It includes the new Library/Notes
-navigation, the Notes/Tasks/Ask/Search/New note bottom bar, and collection actions
-grouped in Settings. The existing 483-note workspace reopens after the update.
-It retains the accumulated native folder catalogue,
-reviewed folder rename and recoverable folder Trash/restore, independent custom
-light/dark palettes with 11 presets and saved themes, and Find within vault/external
-notes. Find searches full code/table text, shows contextual results and reveals a
-temporary highlight without editing the note.
-
-The earlier 0.3.106 iPhone 11 verification confirmed that the reported Collapse
-chart legend note renders its heading, bold prose and original image correctly. Find returns 10 legend matches and reveals
-the selected occurrence. Appearance and folder actions are inspected without
-changing phone settings or folders. The original 483-note workspace is restored;
-all backed-up local Documents and private support files remain byte exact, and
-all 59 diagnostic entries are unchanged. The agreed native testing goal is complete,
-with AI/Drive work excluded, current accessibility accepted and the composing-
-keyboard check explicitly deferred. See the completion review for supported limits.
-
-Previous preview105 delivered large-text saved-vault/Recent/details layouts and
-external-file retry/recovery; its physical layout and Quick Look proof remain.
-
-Physical local-file unavailability/retry/return recovery now passes with source
-bytes preserved. Physical prewrite interruption/cold recovery also passes, with
-the QA note restored afterward. Cloud-provider disconnection remains unverified;
-the composing-keyboard check is explicitly deferred. The unfiltered
-four-screen journey completes but its Apple audit still fails with 36 findings, with all findings
-retained. The completion review distinguishes current device proof, local recovery
-checks and remaining limits. Related fixes are batched before device updates;
-repeated typing benchmarks have stopped.
-The previously verified scoped UIKit search-placeholder adjustment is included
-in106. No further accessibility work or new audit accompanies this batch.
-
-The browser preview and existing App Store pipeline continue to use the
-established mobile interface.
+under `com.zerus.notes.native` stays separate. Select its vault through Files.
+The native app includes rich Markdown editing, scrollable tables, file previews,
+note history, tasks, and optional on-device AI. Use Files for cloud storage.
+Direct Google Drive connections and cloud chat are unavailable in the native app.
+See the [native iOS guide](docs/native-ios.md) for setup and storage safeguards
+and the [completion review](docs/native-ios-completion-review.md) for device
+tests and remaining limitations.
 
 ## How the vault works
 
@@ -358,9 +275,9 @@ My Vault/
 ```
 
 Each `.md` file is a note. Zerus derives its type from its containing folders,
-up to eight levels deep. Moving a note to another type moves the file; changing
-the title line renames it in the established interface. The SwiftUI preview
-keeps the current filename during heading edits and offers reviewed Rename note.
+up to eight levels deep. Moving a note to another type moves the file.
+On macOS, leaving a note after editing its title updates the filename if it
+followed the old title or was still named Untitled. Custom filenames stay intact.
 Property values stay in the note's frontmatter, while
 vault-wide property definitions and display metadata live under `.zerus/`.
 
@@ -369,9 +286,9 @@ vault-wide property definitions and display metadata live under `.zerus/`.
 ### Prerequisites
 
 - [Node.js 22.19 or newer](https://nodejs.org/) and [pnpm](https://pnpm.io/)
-- [Rust](https://www.rust-lang.org/tools/install) and the
-  [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for desktop
-  development
+- [Rust](https://www.rust-lang.org/tools/install) for the bundled CLI and Tauri
+- Xcode and XcodeGen for [native macOS development](#native-development-and-packaging)
+- [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for Windows
 
 ### Install and run
 
@@ -381,7 +298,10 @@ pnpm install
 # Browser development mode (uses a virtual vault in localStorage)
 pnpm dev
 
-# Desktop development mode (uses the real filesystem)
+# Native macOS app (prints the path to Zerus.app)
+pnpm macos:native:build
+
+# Tauri desktop development mode (Windows)
 pnpm desktop:dev
 ```
 
@@ -410,7 +330,10 @@ Windows. Its macOS build is retained for recovery as `pnpm macos:tauri:build`
 (tag `tauri-baseline` marks the last Tauri-only state) and is no longer released.
 
 Windows-specific prerequisites and commands are in
-[`docs/WINDOWS.md`](docs/WINDOWS.md). To create a new signed iOS archive and
+[`docs/WINDOWS.md`](docs/WINDOWS.md). The [WinUI 3 app](docs/native-windows.md)
+is in development and is excluded from releases.
+
+To create a new signed iOS archive and
 export its IPA for the SwiftUI iOS app, use `pnpm ios:new-build`; see
 [`docs/testflight-cli.md`](docs/testflight-cli.md) before uploading it.
 `pnpm testflight` uploads the native IPA to the existing Zerus TestFlight app.
@@ -437,7 +360,8 @@ and run the command with the intended next semantic version:
 pnpm release <major.minor.patch>
 ```
 
-The release command verifies the build and tests, keeps the Tauri, Rust and
+The release command checks the Tauri updater signing key, verifies the web
+build and tests, keeps the Tauri, Rust and
 native macOS versions in sync (advancing the native macOS build number), commits
 the version bump, creates the matching version tag, and pushes both atomically.
 GitHub Actions then builds the unsigned Windows NSIS EXE and attaches it to the
@@ -460,8 +384,8 @@ explicitly requested release operations documented in
 
 The Sparkle private key lives only in the `zerus-native` Keychain account; back it
 up, because losing it prevents installed Macs from accepting future updates. The
-Tauri updater key at `~/.tauri/zerus-updater.key` remains only for the retained
-Tauri build.
+release command also needs the Tauri updater key at `~/.tauri/zerus-updater.key`
+or the equivalent signing environment variables.
 
 ## Native macOS app
 
@@ -480,9 +404,9 @@ Current implementation and acceptance evidence are in
 The native app currently includes:
 
 - **Workspace and navigation:** a fully hideable folders sidebar; persistent
-  note, folder and global-view tabs; pins, back/forward, separate windows,
-  compact layouts and interface zoom. Sidebar shortcuts can be hidden and
-  restored from Settings. Tabs stay within content panes and never
+  note, folder and global-view tabs, pins, separate windows,
+  compact layouts and interface zoom. Back and Forward reuse the current tab.
+  Sidebar shortcuts can be hidden and restored from Settings. Tabs stay within content panes and never
   span above the sidebar. Gallery, Kanban, Table and Calendar show
   either the collection or the opened note. List retains its adjacent editor.
 - **Editing:** AppKit rich text and literal Source mode, inline formatting,
@@ -494,7 +418,8 @@ The native app currently includes:
   list-owned headings, quotes, code and tables edit natively when their
   ownership maps to the native representation; unsupported containers and HTML
   retain editable Source mode.
-  A body starting after its empty list marker still edits as one native item.
+  New notes show an editable **Untitled** placeholder. Bullets sit inside
+  the text column, and blank lines between paragraphs appear as spacing.
   Unchanged syntax and UTF-8 BOM/line endings are preserved. Title-based
   filenames follow edited titles when you leave a note; custom filenames are kept. The code-block
   creation setting does not prevent editing existing blocks.
@@ -503,8 +428,9 @@ The native app currently includes:
   cells with row/column insertion, removal and movement, alignment and width
   controls, spreadsheet paste, shared address/local-file image insertion,
   description/title/size controls, image edit/expand/removal, portable pasted
-  assets and reviewed image management. Visible HTTP(S) images load in the
-  editor with a Reload action; Source does not fetch them. External insertion
+  assets and reviewed image management. Right-click a standalone image and
+  choose **Copy image** to paste it into another app. Visible HTTP(S) images
+  load in the editor with a Reload action. Source does not fetch them. External insertion
   copies local assets into the chosen project folder. Sized HTML image references
   carry their local assets through native cross-vault clipboard transfer while
   preserving dimensions and other attributes. Covers use bounded local
@@ -516,9 +442,11 @@ The native app currently includes:
   List/Gallery/Kanban/Table/Calendar layouts, filters (including empty,
   checkbox, numeric and relative-date conditions) and named views. Automatic
   history labels paired relation changes, and relation removals can be undone.
-  The new-note sheet has a collapsible folder tree with keyboard navigation. Folder
-  ordering, keep-open state and default new-note destinations are device-local
-  per vault; Tabler/emoji icons and properties-pane layout use shared metadata.
+  The new-note sheet has a collapsible folder tree with keyboard navigation.
+  **Settings → New notes** sets the default folder for All Notes and other
+  views without a selected folder. macOS and iOS share this choice through
+  `.zerus/note-defaults.json`. New notes in a selected folder stay there.
+  Folder order and keep-open state remain local to each device.
 - **Tasks:** lists/categories, planning and filters, supporting-note links,
   numeric date preferences with ISO storage, and private task-draft recovery,
   export, reload and save-as-new. Failed saves keep the draft available.
@@ -612,24 +540,26 @@ see [native update artifact preparation](docs/native-macos.md#preparing-native-u
 
 ## Architecture
 
-The project is built with React 19, TypeScript, MDXEditor and Lexical, Tailwind
-CSS, shadcn/ui, and Tauri 2. The native Rust layer provides filesystem
-integration, desktop file opening, secure AI credentials, CLI support, and
-native packaging.
+The macOS and iOS apps use SwiftUI and shared Swift packages. The shipping
+Windows app uses Tauri 2, React 19, TypeScript, MDXEditor and Lexical. Rust
+provides the desktop CLI and the Tauri filesystem integration.
 
 ```text
+native-macos/         production SwiftUI macOS app, resources, and tests
+native-windows/       experimental WinUI 3 app
 src/                  React application and browser vault
 src/components/       editor, notes, AI chat, and shared UI
 src/lib/              Markdown, filtering, properties, links, and vault helpers
 src/store/            note, vault, and task state
 src-tauri/            Tauri desktop/mobile runtime, permissions, and packaging
 native-ios/           production SwiftUI iOS app, resources, and tests
-packages/apple/       shared iOS services and ChatGPT protocol packages
+packages/apple/       shared Apple services, Markdown, and local AI packages
 ```
 
 ## AI and privacy
 
-AI chat is optional. Your Markdown vault and conversation history remain local,
+AI chat is optional. The following cloud provider details apply to Tauri.
+Your Markdown vault and conversation history remain local,
 but when you send a cloud AI request, Zerus sends the selected note excerpts,
 folder context, uploaded images and document text, conversation history, and prompt needed to answer it to the
 provider you selected. Review that provider's privacy and billing terms before
@@ -638,7 +568,7 @@ using it.
 Direct-provider API keys are stored in the device's secure credential store
 when supported, never in the vault or browser storage. The ChatGPT through Codex
 option on desktop delegates browser sign-in and credentials to the installed
-Codex app-server. On iOS, **Chat model → ChatGPT** connects an eligible account
+Codex app-server. On legacy Tauri iOS, **Chat model → ChatGPT** connects an eligible account
 directly, keeps its renewable credentials in device-only Keychain storage, and
 uses the account's model catalog and shared plan allowance. Saved account
 selection, reconnection, sign-out and usage controls are included; see
@@ -686,7 +616,7 @@ both notes with a shared, conflict-checked undo transaction. Upgrade older CLI
 installations before changing tasks or relations. Deliberate revision management
 and relation-schema configuration remain in the app.
 CLI **0.3.1** and skill **4** preserve native BOM-prefixed metadata/body, support
-reserved scalar comments and ignore nested foreign metadata keys. The native preview
+reserved scalar comments and ignore nested foreign metadata keys. The native Mac app
 includes reviewed CLI vault registration and note preparation.
 See [`docs/CLI.md`](docs/CLI.md) for commands and automation guidance.
 
