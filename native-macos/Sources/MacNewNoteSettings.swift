@@ -227,7 +227,7 @@ struct MacNewNoteSheet: View {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         creating = true
         Task {
-            let created = await workspace.createNote(title: name.isEmpty ? "Untitled" : name, folder: folder)
+            let created = await workspace.createNote(title: name.isEmpty ? nil : name, folder: folder)
             creating = false
             if created != nil { dismiss() }
         }

@@ -5317,6 +5317,21 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
         baselineOffset.pointee = min(baselineOffset.pointee, height)
         return true
     }
+    /// Keep the hint out of the text storage, selection, clipboard and undo history.
+    private func drawTitlePlaceholder(_ dirtyRect: NSRect) {
+        guard isRichText, let text = textStorage, text.length > 0,
+              (text.string as NSString).character(at: 0) == 10,
+              text.attribute(.macBlock, at: 0, effectiveRange: nil) as? String == "# ",
+              let font = text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
+              let color = text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
+              let manager = layoutManager else { return }
+        let line = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+            .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+        guard line.intersects(dirtyRect) else { return }
+        // The newline's baseline includes paragraph spacing. Draw at the line's top.
+        let point = NSPoint(x: line.minX + manager.location(forGlyphAt: 0).x, y: line.minY)
+        ("Untitled" as NSString).draw(at: point, withAttributes: [.font: font, .foregroundColor: color.withAlphaComponent(0.45)])
+    }
     private func drawListBullets(_ dirtyRect: NSRect) {
         guard isRichText, let manager = layoutManager, let container = textContainer else { return }
         let rich = attributedString(), raw = rich.string as NSString
@@ -5416,6 +5431,7 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
         backgroundColor.setFill(); dirtyRect.fill()
         drawCodeBlocks(dirtyRect)
         super.draw(dirtyRect)
+        drawTitlePlaceholder(dirtyRect)
         drawListBullets(dirtyRect)
         guard let rect = imageDrag?.preview ?? selectedImageRect(), rect.width > 0, rect.height > 0 else { return }
         NSColor.controlAccentColor.setStroke(); let outline = NSBezierPath(rect: rect); outline.lineWidth = 1.5; outline.stroke()
