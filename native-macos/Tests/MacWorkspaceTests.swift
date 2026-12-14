@@ -1298,6 +1298,48 @@ final class MacWorkspaceTests: XCTestCase {
             }
         }
     }
+    func testRemovingAttachmentTrashesUnsharedFileAndUndoRestoresBoth() async throws {
+        let body = "Text.\n\n![shot](assets/shot.png)\n\nMore.\n"
+        try await withVault(["Work/A.md": note("a", title: "A", body: body), "Work/B.md": note("b", title: "B")]) { root, store in
+            let bytes = Data([1, 2, 3, 4])
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("assets"), withIntermediateDirectories: true)
+            try bytes.write(to: root.appendingPathComponent("assets/shot.png"))
+            await store.openNote("Work/A.md")
+            XCTAssertEqual(store.currentResources, ["assets/shot.png"])
+            let removal = try XCTUnwrap(await store.prepareAttachmentRemoval("assets/shot.png"))
+            XCTAssertEqual(removal.filePath, "assets/shot.png")
+            XCTAssertTrue(removal.sharedWith.isEmpty)
+            XCTAssertTrue(removal.image)
+            await store.commitAttachmentRemoval(removal)
+            XCTAssertNil(store.issue)
+            let saved = try String(contentsOf: root.appendingPathComponent("Work/A.md"), encoding: .utf8)
+            XCTAssertEqual(saved, self.note("a", title: "A", body: "Text.\n\nMore.\n"))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("assets/shot.png").path))
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(".trash/assets/shot.png")), bytes)
+            XCTAssertTrue(store.currentResources.isEmpty)
+            XCTAssertNotNil(store.attachmentUndo)
+            await store.undoAttachmentRemoval()
+            XCTAssertNil(store.issue)
+            XCTAssertNil(store.attachmentUndo)
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Work/A.md"), encoding: .utf8), self.note("a", title: "A", body: body))
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("assets/shot.png")), bytes)
+            XCTAssertEqual(store.currentResources, ["assets/shot.png"])
+        }
+    }
+    func testRemovingSharedAttachmentKeepsTheFile() async throws {
+        let body = "![shot](assets/shot.png)\n"
+        try await withVault(["Work/A.md": note("a", title: "A", body: body), "Work/B.md": note("b", title: "B", body: "See [it](../assets/shot.png).\n")]) { root, store in
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("assets"), withIntermediateDirectories: true)
+            try Data([9]).write(to: root.appendingPathComponent("assets/shot.png"))
+            await store.openNote("Work/A.md")
+            let removal = try XCTUnwrap(await store.prepareAttachmentRemoval("assets/shot.png"))
+            XCTAssertEqual(removal.sharedWith, ["B"])
+            await store.commitAttachmentRemoval(removal)
+            XCTAssertNil(store.issue)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("assets/shot.png").path))
+            XCTAssertFalse(try String(contentsOf: root.appendingPathComponent("Work/A.md"), encoding: .utf8).contains("shot.png"))
+        }
+    }
     func testBacklinksRecognizeStyledIdentityAndIgnoreCodePrefixesAndAmbiguousTitles() async throws {
         let source = note("source", title: "Source") + "\n[**Project** plan](#zerus-note:zerus%3Atarget%7CProject%20plan)\n"
         try await withVault([

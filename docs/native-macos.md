@@ -10447,3 +10447,26 @@ private QA evidence, not another user preview or published release.
 
 Evidence: `artifacts/native-macos/features492/verification.json`,
 `package-receipt.json`, `install.json`, and `package.log`.
+
+## Inspector polish — section menus, version history and attachment removal
+
+Section actions move into each header's ⋯ menu, above Move up / Move down:
+Properties → Add property…; Version history → Save revision, Open version
+history…; Relations → Add relation…; Attachments → Add file…, Images…. Right-
+clicking a header opens the same menu. The ⋯ stays visible at reduced opacity;
+the separate drag handle is gone and sections still reorder by dragging their
+title. Section and relation-group counts are removed.
+
+Revisions is renamed **Version history**. It shows the newest four entries of
+saved revisions (ringed dots, the current one filled with a Current badge) and
+automatic snapshots (small dots) on one timeline, always including the current
+revision. Rows open that version in the browser, which is now titled Version
+history with Revisions / Automatic snapshots tabs. Each relation group keeps a
++ to link another note; Backlinks are no longer listed in the inspector.
+
+Attachments collapse to five files with Show all. Hovering a file shows a
+remove button; its context menu offers Open, Show in Finder and Remove
+attachment…. Removing deletes every Markdown, reference or HTML link to that
+file from the note (lines left blank are dropped), moves the file to
+`.trash/<path>` unless another note still links it, and offers Undo, which puts
+the file back at its original path and restores the note's exact text.

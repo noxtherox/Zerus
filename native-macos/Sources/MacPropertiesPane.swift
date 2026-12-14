@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 enum MacPaneSection: String, CaseIterable, Identifiable, Sendable {
     case properties, revisions, relations, outline, attachments
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
+    var title: String { self == .revisions ? "Version history" : rawValue.capitalized }
 }
 struct MacPaneLayout: Equatable, Sendable {
     var order = MacPaneSection.allCases
@@ -103,12 +103,20 @@ extension MacWorkspace {
 }
 
 private let macPaneDragType = "com.zerus.notes.properties-pane-section"
+/// One section action, listed above Move up / Move down in the header menu.
+struct MacPaneAction: Identifiable {
+    let title: String
+    var disabled = false
+    let action: () -> Void
+    var id: String { title }
+}
+
 struct MacPaneHeader: View {
     @Bindable var workspace: MacWorkspace
     let section: MacPaneSection
-    /// Revisions header: a one-click "New revision" button takes the drag
-    /// handle's place. The title itself still drags to reorder.
-    var newRevision: (() -> Void)? = nil
+    /// The section's own commands (Add property…, Save revision, …). They live
+    /// in the ⋯ menu and the header's context menu, not as body rows.
+    var actions: [MacPaneAction] = []
     @State private var hovering = false
     private var disabled: Bool { workspace.paneLayoutSaving || !workspace.paneLayoutReady || workspace.busy || workspace.preparingToClose }
     var body: some View {
@@ -123,23 +131,23 @@ struct MacPaneHeader: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(disabled)
                 .accessibilityLabel((collapsed ? "Expand " : "Collapse ") + section.title)
+                .help("Click to collapse or expand. Drag to reorder.")
                 .onDrag(dragProvider)
-            if let newRevision {
-                Button(action: newRevision) { Image(systemName: "plus").macFont(.system(size: 11, weight: .semibold)).frame(width: 18, height: 18).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).disabled(workspace.busy || workspace.preparingToClose).help("New revision").accessibilityLabel("New revision")
-            }
-            Group {
-                if newRevision == nil {
-                    Image(systemName: "line.3.horizontal").macFont(.system(size: 10)).help("Drag to reorder " + section.title).onDrag(dragProvider)
-                }
-                Menu {
-                    Button("Move up") { apply(.step(section, -1), origin: origin) }.disabled(workspace.paneLayout.order.first == section)
-                    Button("Move down") { apply(.step(section, 1), origin: origin) }.disabled(workspace.paneLayout.order.last == section)
-                } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(disabled).accessibilityLabel(section.title + " section options")
-            }.opacity(hovering ? 1 : 0)
+            // Always present, faint until hovered, so section actions stay findable.
+            Menu { menuItems(origin: origin) } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .opacity(hovering ? 1 : 0.45)
+                .help(section.title + " actions").accessibilityLabel(section.title + " section options")
         }.foregroundStyle(.secondary).padding(.horizontal, 6).frame(height: 24)
             .contentShape(Rectangle()).onHover { hovering = $0 }
+            .contextMenu { menuItems(origin: origin) }
             .onDrop(of: [macPaneDragType], delegate: MacPaneDrop(workspace: workspace, target: section, origin: origin))
+    }
+    @ViewBuilder private func menuItems(origin: UUID) -> some View {
+        ForEach(actions) { item in Button(item.title, action: item.action).disabled(item.disabled) }
+        if !actions.isEmpty { Divider() }
+        Button("Move up") { apply(.step(section, -1), origin: origin) }.disabled(disabled || workspace.paneLayout.order.first == section)
+        Button("Move down") { apply(.step(section, 1), origin: origin) }.disabled(disabled || workspace.paneLayout.order.last == section)
     }
     private func dragProvider() -> NSItemProvider {
         let provider = NSItemProvider()

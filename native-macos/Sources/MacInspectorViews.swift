@@ -149,26 +149,6 @@ struct MacInspectorFlow: Layout {
     }
 }
 
-/// Quiet text-with-icon action used at the end of a section ("Add property").
-struct MacInspectorAction: View {
-    let title: String
-    let icon: String
-    let action: () -> Void
-    @State private var hovering = false
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon).macFont(.system(size: 11, weight: .medium)).frame(width: MacInspectorMetrics.iconWidth)
-                Text(title)
-                Spacer(minLength: 0)
-            }.macFont(.system(size: 12.5)).padding(.horizontal, 6).frame(minHeight: MacInspectorMetrics.rowHeight)
-                .foregroundStyle(hovering ? .primary : .secondary)
-                .background(hovering ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: MacInspectorMetrics.rowRadius))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).onHover { hovering = $0 }
-    }
-}
-
 /// A linked note in Relations: title, optional folder, hover-revealed remove.
 struct MacInspectorNoteLink: View {
     @Environment(\.macTheme) private var theme
@@ -229,6 +209,7 @@ private struct MacInspectorRemoveButton: View {
 /// Shown after a relation is removed; Undo relinks both notes together.
 struct MacRelationUndoBanner: View {
     let text: String
+    var undoHelp = "Link this note again on both sides"
     let disabled: Bool
     let undo: () -> Void
     let dismiss: () -> Void
@@ -238,7 +219,7 @@ struct MacRelationUndoBanner: View {
             Text(text).macFont(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
             Spacer(minLength: 4)
             Button("Undo", action: undo).buttonStyle(.plain).macFont(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor)
-                .disabled(disabled).help("Link this note again on both sides")
+                .disabled(disabled).help(undoHelp)
             Button(action: dismiss) { Image(systemName: "xmark").macFont(.system(size: 9.5, weight: .semibold)).frame(width: 16, height: 16).contentShape(Rectangle()) }
                 .buttonStyle(.plain).foregroundStyle(.tertiary).help("Dismiss").accessibilityLabel("Dismiss")
         }
@@ -275,79 +256,156 @@ enum MacRelationRows {
 /// "+N more" / "Show less" toggle under a collapsed relation group.
 struct MacInspectorShowMoreButton: View {
     let hidden: Int
+    var help = ""
     let toggle: () -> Void
     @State private var hovering = false
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: 4) {
                 Image(systemName: hidden > 0 ? "chevron.down" : "chevron.up").macFont(.system(size: 9.5, weight: .semibold))
-                Text(hidden > 0 ? "+\(hidden) more" : "Show less").macFont(.system(size: 12, weight: .medium))
+                Text(hidden > 0 ? "Show all" : "Show less").macFont(.system(size: 12, weight: .medium))
                 Spacer(minLength: 0)
             }
             .foregroundStyle(hovering ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
             .padding(.horizontal, 8).padding(.vertical, 5)
             .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { hovering = $0 }
-            .help(hidden > 0 ? "Show all linked notes" : "Show only the newest linked notes")
+            .help(help)
     }
 }
 
-/// Group heading inside Relations: name, count and an edit/add control.
+/// Group heading inside Relations: name and a + that links another note.
 struct MacInspectorGroupHeader: View {
     let title: String
-    let count: Int
     var icon = "arrow.triangle.branch"
-    var edit: (() -> Void)?
+    var add: (() -> Void)?
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: icon).macFont(.system(size: 10.5))
             Text(title).fontWeight(.semibold)
-            if count > 0 { Text(String(count)).monospacedDigit().foregroundStyle(.tertiary) }
             Spacer(minLength: 0)
-            if let edit {
-                Button(action: edit) { Image(systemName: "plus").macFont(.system(size: 11, weight: .medium)).frame(width: 18, height: 18).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Edit " + title).accessibilityLabel("Edit " + title)
+            if let add {
+                Button(action: add) { Image(systemName: "plus").macFont(.system(size: 11, weight: .medium)).frame(width: 18, height: 18).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Link a note to " + title).accessibilityLabel("Link a note to " + title)
             }
         }.macFont(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.top, 4)
     }
 }
 
-/// Revisions summary card: current version with its timestamp and the two
-/// recovery entry points.
-struct MacInspectorRevisionCard: View {
-    let current: NativeNoteRevision?
-    let count: Int
-    let browse: () -> Void
-    let history: () -> Void
+/// One row of the inspector's version history: a saved revision or an
+/// automatic snapshot.
+struct MacVersionEntry: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let date: Date?
+    let revision: Bool
+    let current: Bool
+}
+
+enum MacVersionTimeline {
+    static let defaultLimit = 4
+    /// Revisions and snapshots merged newest first. The current revision is
+    /// always included, even when newer snapshots would push it out.
+    static func entries(revisions: [NativeNoteRevision], currentID: String?, snapshots: [NativeHistoryVersion], limit: Int = defaultLimit) -> [MacVersionEntry] {
+        let saved = revisions.filter { $0.deletedAt == nil }.map {
+            MacVersionEntry(id: $0.id, title: "Revision \($0.number)", date: $0.date, revision: true, current: $0.id == currentID)
+        }
+        let automatic = snapshots.map {
+            MacVersionEntry(id: $0.id, title: $0.label.flatMap { $0.isEmpty ? nil : $0 } ?? "Snapshot", date: NativeRevisionIndex.date($0.timestamp), revision: false, current: false)
+        }
+        let all = (saved + automatic).enumerated().sorted { a, b in
+            switch (a.element.date, b.element.date) {
+            case let (l?, r?) where l != r: return l > r
+            case (.some, nil): return true
+            case (nil, .some): return false
+            default: return a.offset < b.offset
+            }
+        }.map(\.element)
+        var shown = Array(all.prefix(limit))
+        if let current = all.first(where: \.current), !shown.contains(current) { shown[shown.count - 1] = current }
+        return shown
+    }
+    static func dateText(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(date, inSameDayAs: now) { return "Today, " + time }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday, " + time }
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        let day = sameYear ? date.formatted(.dateTime.day().month(.abbreviated)) : date.formatted(.dateTime.day().month(.abbreviated).year())
+        return day + ", " + time
+    }
+}
+
+/// Version history: revisions (ringed, the current one filled) and automatic
+/// snapshots (small dots) on one line, newest first.
+struct MacInspectorVersionTimeline: View {
+    let entries: [MacVersionEntry]
+    let open: (MacVersionEntry) -> Void
+    let showAll: () -> Void
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button(action: browse) {
-                HStack(spacing: 8) {
-                    Image(systemName: "clock.arrow.circlepath").macFont(.system(size: 13)).foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 6) {
-                            Text(current.map { "Revision \($0.number)" } ?? "No revisions yet").macFont(.system(size: 12.5, weight: .medium))
-                            if current != nil { Text("Current").macFont(.system(size: 10.5, weight: .semibold)).padding(.horizontal, 5).padding(.vertical, 1).background(Color.green.opacity(0.18), in: Capsule()).foregroundStyle(.green) }
+        VStack(alignment: .leading, spacing: 0) {
+            if entries.isEmpty {
+                Text("No versions yet").macFont(.system(size: 12)).foregroundStyle(.tertiary).padding(.horizontal, 6).padding(.vertical, 3)
+            } else {
+                VStack(spacing: 0) { ForEach(entries) { entry in MacInspectorVersionRow(entry: entry) { open(entry) } } }
+                    .background(alignment: .leading) {
+                        // The line joining the dots, from the first row's centre to the last.
+                        if entries.count > 1 {
+                            Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1)
+                                .padding(.vertical, MacInspectorMetrics.rowHeight / 2)
+                                .padding(.leading, 6 + MacInspectorMetrics.iconWidth / 2 - 0.5)
                         }
-                        if let date = current?.date { Text(date.formatted(date: .abbreviated, time: .shortened)).macFont(.system(size: 11)).foregroundStyle(.tertiary) }
                     }
+            }
+            Button(action: showAll) {
+                HStack(spacing: 4) {
+                    Text("Show all versions").macFont(.system(size: 12, weight: .medium))
+                    Image(systemName: "chevron.right").macFont(.system(size: 9, weight: .semibold))
                     Spacer(minLength: 0)
-                    if count > 1 { Text("\(count)").macFont(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary) }
-                    Image(systemName: "chevron.right").macFont(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 9).padding(.vertical, 7)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.07)))
-                .contentShape(Rectangle())
-            }.buttonStyle(.plain).help("Browse revisions")
-            MacInspectorAction(title: "Automatic history", icon: "clock", action: history)
+                }.foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 5).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("Open revisions and automatic snapshots")
         }
     }
 }
 
-/// Attachment row: file glyph by extension and its name.
+private struct MacInspectorVersionRow: View {
+    let entry: MacVersionEntry
+    let open: () -> Void
+    @Environment(\.macTheme) private var theme
+    @State private var hovering = false
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 6) {
+                dot.frame(width: MacInspectorMetrics.iconWidth)
+                Text(entry.title).foregroundStyle(entry.revision ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)).lineLimit(1)
+                if entry.current {
+                    Text("Current").macFont(.system(size: 10.5, weight: .semibold)).padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.green.opacity(0.18), in: Capsule()).foregroundStyle(.green)
+                }
+                Spacer(minLength: 4)
+                if let date = entry.date { Text(MacVersionTimeline.dateText(date)).macFont(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary).lineLimit(1) }
+            }.macFont(.system(size: 12.5)).padding(.horizontal, 6).frame(minHeight: MacInspectorMetrics.rowHeight)
+                .background(hovering ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: MacInspectorMetrics.rowRadius))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).onHover { hovering = $0 }
+            .help(entry.revision ? "Open " + entry.title : "Open this automatic snapshot")
+    }
+    @ViewBuilder private var dot: some View {
+        if entry.revision {
+            Circle().strokeBorder(entry.current ? Color.accentColor : Color.secondary, lineWidth: 2)
+                .background(Circle().fill(entry.current ? Color.accentColor : theme.color(.surface)))
+                .frame(width: 11, height: 11)
+        } else {
+            Circle().fill(Color.secondary.opacity(0.7)).background(Circle().fill(theme.color(.surface)).padding(-2)).frame(width: 7, height: 7)
+        }
+    }
+}
+
+/// Attachment row: file glyph by extension and its name. Hover shows a
+/// remove button; the context menu opens, reveals or removes the file.
 struct MacInspectorFileRow: View {
     let name: String
+    var reveal: (() -> Void)?
+    var remove: (() -> Void)?
     let open: () -> Void
     @State private var hovering = false
     private var icon: String {
@@ -366,10 +424,21 @@ struct MacInspectorFileRow: View {
                 Image(systemName: icon).macFont(.system(size: 11)).foregroundStyle(.secondary).frame(width: MacInspectorMetrics.iconWidth)
                 Text(name).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
+                // Reserve the remove button's width so names do not reflow on hover.
+                if remove != nil { Color.clear.frame(width: 20, height: 1) }
             }.macFont(.system(size: 12.5)).padding(.horizontal, 6).frame(minHeight: MacInspectorMetrics.rowHeight)
                 .background(hovering ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: MacInspectorMetrics.rowRadius))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).onHover { hovering = $0 }.help(name)
+        }.buttonStyle(.plain).help(name)
+        .overlay(alignment: .trailing) {
+            if let remove, hovering { MacInspectorRemoveButton(help: "Remove attachment", action: remove).padding(.trailing, 3) }
+        }
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Open", action: open)
+            if let reveal { Button("Show in Finder", action: reveal) }
+            if let remove { Divider(); Button("Remove attachment…", action: remove) }
+        }
     }
 }
 

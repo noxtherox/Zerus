@@ -93,6 +93,7 @@ final class MacWorkspace {
         if let previous = oldValue, previous != selection { scheduleTitleFileSync(previous) }
         // Undo is offered only on the note the relation was removed from.
         if relationUndo != nil, relationUndo?.sourcePath != selection { relationUndo = nil }
+        if attachmentUndo != nil, attachmentUndo?.notePath != selection { attachmentUndo = nil }
     } }
     /// Title each note had when last opened, used to tell whether its file
     /// name still follows the title (see `MacTitleFileSync`).
@@ -172,6 +173,8 @@ final class MacWorkspace {
     var moveConflict: NativeMoveConflict?
     /// The last relation removal on the selected note, which can be undone on both sides.
     var relationUndo: MacRelationUndo?
+    /// The last attachment removal on the selected note, which can be undone.
+    var attachmentUndo: MacAttachmentUndo?
     var saveStatus: String {
         get { draftState.saveStatus }
         set { if draftState.saveStatus != newValue { draftState.saveStatus = newValue } }
