@@ -2733,7 +2733,7 @@ final class MacDocumentTests: XCTestCase {
                     guard child.location != NSNotFound, tail.location != NSNotFound,
                           let childStyle = view.attributedString().attribute(.paragraphStyle, at: child.location, effectiveRange: nil) as? NSParagraphStyle,
                           let tailStyle = view.attributedString().attribute(.paragraphStyle, at: tail.location, effectiveRange: nil) as? NSParagraphStyle else { XCTFail("Missing transferred quoted content"); return }
-                    XCTAssertEqual(childStyle.firstLineHeadIndent, tailStyle.firstLineHeadIndent, accuracy: 0.01,
+                    XCTAssertEqual(childStyle.firstLineHeadIndent, tailStyle.firstLineHeadIndent + MacBlockPrefix.listInset, accuracy: 0.01,
                                    "Selected Return must align the child with text in its new containing quote")
                 }
                 if first == "Parent", last == "Tail" {
@@ -2911,7 +2911,7 @@ final class MacDocumentTests: XCTestCase {
                   let childStyle = view.attributedString().attribute(.paragraphStyle, at: child.location, effectiveRange: nil) as? NSParagraphStyle else {
                 XCTFail("Missing rendered quote/list paragraphs"); return
             }
-            XCTAssertEqual(childStyle.firstLineHeadIndent, quoteStyle.firstLineHeadIndent + (extraQuote ? 18 : 0), accuracy: 0.01,
+            XCTAssertEqual(childStyle.firstLineHeadIndent, quoteStyle.firstLineHeadIndent + (extraQuote ? 18 : 0) + MacBlockPrefix.listInset, accuracy: 0.01,
                            "The child marker aligns with text in its containing quote")
             if grandchild {
                 let nested = text.range(of: "Grandchild")
@@ -3672,7 +3672,7 @@ final class MacDocumentTests: XCTestCase {
                     guard quote.location != NSNotFound, child.location != NSNotFound,
                           let quoteStyle = view.attributedString().attribute(.paragraphStyle, at: quote.location, effectiveRange: nil) as? NSParagraphStyle,
                           let childStyle = view.attributedString().attribute(.paragraphStyle, at: child.location, effectiveRange: nil) as? NSParagraphStyle else { XCTFail("Missing quoted descendants after Return"); return }
-                    XCTAssertEqual(childStyle.firstLineHeadIndent, quoteStyle.firstLineHeadIndent, accuracy: 0.01,
+                    XCTAssertEqual(childStyle.firstLineHeadIndent, quoteStyle.firstLineHeadIndent + MacBlockPrefix.listInset, accuracy: 0.01,
                                    "A transferred child marker must align with its containing quote")
                 }
             }
@@ -3956,7 +3956,7 @@ final class MacDocumentTests: XCTestCase {
                     guard quote.location != NSNotFound, leaf.location != NSNotFound,
                           let quoteStyle = view.attributedString().attribute(.paragraphStyle, at: quote.location, effectiveRange: nil) as? NSParagraphStyle,
                           let leafStyle = view.attributedString().attribute(.paragraphStyle, at: leaf.location, effectiveRange: nil) as? NSParagraphStyle else { XCTFail("Missing moved quote/list paragraphs"); return }
-                    XCTAssertEqual(leafStyle.firstLineHeadIndent, quoteStyle.headIndent, accuracy: 0.01,
+                    XCTAssertEqual(leafStyle.firstLineHeadIndent, quoteStyle.headIndent + MacBlockPrefix.listInset, accuracy: 0.01,
                                    "Moving a whole item must keep a child marker aligned with its quote text")
                 }
                 XCTAssertEqual((view.string as NSString).substring(with: view.selectedRange()), selected)
