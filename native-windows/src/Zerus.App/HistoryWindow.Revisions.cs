@@ -1,9 +1,77 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Zerus.App.Links;
 using Zerus.Core;
 using Zerus.Core.History;
+using Zerus.Core.Links.Files;
 
 namespace Zerus.App;
+
+/// <summary>The person's answer when a revision meets a document linked from
+/// outside the vault (<c>NativeRevisionExternalChoice</c>).</summary>
+internal enum RevisionExternalChoice
+{
+    KeepOriginal,
+    CopyIntoVault,
+}
+
+/// <summary>Shared external-file prompt and reader for deliberate revisions
+/// (<c>macRevisionExternalDialog</c> / <c>revisionExternalPolicy</c>).</summary>
+internal static class RevisionExternalPrompt
+{
+    public static async Task<RevisionExternalChoice?> ChooseAsync(XamlRoot xamlRoot, string fileName, ElementTheme theme)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = xamlRoot,
+            Title = $"“{fileName}” is outside the vault",
+            Content = new TextBlock
+            {
+                Text = "Copy into Vault saves a snapshot of the file with the revision, and this note uses the vault copy from now on.\n\nKeep Original Location leaves the file where it is. Revisions link to it, so restoring one shows the file as it is then, not as it was.",
+                TextWrapping = TextWrapping.Wrap,
+            },
+            PrimaryButtonText = "Copy into Vault",
+            SecondaryButtonText = "Keep Original Location",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = theme,
+        };
+        return await dialog.ShowAsync() switch
+        {
+            ContentDialogResult.Primary => RevisionExternalChoice.CopyIntoVault,
+            ContentDialogResult.Secondary => RevisionExternalChoice.KeepOriginal,
+            _ => null,
+        };
+    }
+
+    public static RevisionExternalFiles ResolvePolicy(string root, string content, RevisionExternalChoice? choice)
+    {
+        switch (choice)
+        {
+            case null:
+                return RevisionExternalFiles.Ask;
+            case RevisionExternalChoice.KeepOriginal:
+                return RevisionExternalFiles.KeepOriginal;
+            case RevisionExternalChoice.CopyIntoVault:
+            {
+                var hub = FileHub.From(content);
+                if (hub is null || hub.Kind == FileHubKind.Vault) return RevisionExternalFiles.Ask;
+                try
+                {
+                    var mappings = new FileMappings(LinkUi.DeviceDirectory, root);
+                    var resolved = mappings.Resolve(hub);
+                    return RevisionExternalFiles.Copy(File.ReadAllBytes(resolved));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
+                {
+                    throw new NoteOperationException($"Cannot read “{hub.Name}” to copy it into the vault. Locate the original or keep its original location. ({error.Message})");
+                }
+            }
+            default:
+                return RevisionExternalFiles.Ask;
+        }
+    }
+}
 
 /// <summary>
 /// Deliberate revision actions (macOS MacRecoveryView): New revision…, Make
@@ -104,7 +172,7 @@ internal sealed partial class HistoryWindow
         }
     }
 
-    private async Task ReviewRevisionAsync(RevisionAction action)
+    private async Task ReviewRevisionAsync(RevisionAction action, RevisionExternalChoice? external = null)
     {
         RevisionPlan plan;
         try
@@ -118,8 +186,18 @@ internal sealed partial class HistoryWindow
                 {
                     throw new NoteOperationException("The note changed on disk or has unsaved edits. Close Version History, let the note save or reload, then try again.");
                 }
-                return RevisionEditing.Prepare(snapshot, action);
+                var policy = RevisionExternalPrompt.ResolvePolicy(_root, snapshot.Content, external);
+                return RevisionEditing.Prepare(snapshot, action, policy);
             });
+        }
+        catch (RevisionExternalFileChoiceException choice) when (external is null && Content?.XamlRoot is { } xamlRoot)
+        {
+            var theme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default;
+            if (await RevisionExternalPrompt.ChooseAsync(xamlRoot, choice.FileName, theme) is { } selected)
+            {
+                await ReviewRevisionAsync(action, selected);
+            }
+            return;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or System.Text.Json.JsonException)
         {

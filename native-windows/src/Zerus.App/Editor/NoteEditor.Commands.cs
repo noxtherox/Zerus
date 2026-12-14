@@ -1,6 +1,8 @@
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Streams;
 using Zerus.App.Models;
 using Zerus.Core;
 using Zerus.Core.Editing;
@@ -264,6 +266,27 @@ public sealed partial class NoteEditor
     /// image is inserted, edited or removed.</summary>
     public Func<IDisposable>? BeginBusy { get; set; }
 
+    /// <summary>Appends an attachment link as one undoable editor action
+    /// (preserving prior undo history, matching MacMarkdown attach).</summary>
+    public void InsertAttachment(string markdown)
+    {
+        if (_session is null || ReadOnly) return;
+        if (_sourceMode)
+        {
+            var current = _source.Text;
+            var separator = current.Length == 0 ? string.Empty
+                : current.EndsWith("\r\n\r\n", StringComparison.Ordinal) || current.EndsWith("\n\n", StringComparison.Ordinal) ? string.Empty
+                : current.EndsWith('\n') || current.EndsWith('\r') ? "\n" : "\n\n";
+            _source.Text = current + separator + markdown + "\n";
+            _source.SelectionStart = _source.Text.Length;
+            _source.SelectionLength = 0;
+            return;
+        }
+        var target = Math.Max(0, Blocks.Count - 1);
+        Record(ChangeKind.Structure, new CaretTarget(target, Blocks.Count > 0 ? Blocks[target].Text.Length : 0));
+        AfterStructuralEdit(Document.InsertBlocks(target, markdown));
+    }
+
     private async Task InsertImageAsync()
     {
         if (_session is not { } session) return;
@@ -323,6 +346,28 @@ public sealed partial class NoteEditor
 
     // ---- Clipboard ----
 
+    /// <summary>Copies a single image from its context menu (PR #55
+    /// <c>MacEditorTextView.copyMenuImage</c>): writes its Markdown, Zerus
+    /// fragment, HTML/RTF and bitmap image bytes to the clipboard.</summary>
+    internal void CopyImage(BlockRow row, int start)
+    {
+        if (_session is null) return;
+        var found = ImageMarkup.Find(row.Block.Text).FirstOrDefault(item => item.Start == start);
+        if (found.Image is null || found.Length <= 0) return;
+        var markdown = row.Block.Text.Substring(found.Start, found.Length);
+        var package = new DataPackage();
+        package.SetText(markdown);
+        if (!AddFragment(package, markdown)) return;
+        try
+        {
+            Clipboard.SetContent(package);
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            App.Log(error);
+        }
+    }
+
     /// <summary>Adds the Zerus fragment (Markdown plus the local images it
     /// shows) so pasting into another note or vault brings the files along.</summary>
     /// <returns>False when the copy is refused (a selected attachment's file
@@ -330,13 +375,14 @@ public sealed partial class NoteEditor
     internal bool AddFragment(DataPackage package, string markdown)
     {
         if (_session is not { } session) return true;
+        ClipboardFragment? fragment = null;
         try
         {
             // Always the Zerus fragment (as the Mac writes its fragment type), so
             // pasting back into Zerus takes this Markdown, not the HTML below.
             // An external file's attachments come only from its project folder
             // (NativeExternalProjectFiles.fragment); without one, none travel.
-            var fragment = session.IsExternal
+            fragment = session.IsExternal
                 ? Zerus.Core.Links.External.ExternalProjectClipboard.Fragment(session.Project, markdown)
                 : ClipboardFragment.Create(session.Root, session.RelativePath, markdown);
             if (!fragment.IncludesLocalResources)
@@ -364,7 +410,52 @@ public sealed partial class NoteEditor
             package.SetHtmlFormat(HtmlFormatHelper.CreateHtmlFormat(rich.Html));
             package.SetRtf(rich.Rtf);
         }
+        // PR #55 (MacClipboard.soleImage / addImage): when the selection is a lone
+        // image, also attach bitmap data so apps like Slack, Teams, Mail and Paint
+        // paste the image directly.
+        if (ImageMarkup.SoleImage(markdown) is { } sole && SoleImageBytes(session, sole, fragment) is { Length: > 0 and <= ClipboardFragment.Limit } bytes)
+        {
+            try
+            {
+                var stream = new InMemoryRandomAccessStream();
+                stream.WriteAsync(bytes.AsBuffer()).AsTask().GetAwaiter().GetResult();
+                stream.Seek(0);
+                package.SetBitmap(RandomAccessStreamReference.CreateFromStream(stream));
+            }
+            catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException)
+            {
+                App.Log(error);
+            }
+        }
         return true;
+    }
+
+    private static byte[]? SoleImageBytes(NoteSession session, ImageMarkup image, ClipboardFragment? fragment)
+    {
+        if (fragment is not null)
+        {
+            var matched = fragment.Resources.FirstOrDefault(resource => resource.Reference == image.Reference)
+                ?? (fragment.Resources.Count == 1 ? fragment.Resources[0] : null);
+            if (matched?.Bytes is { Length: > 0 } embedded) return embedded;
+        }
+        if (RemoteImages.IsRemote(image.Reference))
+        {
+            return RemoteImages.CachedBytes(image.Reference);
+        }
+        try
+        {
+            var path = session.IsExternal
+                ? session.ExternalImagePath(image.Reference)
+                : VaultFiles.ResourceCandidates(image.Reference, session.RelativePath, session.Root).FirstOrDefault(File.Exists);
+            if (path is not null && File.Exists(path) && new FileInfo(path).Length <= ClipboardFragment.Limit)
+            {
+                return File.ReadAllBytes(path);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+        return null;
     }
 
     /// <summary>

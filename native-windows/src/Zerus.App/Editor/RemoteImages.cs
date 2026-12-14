@@ -36,7 +36,7 @@ internal static partial class RemoteImages
         Timeout = TimeSpan.FromSeconds(15),
     };
 
-    private sealed record Cached(NoteImage Image, DateTimeOffset Expires, long Cost);
+    private sealed record Cached(NoteImage Image, byte[] Bytes, DateTimeOffset Expires, long Cost);
 
     private static readonly Dictionary<string, Cached> Cache = new(StringComparer.Ordinal);
     private static readonly HashSet<string> Failures = new(StringComparer.Ordinal);
@@ -45,6 +45,10 @@ internal static partial class RemoteImages
     /// <summary>True for an absolute http or https address.</summary>
     public static bool IsRemote(string reference) =>
         Uri.TryCreate(reference, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
+
+    /// <summary>Cached raw image bytes for standalone image copy, or null.</summary>
+    public static byte[]? CachedBytes(string reference) =>
+        Cache.TryGetValue(reference, out var hit) && hit.Expires > DateTimeOffset.UtcNow ? hit.Bytes : null;
 
     /// <summary>Forgets a cached image or failure (the Retry action).</summary>
     public static void Forget(string reference)
@@ -102,7 +106,7 @@ internal static partial class RemoteImages
                 {
                     Cache.Remove(Cache.MinBy(pair => pair.Value.Expires).Key);
                 }
-                Cache[reference] = new Cached(image, DateTimeOffset.UtcNow + lifetime, cost);
+                Cache[reference] = new Cached(image, bytes, DateTimeOffset.UtcNow + lifetime, cost);
             }
             return image;
         }

@@ -639,28 +639,154 @@ internal sealed class AppleNote(string path, string content)
 
     private string ReadTitle()
     {
-        var body = Body;
+        if (ExtractHeadingTitle(Body) is { } title)
+        {
+            return title;
+        }
+        var name = Path[(Path.LastIndexOf('/') + 1)..];
+        return AppleText.DeletingPathExtension(name);
+    }
+
+    /// <summary>Port of <c>NoteDocument.extractHeadingTitle(from:)</c>: first top-level
+    /// H1 heading outside fenced code blocks, supporting ATX (<c># </c>) and Setext
+    /// (<c>===</c>) headings across CRLF and Unicode newlines.</summary>
+    internal static string? ExtractHeadingTitle(string body)
+    {
         var offset = 0;
+        (char Marker, int Count)? fence = null;
+        var paragraphLines = new List<string>();
         while (offset < body.Length)
         {
             var newline = offset;
             while (newline < body.Length && !AppleText.IsNewline(body[newline])) newline++;
-            if (newline - offset >= 2 && body[offset] == '#' && body[offset + 1] == ' ')
+            var line = body[offset..newline];
+            var nextOffset = newline < body.Length ? newline + 1 : body.Length;
+            if (newline < body.Length && body[newline] == '\r' && nextOffset < body.Length && body[nextOffset] == '\n')
             {
-                var line = body[offset..newline];
-                if (AppleText.HasGraphemePrefix(line, "# "))
-                {
-                    return AppleText.TrimWhitespace(line[2..]);
-                }
+                nextOffset++;
             }
-            if (newline >= body.Length)
+
+            if (fence is { } active)
             {
-                break;
+                if (IsClosingFence(line, active.Marker, active.Count)) fence = null;
+                paragraphLines.Clear();
+                offset = nextOffset;
+                continue;
             }
-            offset = newline + 1;
+            if (OpeningFence(line) is { } opened)
+            {
+                fence = opened;
+                paragraphLines.Clear();
+                offset = nextOffset;
+                continue;
+            }
+
+            if (line.Length >= 2 && line[0] == '#' && line[1] == ' ' && AppleText.HasGraphemePrefix(line, "# "))
+            {
+                return AppleText.TrimWhitespace(line[2..]);
+            }
+            if (paragraphLines.Count > 0 && IsSetextH1Underline(line))
+            {
+                return string.Join(" ", paragraphLines.Select(AppleText.TrimWhitespace));
+            }
+
+            if (AppleText.TrimWhitespace(line).Length == 0 || IsBlockInterruptor(line))
+            {
+                paragraphLines.Clear();
+            }
+            else
+            {
+                paragraphLines.Add(line);
+            }
+            offset = nextOffset;
         }
-        var name = Path[(Path.LastIndexOf('/') + 1)..];
-        return AppleText.DeletingPathExtension(name);
+        return null;
+    }
+
+    private static ReadOnlySpan<char> StripUpToThreeLeadingSpaces(string line, out bool valid)
+    {
+        var index = 0;
+        while (index < line.Length && index < 3 && line[index] == ' ') index++;
+        if (index >= line.Length || line[index] is ' ' or '\t')
+        {
+            valid = false;
+            return default;
+        }
+        valid = true;
+        return line.AsSpan(index);
+    }
+
+    private static (char Marker, int Count)? OpeningFence(string line)
+    {
+        var rest = StripUpToThreeLeadingSpaces(line, out var valid);
+        if (!valid || rest[0] is not ('`' or '~')) return null;
+        var marker = rest[0];
+        var count = 0;
+        while (count < rest.Length && rest[count] == marker) count++;
+        if (count < 3) return null;
+        if (marker == '`' && rest[count..].Contains('`')) return null;
+        return (marker, count);
+    }
+
+    private static bool IsClosingFence(string line, char marker, int count)
+    {
+        var rest = StripUpToThreeLeadingSpaces(line, out var valid);
+        if (!valid || rest[0] != marker) return false;
+        var run = 0;
+        while (run < rest.Length && rest[run] == marker) run++;
+        if (run < count) return false;
+        for (var i = run; i < rest.Length; i++)
+        {
+            if (rest[i] is not (' ' or '\t')) return false;
+        }
+        return true;
+    }
+
+    private static bool IsSetextH1Underline(string line)
+    {
+        var rest = StripUpToThreeLeadingSpaces(line, out var valid);
+        if (!valid || rest[0] != '=') return false;
+        var run = 0;
+        while (run < rest.Length && rest[run] == '=') run++;
+        if (run < 1) return false;
+        for (var i = run; i < rest.Length; i++)
+        {
+            if (rest[i] is not (' ' or '\t')) return false;
+        }
+        return true;
+    }
+
+    private static bool IsBlockInterruptor(string line)
+    {
+        var rest = StripUpToThreeLeadingSpaces(line, out var valid);
+        if (!valid) return true;
+        var first = rest[0];
+        if (first is '>' or '#') return true;
+        if (first is '-' or '*' or '_')
+        {
+            var nonSpace = 0;
+            var allSame = true;
+            foreach (var c in rest)
+            {
+                if (c is ' ' or '\t') continue;
+                nonSpace++;
+                if (c != first) allSame = false;
+            }
+            if (nonSpace >= 3 && allSame) return true;
+            if (first is '-' or '*' && rest.Length >= 2 && rest[1] is ' ' or '\t') return true;
+        }
+        if (first == '+' && rest.Length >= 2 && rest[1] is ' ' or '\t') return true;
+        if (char.IsAsciiDigit(first))
+        {
+            var digits = 0;
+            while (digits < rest.Length && char.IsAsciiDigit(rest[digits])) digits++;
+            if (digits <= 9 && digits < rest.Length && rest[digits] is '.' or ')')
+            {
+                var after = digits + 1;
+                if (after == rest.Length || rest[after] is ' ' or '\t') return true;
+            }
+        }
+        return false;
     }
 }
 

@@ -20,7 +20,7 @@ internal static class NewNoteDialog
     /// <param name="order">This PC's sidebar folder order (MacFolderOrdering preference).</param>
     /// <param name="sidebarCollapsed">The sidebar's collapsed folders, mirrored.</param>
     /// <param name="icon">The sidebar icon for a folder.</param>
-    public static async Task<(string Title, string Folder)?> ShowAsync(XamlRoot xamlRoot, IReadOnlyList<string> folders, string current, string defaultFolder,
+    public static async Task<(string? Title, string Folder)?> ShowAsync(XamlRoot xamlRoot, IReadOnlyList<string> folders, string current, string defaultFolder,
         IReadOnlyList<string>? order = null, IReadOnlyCollection<string>? sidebarCollapsed = null, Func<string, FrameworkElement>? icon = null)
     {
         // Every destination plus its ancestors, in the sidebar's order.
@@ -199,6 +199,6 @@ internal static class NewNoteDialog
             return null;
         }
         var name = title.Text.Trim();
-        return (name.Length == 0 ? Zerus.Core.NoteOperations.DefaultTitle : name, selected);
+        return (name.Length == 0 ? null : name, selected);
     }
 }

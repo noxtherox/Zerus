@@ -382,6 +382,7 @@ public sealed partial class MainWindow
             RefreshSidebar(folder.Length == 0 ? "All" : "folder:" + folder);
             SearchBox.Text = string.Empty;
             await SelectAndOpenAsync(created);
+            if (chosen.Title is null && !App.Automation) Editor.EditTitle();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException)
         {

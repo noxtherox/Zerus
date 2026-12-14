@@ -30,19 +30,18 @@ public sealed class TitleRenameTests
         Assert.Equal(expected, NoteMoves.TitledContent(body, "New"));
 
     [Theory]
-    // cmark-gfm ends a setext heading on the line that closes it; the Swift
-    // code steps back only when that line is empty, so a non-empty next line
-    // is replaced with the title, as on the Mac.
-    [InlineData("Title\n===\nNext\n", "# New\n")]
+    // Setext headings stop at the underline line so a non-empty line
+    // immediately after `===` is preserved rather than deleted.
+    [InlineData("Title\n===\nNext\n", "# New\nNext\n")]
     [InlineData("Title\n===\n\nNext\n", "# New\n\nNext\n")]
     [InlineData("Title\n===", "# New")]
-    public void SetextTitlesEndWhereSwiftMarkdownEndsThem(string body, string expected) =>
+    public void SetextTitlesPreserveFollowingLines(string body, string expected) =>
         Assert.Equal(expected, NoteMoves.TitledContent(body, "New"));
 
     [Theory]
     [InlineData("- item\n  # Nested\n# Real\n", 2, 2)]
     [InlineData("> - a\n>\n>   # Deep\n# Out\n", 3, 3)]
-    [InlineData("Title\n===\nNext\n", 0, 2)]
+    [InlineData("Title\n===\nNext\n", 0, 1)]
     [InlineData("Title\n===\n\nNext\n", 0, 1)]
     public void TitleLinesMatchCmark(string body, int first, int last) =>
         Assert.Equal((first, last), MoveMarkdown.FirstTitleHeading(body));

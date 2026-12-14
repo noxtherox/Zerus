@@ -2316,21 +2316,7 @@ fn execute(cli: &Cli) -> Result<(), CliError> {
                 }
                 NoteCommand::Open { selector } => {
                     let note = choose_note(cli, &notes, selector)?;
-                    #[cfg(target_os = "macos")]
-                    let status = std::process::Command::new("open")
-                        .args(["-a", "Zerus"])
-                        .arg(&note.absolute_path)
-                        .status();
-                    #[cfg(target_os = "windows")]
-                    let status = std::process::Command::new("cmd")
-                        .args(["/C", "start", ""])
-                        .arg(&note.absolute_path)
-                        .status();
-                    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-                    let status = std::process::Command::new("xdg-open")
-                        .arg(&note.absolute_path)
-                        .status();
-                    status.map_err(|e| CliError::new("open_failed", e.to_string(), 2))?;
+                    open_note_in_app(&note.absolute_path)?;
                     success(cli, json!({"path": note.path}), || {
                         format!("Opened {}", note.path)
                     })
@@ -4179,6 +4165,144 @@ fn execute(cli: &Cli) -> Result<(), CliError> {
                 }
             }
         }
+    }
+}
+
+fn open_note_in_app(path: &Path) -> Result<(), CliError> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("open")
+            .args(["-a", "Zerus"])
+            .arg(path)
+            .status()
+            .map_err(|e| CliError::new("open_failed", e.to_string(), 2))?;
+        if !status.success() {
+            return Err(CliError::new(
+                "open_failed",
+                format!("open exited with status {status}"),
+                2,
+            ));
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(exe) = find_windows_zerus_executable() {
+            std::process::Command::new(exe)
+                .arg(path)
+                .spawn()
+                .map_err(|e| CliError::new("open_failed", e.to_string(), 2))?;
+            return Ok(());
+        }
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(path)
+            .status()
+            .map_err(|e| CliError::new("open_failed", e.to_string(), 2))?;
+        if !status.success() {
+            return Err(CliError::new(
+                "open_failed",
+                format!("start exited with status {status}"),
+                2,
+            ));
+        }
+        return Ok(());
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let status = std::process::Command::new("xdg-open")
+            .arg(path)
+            .status()
+            .map_err(|e| CliError::new("open_failed", e.to_string(), 2))?;
+        if !status.success() {
+            return Err(CliError::new(
+                "open_failed",
+                format!("xdg-open exited with status {status}"),
+                2,
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_command_executable(command: &str) -> Option<PathBuf> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next()?
+    } else {
+        trimmed.split_whitespace().next()?
+    };
+    if candidate.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(candidate))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn find_windows_zerus_executable() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("ZERUS_APP_EXE") {
+        let candidate = PathBuf::from(explicit.trim());
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    for key in [
+        r"HKCU\Software\Classes\Zerus.WinUI.Markdown\shell\open\command",
+        r"HKCU\Software\Classes\Applications\Zerus.exe\shell\open\command",
+    ] {
+        if let Ok(output) = std::process::Command::new("reg")
+            .args(["query", key, "/ve"])
+            .output()
+        {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for line in stdout.lines() {
+                    if let Some((_, raw)) = line.split_once("REG_SZ") {
+                        if let Some(path) = parse_windows_command_executable(raw) {
+                            if path.is_file() {
+                                return Some(path);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        for relative in [
+            r"Programs\Zerus\Zerus.exe",
+            r"Zerus\Zerus.exe",
+        ] {
+            let candidate = PathBuf::from(&local).join(relative);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_windows_command_executable;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parses_quoted_and_unquoted_windows_open_commands() {
+        assert_eq!(
+            parse_windows_command_executable(r#""C:\Program Files\Zerus\Zerus.exe" "%1""#),
+            Some(PathBuf::from(r"C:\Program Files\Zerus\Zerus.exe"))
+        );
+        assert_eq!(
+            parse_windows_command_executable(r#"C:\Zerus\Zerus.exe "%1""#),
+            Some(PathBuf::from(r"C:\Zerus\Zerus.exe"))
+        );
+        assert_eq!(parse_windows_command_executable("   "), None);
     }
 }
 

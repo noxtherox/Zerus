@@ -32,7 +32,20 @@ enum NativeNoteRename {
         while offset < body.length { let line = body.lineRange(for: NSRange(location: offset, length: 0)); lines.append(line); offset = NSMaxRange(line) }
         let heading = Document(parsing: parts.body).children.compactMap { $0 as? Heading }.first { $0.level == 1 }
         if let range = heading?.range, range.lowerBound.line > 0, range.lowerBound.line <= lines.count {
-            let finalLine = range.upperBound.column == 1 && range.upperBound.line > range.lowerBound.line ? range.upperBound.line - 1 : range.upperBound.line
+            var finalLine = range.upperBound.column == 1 && range.upperBound.line > range.lowerBound.line ? range.upperBound.line - 1 : range.upperBound.line
+            // cmark-gfm finalizes a setext heading on the following line; clamp
+            // to the `===` underline so a non-empty line after it is never deleted.
+            if finalLine > range.lowerBound.line,
+               !body.substring(with: lines[range.lowerBound.line - 1]).trimmingCharacters(in: .whitespaces).hasPrefix("#") {
+                let bound = min(finalLine, lines.count)
+                for candidate in (range.lowerBound.line + 1)...bound {
+                    let trimmed = body.substring(with: lines[candidate - 1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty && trimmed.allSatisfy({ $0 == "=" }) {
+                        finalLine = candidate
+                        break
+                    }
+                }
+            }
             let start = lines[range.lowerBound.line - 1].location, last = lines[min(finalLine, lines.count) - 1]
             let legacyTitle = lines.first { body.substring(with: $0).hasPrefix("# ") }
             // A literal heading in an earlier fenced example is not the title.

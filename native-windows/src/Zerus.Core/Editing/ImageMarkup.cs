@@ -25,7 +25,17 @@ public sealed partial record ImageMarkup(string Reference, string Caption, strin
     private static partial Regex CaptionWidth();
 
     /// <summary>The whole literal as one image, or null.</summary>
-    public static ImageMarkup? Parse(string literal)
+    public static ImageMarkup? Parse(string literal) => ParseExact(literal);
+
+    /// <summary>MacClipboard.soleImage: returns the image when <paramref name="markdown"/>
+    /// contains nothing else except optional whitespace around a single image literal.</summary>
+    public static ImageMarkup? SoleImage(string markdown)
+    {
+        if (string.IsNullOrWhiteSpace(markdown)) return null;
+        return ParseExact(markdown);
+    }
+
+    private static ImageMarkup? ParseExact(string literal)
     {
         literal = literal.Trim();
         if (HtmlImage().Match(literal) is { Success: true } html)

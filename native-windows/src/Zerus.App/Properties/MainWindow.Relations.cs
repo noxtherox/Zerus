@@ -249,6 +249,140 @@ public sealed partial class MainWindow
         RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
     };
 
+    /// <summary>Inspector "+ Add relation" (macOS <c>MacAddRelationView</c>):
+    /// defines a folder-scoped relation for the open note's folder, reviews the
+    /// schema change, and applies it atomically.</summary>
+    private async Task AddInspectorRelationAsync(string notePath)
+    {
+        if (_library is not { } library || WindowBusy) return;
+        if (NoteOperations.IsTrashed(notePath) || notePath.StartsWith(".zerus/", StringComparison.Ordinal)) return;
+        var owner = notePath.Contains('/', StringComparison.Ordinal) ? notePath[..notePath.LastIndexOf('/')] : string.Empty;
+        var ownerLabel = owner.Length == 0 ? "Vault root" : owner;
+        var folders = library.FolderPaths();
+
+        var name = new TextBox { Header = "Name", PlaceholderText = "Related notes", MinWidth = 380 };
+        var target = new ComboBox { Header = "Target folder", HorizontalAlignment = HorizontalAlignment.Stretch };
+        target.Items.Add(new ComboBoxItem { Content = "Any folder", Tag = string.Empty });
+        foreach (var folder in folders) target.Items.Add(new ComboBoxItem { Content = folder.Replace("/", " › ", StringComparison.Ordinal), Tag = folder });
+        target.SelectedIndex = 0;
+        var multiple = new CheckBox { Content = "Allow multiple notes", IsChecked = false };
+        var showInverse = new CheckBox { Content = "Show the inverse relation on linked notes", IsChecked = true };
+        var issue = PropertiesUi.Issue();
+
+        var form = new StackPanel { Spacing = 10, MinWidth = 420 };
+        form.Children.Add(PropertiesUi.Caption($"Available to notes in {ownerLabel}."));
+        form.Children.Add(name);
+        form.Children.Add(target);
+        form.Children.Add(multiple);
+        form.Children.Add(showInverse);
+        form.Children.Add(issue);
+
+        SchemaReview? prepared = null;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "Add relation",
+            Content = form,
+            PrimaryButtonText = "Review changes",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = false,
+            RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+        };
+        name.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(name.Text);
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            args.Cancel = true;
+            issue.Text = string.Empty;
+            dialog.IsPrimaryButtonEnabled = false;
+            try
+            {
+                if (!ReferenceEquals(_library, library))
+                {
+                    throw new NoteOperationException("The vault changed. Reopen Add relation.");
+                }
+                if (!await PropertiesUi.SaveAllAsync(library.Root))
+                {
+                    throw new NoteOperationException("Save open changes before adding a relation.");
+                }
+                var targetFolder = (target.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+                var relName = name.Text;
+                var relMultiple = multiple.IsChecked == true;
+                var relShowInverse = showInverse.IsChecked == true;
+                prepared = await Task.Run(() =>
+                {
+                    var snapshot = SchemaSnapshot.Load(library.Root);
+                    return SchemaMaintenance.PrepareInspectorRelation(snapshot, notePath, relName, targetFolder, relMultiple, relShowInverse);
+                });
+                args.Cancel = false;
+            }
+            catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException or VaultException or System.Text.Json.JsonException)
+            {
+                issue.Text = error.Message;
+                dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(name.Text);
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || prepared is not { } review) return;
+
+        var reviewIssue = PropertiesUi.Issue();
+        var reviewPanel = new StackPanel { Spacing = 10, MinWidth = 460 };
+        reviewPanel.Children.Add(PropertiesUi.Caption("Review folder definitions before applying. Paired relations are updated together."));
+        reviewPanel.Children.Add(new ScrollViewer { Content = PropertiesUi.ReviewPanel(review, "No definition changes.", "Notes with value changes"), MaxHeight = 320, Padding = new Thickness(0, 0, 12, 0) });
+        reviewPanel.Children.Add(reviewIssue);
+        var confirm = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = review.Title,
+            Content = reviewPanel,
+            PrimaryButtonText = "Apply reviewed changes",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = review.HasChanges,
+            RequestedTheme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default,
+        };
+        confirm.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            args.Cancel = true;
+            reviewIssue.Text = string.Empty;
+            confirm.IsPrimaryButtonEnabled = false;
+            try
+            {
+                if (!ReferenceEquals(_library, library))
+                {
+                    throw new NoteOperationException("The vault changed. Reopen Add relation.");
+                }
+                if (!await PropertiesUi.SaveAllAsync(library.Root))
+                {
+                    throw new NoteOperationException("Save or resolve open drafts and finish other vault changes before applying these changes.");
+                }
+                var drafts = Recovery.NoteDraftQueue.Store;
+                await Task.Run(() =>
+                {
+                    Recovery.NoteDraftQueue.Flush();
+                    SchemaMaintenance.Apply(review, drafts);
+                });
+                await PropertiesUi.ChangedAsync(library.Root);
+                args.Cancel = false;
+            }
+            catch (Exception error) when (error is NoteOperationException or IOException or UnauthorizedAccessException or VaultException)
+            {
+                reviewIssue.Text = error.Message;
+                confirm.IsPrimaryButtonEnabled = true;
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        };
+        await confirm.ShowAsync();
+    }
+
     /// <summary>
     /// UI tests (<c>ZERUS_AUTOMATION=1</c>): <c>ZERUS_TEST_PROPERTIES</c> runs
     /// one action once the vault and note are open, without synthesized input:

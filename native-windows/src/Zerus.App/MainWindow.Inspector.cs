@@ -130,6 +130,8 @@ public sealed partial class MainWindow
         var title = PaneLayout.Title(section);
         var header = new Grid { Height = 26 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var quickRevision = section == PaneSection.Revisions && _session is { } current && !NoteOperations.IsTrashed(current.RelativePath) ? current : null;
+        if (quickRevision is not null) header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         label.Children.Add(new FontIcon { Glyph = collapsed ? "" : "", FontSize = 9 });
@@ -148,6 +150,25 @@ public sealed partial class MainWindow
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, (collapsed ? "Expand " : "Collapse ") + title);
         toggle.Click += async (_, _) => await ChangePaneAsync(root, new PaneChange.Collapse(section, !collapsed));
         header.Children.Add(toggle);
+        var optionsColumn = 1;
+        if (quickRevision is not null)
+        {
+            var addRevision = new Button
+            {
+                Content = new FontIcon { Glyph = "", FontSize = 11 },
+                Padding = new Thickness(5, 2, 5, 2),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                Opacity = 0.7,
+                IsEnabled = !WindowBusy,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(addRevision, "New revision");
+            ToolTipService.SetToolTip(addRevision, "New revision");
+            addRevision.Click += async (_, _) => await QuickCreateRevisionAsync(quickRevision);
+            Grid.SetColumn(addRevision, 1);
+            header.Children.Add(addRevision);
+            optionsColumn = 2;
+        }
         var menu = new MenuFlyout();
         var up = new MenuFlyoutItem { Text = "Move Up", IsEnabled = layout.Order[0] != section };
         up.Click += async (_, _) => await ChangePaneAsync(root, new PaneChange.MoveBy(section, -1));
@@ -167,7 +188,7 @@ public sealed partial class MainWindow
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(options, title + " section options");
         ToolTipService.SetToolTip(options, "Move " + title);
-        Grid.SetColumn(options, 1);
+        Grid.SetColumn(options, optionsColumn);
         header.Children.Add(options);
         PaneDrag(root, header, toggle, section, ready);
         return header;
@@ -586,6 +607,32 @@ public sealed partial class MainWindow
                 InspectorContent.Children.Add(NoteLink(target.Title, target.Folder is { } folder ? (folder.Length == 0 ? "Vault root" : folder) : "Unavailable", target.Path,
                     remove: () => _ = RemoveRelationTargetAsync(name, target), removeHelp: "Remove from " + name));
             }
+        }
+        if (!NoteOperations.IsTrashed(session.RelativePath) && !session.RelativePath.StartsWith(".zerus/", StringComparison.Ordinal))
+        {
+            var owner = session.RelativePath.Contains('/', StringComparison.Ordinal)
+                ? session.RelativePath[..session.RelativePath.LastIndexOf('/')]
+                : string.Empty;
+            var ownerLabel = owner.Length == 0 ? "Vault root" : owner;
+            var addContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            addContent.Children.Add(new FontIcon { Glyph = "", FontSize = 11 });
+            addContent.Children.Add(new TextBlock { Text = "Add relation", FontSize = 12 });
+            var addRelation = new Button
+            {
+                Content = addContent,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(8, 4, 10, 4),
+                Margin = new Thickness(2, 6, 0, 4),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                Foreground = Theme("AccentTextFillColorPrimaryBrush"),
+                IsEnabled = !WindowBusy,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(addRelation, "Add relation");
+            ToolTipService.SetToolTip(addRelation, "Define a relation for " + ownerLabel);
+            var notePath = session.RelativePath;
+            addRelation.Click += async (_, _) => await AddInspectorRelationAsync(notePath);
+            InspectorContent.Children.Add(addRelation);
         }
         var sources = _backlinks.Find(library.All, session.RelativePath);
         InspectorContent.Children.Add(GroupHeader("Backlinks", sources.Count, "", null));

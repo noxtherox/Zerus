@@ -241,6 +241,12 @@ public sealed class Block
     internal void SetText(string text)
     {
         if (text == Text) return;
+        // A bare ATX heading ("#") needs a space once text is entered so it
+        // serializes as "# Title" rather than "#Title" (PR #59).
+        if (Kind == BlockKind.Heading && Underline is null && text.Length > 0 && Prefix.Length > 0 && Prefix[^1] is not (' ' or '\t'))
+        {
+            Prefix += " ";
+        }
         Text = text;
         Original = null;
     }

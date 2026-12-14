@@ -176,7 +176,17 @@ internal sealed partial class TasksView
             var row = new Grid { ColumnSpacing = 6 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(new TextBlock { Text = category, VerticalAlignment = VerticalAlignment.Center });
+            var rename = new Button { Content = "Rename…" };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(rename, "Rename category " + category);
+            rename.Click += async (_, _) =>
+            {
+                dialog.Hide();
+                await RenameCategoryAsync(data, category);
+            };
+            Grid.SetColumn(rename, 1);
+            row.Children.Add(rename);
             var remove = new Button { Content = "Remove…" };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, "Remove category " + category);
             remove.Click += async (_, _) =>
@@ -186,7 +196,7 @@ internal sealed partial class TasksView
                 var confirm = new ContentDialog { XamlRoot = XamlRoot, Title = title, Content = detail, PrimaryButtonText = "Apply change", CloseButtonText = "Cancel", RequestedTheme = ActualTheme };
                 if (await confirm.ShowAsync() == ContentDialogResult.Primary) await ApplyAsync(change);
             };
-            Grid.SetColumn(remove, 1);
+            Grid.SetColumn(remove, 2);
             row.Children.Add(remove);
             panel.Children.Add(row);
         }
@@ -205,6 +215,60 @@ internal sealed partial class TasksView
         Grid.SetColumn(add, 1);
         create.Children.Add(add);
         panel.Children.Add(create);
+    }
+
+    private async Task RenameCategoryAsync(TaskData data, string original)
+    {
+        var box = new TextBox { Header = "Category name", Text = original, MinWidth = 340 };
+        var assigned = TaskViews.AssignedToCategory(data.Tasks, original);
+        var caption = BulkUi.Caption($"Updates {assigned.Count} task{(assigned.Count == 1 ? "" : "s")} in this category.");
+        var issue = new TextBlock
+        {
+            Foreground = BulkUi.Brush("SystemFillColorCriticalBrush"),
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+        };
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(box);
+        body.Children.Add(caption);
+        body.Children.Add(issue);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"Rename “{original}”",
+            Content = body,
+            PrimaryButtonText = "Rename",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = ActualTheme,
+        };
+        box.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = box.Text.Trim().Length > 0;
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            args.Cancel = true;
+            issue.Visibility = Visibility.Collapsed;
+            var next = box.Text.Trim();
+            if (next.Length == 0)
+            {
+                deferral.Complete();
+                return;
+            }
+            var (_, _, change) = TaskViews.RenameCategoryReview(data, original, next);
+            if (await ApplyAsync(change))
+            {
+                args.Cancel = false;
+            }
+            else
+            {
+                issue.Text = _lastIssue ?? "The category could not be renamed.";
+                issue.Visibility = Visibility.Visible;
+                _lastIssue = null;
+                Reload();
+            }
+            deferral.Complete();
+        };
+        await dialog.ShowAsync();
     }
 
     // ---- Task drafts (MacTaskDraftsView) ----

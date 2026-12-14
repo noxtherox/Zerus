@@ -18,6 +18,9 @@ internal static class EditorStyle
     public static double BodySize => 15 * Scale;
     public static double LineHeight => Settings.LineHeight;
 
+    /// <summary>Paragraph spacing multiplier from Settings (MacTypography.paragraphSpacing).</summary>
+    public static double ParagraphSpacingRatio => Settings.ParagraphSpacing;
+
     /// <summary>Space after a paragraph, in pixels.</summary>
     public static double ParagraphSpacing => BodySize * Settings.ParagraphSpacing;
 
