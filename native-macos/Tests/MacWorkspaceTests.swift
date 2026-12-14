@@ -1324,6 +1324,7 @@ final class MacWorkspaceTests: XCTestCase {
             XCTAssertNil(store.attachmentUndo)
             XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Work/A.md"), encoding: .utf8), self.note("a", title: "A", body: body))
             XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("assets/shot.png")), bytes)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".trash/assets").path), "Undo leaves no empty Trash folder")
             XCTAssertEqual(store.currentResources, ["assets/shot.png"])
         }
     }

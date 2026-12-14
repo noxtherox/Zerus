@@ -184,6 +184,7 @@ extension MacWorkspace {
             }
             apply(try await io.scan()); await reloadCurrent()
             attachmentUndo = .init(workspaceID: removal.workspaceID, notePath: note.path, name: removal.name, before: note.content, after: after, filePath: removal.filePath, trashPath: trashPath)
+            scheduleVersionHistoryRefresh()
         } catch { issue = error.localizedDescription }
     }
 
@@ -196,10 +197,15 @@ extension MacWorkspace {
                 // The note links the original name, so restore only to it.
                 guard try await io.availablePath(file) == file else { throw VaultFailure(message: "Another file named “\(undo.name)” is now in its place. Restore the attachment from the vault’s Trash folder instead.") }
                 try await io.move(trash, to: file, expected: bytes)
+                // Leave no empty folder behind in the vault's Trash.
+                let folder = (trash as NSString).deletingLastPathComponent
+                if folder.hasPrefix(".trash/"), let url = try? await io.url(for: folder),
+                   (try? FileManager.default.contentsOfDirectory(atPath: url.path))?.isEmpty == true { try? FileManager.default.removeItem(at: url) }
             }
             try await io.write(undo.notePath, data: Data(undo.before.utf8), expected: Data(undo.after.utf8))
             apply(try await io.scan()); await reloadCurrent()
             attachmentUndo = nil
+            scheduleVersionHistoryRefresh()
         } catch { issue = error.localizedDescription }
     }
 }
