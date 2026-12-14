@@ -32,7 +32,11 @@ struct MacSchemaReview: Identifiable, Sendable {
     let definition: NativePropertyDefinition?
     let summaries: [String]
     var noteChanges: [VaultFileChange] { plan.changes.filter { $0.path.lowercased().hasSuffix(".md") && $0.before != $0.after } }
-    var title: String { definition == nil ? "Remove folder property" : originalName == nil ? "Add folder property" : originalName != definition?.name ? "Rename folder property" : "Update folder property" }
+    var title: String {
+        guard let definition else { return "Remove folder property" }
+        guard let originalName else { return definition.type == .relation ? "Add relation" : "Add folder property" }
+        return originalName != definition.name ? "Rename folder property" : "Update folder property"
+    }
 }
 
 extension VaultFiles {

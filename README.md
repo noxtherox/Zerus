@@ -58,7 +58,9 @@ same vault with a text editor, Git, sync software, or any other Markdown tool.
 - **Structured properties** — define text, URL, number, date, checkbox, list,
   and note-relation fields. Relations synchronize additions and removals in
   both notes; older unpaired relations are upgraded when the vault loads.
-  Hiding an inverse field affects its visibility only. Backlinks from note text
+  Hiding an inverse field affects its visibility only. On macOS, choose
+  **Relations → Add relation** in the inspector to define a relation for the
+  note’s folder. Click **+** beside the relation to link notes. Backlinks from note text
   appear alongside relations, above the heading outline. Values remain readable
   YAML frontmatter.
 - **Global search** — press ⌘F (Ctrl+F on Windows) or use Search to

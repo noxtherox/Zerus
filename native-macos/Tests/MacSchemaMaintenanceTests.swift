@@ -2,9 +2,9 @@ import XCTest
 @testable import Zerus_Native
 
 @MainActor final class MacSchemaMaintenanceTests: XCTestCase {
-    private func fixture(_ work: (URL, MacWorkspace) async throws -> Void) async throws {
+    private func fixture(files initialFiles: [String: String]? = nil, _ work: (URL, MacWorkspace) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Zerus-Mac-schema-" + UUID().uuidString)
-        let files = [
+        let files = initialFiles ?? [
             ".zerus/properties.json": #"{"metadata":{"keep":7},"Projects":[{"name":"Status","type":"list","listOptions":["Alpha,beta","Gamma"],"listMultiple":true,"futureChoiceSetting":7},{"name":"Owner","type":"relation","relationTypeKey":"Contacts","relationPairId":"owners","relationMultiple":false,"relationHidden":true,"relationInverseHidden":true,"futureRelationSetting":8}],"Projects/Child":[{"name":"Status","type":"text","futureChildSetting":9}],"Contacts":[{"name":"Projects","type":"relation","relationTypeKey":"Projects","relationPairId":"owners","relationMultiple":true,"relationHidden":true}]}"#,
             "Projects/A.md": "---\nzerus-id: a\nStatus: [\"Alpha,beta\", \"Gamma\"]\nOwner: \"zerus:contact|Contact\"\nforeign: {keep: [1, 2]} # retained\n---\n# Project A\n\nOriginal project body.\n",
             "Projects/Empty.md": "# Empty\n\nUnchanged empty note.\n",
@@ -61,6 +61,73 @@ import XCTest
             XCTAssertEqual((raw["Projects"] as? [[String: Any]])?.first?["futureRelationSetting"] as? Int, 8)
         }
     }
+    func testInspectorAddsRelationToNoteFolderWithoutLinkingNotes() async throws {
+        try await fixture { root, workspace in
+            await workspace.openNote("Projects/Child/C.md")
+            let note = try XCTUnwrap(workspace.current)
+            let request = try XCTUnwrap(MacAddRelationRequest(note: note, workspaceID: workspace.workspaceID))
+            let schema = root.appendingPathComponent(".zerus/properties.json")
+            let original = try Data(contentsOf: schema)
+            let review = try await request.review(in: workspace, name: " Reviewers ", target: "Contacts", multiple: true, showInverse: false)
+            XCTAssertEqual(review.title, "Add relation")
+            XCTAssertEqual(try Data(contentsOf: schema), original)
+            XCTAssertTrue(review.noteChanges.isEmpty)
+            try await workspace.commitSchemaMaintenance(review.plan)
+            let updated = try XCTUnwrap(workspace.schema)
+            let field = try XCTUnwrap(try updated.effective(notePath: note.path).first { $0.name == "Reviewers" })
+            XCTAssertEqual(field.type, .relation)
+            XCTAssertEqual(field.owner, "Projects/Child")
+            XCTAssertEqual(field.relationTypeKey, "Contacts")
+            XCTAssertTrue(field.relationMultiple)
+            XCTAssertTrue(field.relationInverseHidden)
+            XCTAssertFalse(field.hidden)
+            XCTAssertFalse(try updated.effective(notePath: "Projects/A.md").contains { $0.id == field.id })
+            XCTAssertEqual(workspace.current?.content, note.content)
+        }
+    }
+
+    func testFirstRelationAtVaultRootDoesNotConvertExistingValues() async throws {
+        let files = ["Start.md": "# Start\n", "Other.md": "---\nExample: Start\n---\n# Other\n"]
+        try await fixture(files: files) { root, workspace in
+            let schema = root.appendingPathComponent(".zerus/properties.json")
+            await workspace.openNote("Start.md")
+            let note = try XCTUnwrap(workspace.current)
+            let request = try XCTUnwrap(MacAddRelationRequest(note: note, workspaceID: workspace.workspaceID))
+            do {
+                _ = try await request.review(in: workspace, name: "Example", target: "", multiple: false, showInverse: true)
+                XCTFail("Adding a relation must not link notes through an existing field")
+            } catch { XCTAssertTrue(error.localizedDescription.contains("already use this name")) }
+            let review = try await request.review(in: workspace, name: "Related", target: "", multiple: false, showInverse: true)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: schema.path))
+            try await workspace.commitSchemaMaintenance(review.plan)
+            let field = try XCTUnwrap(try workspace.schema?.definitions(owner: "").first)
+            XCTAssertEqual(field.name, "Related")
+            XCTAssertFalse(field.relationMultiple)
+            XCTAssertFalse(field.relationInverseHidden)
+            for (path, text) in files {
+                XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(path)), Data(text.utf8))
+            }
+        }
+    }
+
+    func testAddRelationExcludesManagedNotesAndRejectsInheritedNames() async throws {
+        try await fixture { _, workspace in
+            let workspaceID = workspace.workspaceID
+            func request(_ path: String) -> MacAddRelationRequest? {
+                MacAddRelationRequest(note: NoteDocument(path: path, content: "# Note", modified: .now), workspaceID: workspaceID)
+            }
+            XCTAssertEqual(request("Note.md")?.owner, "")
+            XCTAssertNil(request(".trash/Note.md"))
+            XCTAssertNil(request(".zerus/links/Note.md"))
+            XCTAssertNil(request(".zerus/files/Note.md"))
+            let child = try XCTUnwrap(request("Projects/Child/C.md"))
+            do {
+                _ = try await child.review(in: workspace, name: "owner", target: "", multiple: false, showInverse: true)
+                XCTFail("Adding a relation must not shadow an inherited field")
+            } catch { XCTAssertTrue(error.localizedDescription.contains("already has a property")) }
+        }
+    }
+
     func testMacRelationFormPreservesHiddenPairAndUnknownSettingsThroughRenameAndRemoval() async throws {
         try await fixture { root, workspace in
             var snapshot = try await workspace.schemaDefinitionSnapshot(), draft = try form(snapshot, name: "Owner")
