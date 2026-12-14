@@ -7,6 +7,50 @@ import SwiftUI
 /// User-visible file contracts: rendering cannot normalize unedited Markdown,
 /// and a native save cannot overwrite another editor's changes.
 final class MacDocumentTests: XCTestCase {
+    @MainActor func testEmptyTitleAcceptsTypingAndPasteWithoutPlaceholderText() async throws {
+        let empty = "#\n\n"
+        let editor = MacRichEditor(markdown: empty, source: false, editable: true, onChange: { _ in }, onLink: { _ in })
+        try await withAsyncHostedEditor(editor) { view, coordinator, _ in
+            var palette = MacThemePalette.defaults(dark: true)
+            palette.colors[.text] = "#FFFFFF"
+            palette.colors[.editorBg] = "#000000"
+            coordinator.applyTheme(.init(palette: palette))
+            // Sample the top of the letters, beyond the caret. A hint drawn at
+            // the newline's lower baseline would miss this band.
+            func titleBrightness() throws -> CGFloat {
+                let area = NSRect(x: view.textContainerOrigin.x + 15, y: view.textContainerOrigin.y + 8, width: 120, height: 8)
+                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: area))
+                view.cacheDisplay(in: area, to: bitmap)
+                var brightest: CGFloat = 0
+                for x in 0..<bitmap.pixelsWide {
+                    for y in 0..<bitmap.pixelsHigh {
+                        if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
+                            brightest = max(brightest, color.greenComponent)
+                        }
+                    }
+                }
+                return brightest
+            }
+            let hint = try titleBrightness()
+            XCTAssertGreaterThan(hint, 0.2)
+            XCTAssertEqual(view.string, "\n\n")
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 0, length: 0))
+            XCTAssertEqual(view.typingAttributes[.macBlock] as? String, "# ")
+            XCTAssertEqual(view.typingAttributes[.font] as? NSFont, MacMarkdown.font("# "))
+            for letter in "Plan" { view.insertText(String(letter), replacementRange: view.selectedRange()) }
+            XCTAssertEqual(coordinator.lastMarkdown, "# Plan\n\n")
+            XCTAssertGreaterThan(try titleBrightness(), hint)
+            coordinator.action("undo")
+            XCTAssertEqual(coordinator.lastMarkdown, empty)
+            XCTAssertEqual(try titleBrightness(), hint, accuracy: 0.05)
+            try await coordinator.paste(.plain("Meeting"))
+            XCTAssertEqual(coordinator.lastMarkdown, "# Meeting\n\n")
+            view.insertNewline(nil)
+            view.insertText("Agenda", replacementRange: view.selectedRange())
+            XCTAssertTrue(coordinator.lastMarkdown.hasPrefix("# Meeting\nAgenda"))
+        }
+    }
+
     @MainActor func testCodeBlockCanBecomeLiteralTextWithoutLosingContainersOrUndo() throws {
         let cases: [(String, String)] = [
             ("Before\n\n```swift\n# literal\nsecond *line*\n```\n\nAfter\n", "Before\n\n\\# literal<br>second \\*line\\*\n\nAfter\n"),

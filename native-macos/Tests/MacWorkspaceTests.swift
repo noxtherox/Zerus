@@ -9,6 +9,27 @@ import PDFKit
 
 @MainActor
 final class MacWorkspaceTests: XCTestCase {
+    func testUnnamedNotesUseTheFilenameUntilTheFirstHeadingIsFilled() async throws {
+        try await withVault([:]) { _, store in
+            let first = await store.createNote(folder: "")
+            XCTAssertEqual(first, "Untitled.md")
+            XCTAssertEqual(store.current?.title, "Untitled")
+            XCTAssertEqual(store.body, "#\n\n")
+            let next = await store.createNote(folder: "")
+            XCTAssertEqual(next, "Untitled 2.md")
+            XCTAssertEqual(store.current?.title, "Untitled 2")
+            XCTAssertEqual(store.body, "#\n\n")
+            store.changedEditor("# Plan\n\n")
+            let saved = await store.save()
+            XCTAssertTrue(saved)
+            XCTAssertEqual(store.current?.title, "Plan")
+
+            let explicit = await store.createNote(title: "Untitled", folder: "")
+            XCTAssertNotNil(explicit)
+            XCTAssertEqual(store.body, "# Untitled\n\n")
+        }
+    }
+
     func testLeavingANoteRenamesItsFileToTheEditedTitle() async throws {
         try await withVault(["Inbox/Untitled.md": note("u", title: "Untitled"), "Work/Specs.md": note("s", title: "Project W"), "Other.md": note("o", title: "Other")]) { root, store in
             await store.openNote("Inbox/Untitled.md")

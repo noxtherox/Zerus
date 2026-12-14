@@ -1375,7 +1375,7 @@ final class MacWorkspace {
             try? FileManager.default.removeItem(at: record.file)
         }
     }
-    @discardableResult func createNote(title: String = "Untitled", folder: String? = nil) async -> String? {
+    @discardableResult func createNote(title: String? = nil, folder: String? = nil) async -> String? {
         guard !busy, !preparingToClose, !schemaMaintenanceSaving, !noteMovesSaving else { issue = "Finish the current change before creating a note."; return nil }
         let directory = folder ?? (folderCollection ? destination : defaultNoteFolder)
         let previousFolderCollection = folderCollection
@@ -1385,14 +1385,16 @@ final class MacWorkspace {
         guard !isDirty else { issue = "Writing arrived while saving. Save your draft before creating another note."; return nil }
         let origin = generation
         do {
-            let titleText = try NativeNoteRename.cleanTitle(title)
-            let suggested = NativeNoteRename.suggestedFilename(titleText, path: "Untitled.md")
+            let titleText = try title.map(NativeNoteRename.cleanTitle)
+            let suggested = NativeNoteRename.suggestedFilename(titleText ?? "Untitled", path: "Untitled.md")
             let stem = (suggested as NSString).deletingPathExtension
             let parent = directory.isEmpty ? "" : directory + "/"
             var path = parent + stem + ".md", number = 2
             while notes.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) { path = parent + stem + " \(number).md"; number += 1 }
             let noteID = UUID().uuidString.lowercased()
-            let text = "---\nzerus-id: \(noteID)\n---\n# \(titleText)\n\n"
+            // A bare H1 keeps the title editable while the list and tab fall back to the filename.
+            let heading = titleText.map { "# " + $0 } ?? "#"
+            let text = "---\nzerus-id: \(noteID)\n---\n\(heading)\n\n"
             try await io.write(path, data: Data(text.utf8), expected: nil)
             let snapshot = try await io.scan()
             // A case-insensitive volume may keep a different directory spelling.
