@@ -83,17 +83,28 @@ public static partial class NoteOperations
             : null;
     }
 
-    /// <summary>The initial text of a new note: an id header and the title as
-    /// an H1, with LF line endings.</summary>
-    public static string NewNoteContent(string title, Guid id) =>
-        $"---\nzerus-id: {id.ToString("D").ToLowerInvariant()}\n---\n# {title}\n\n";
+    /// <summary>The initial text of a new note: an id header and either an H1
+    /// with <paramref name="title"/> or a bare <c>#</c> (PR #59: keeps the title
+    /// editable with a visual placeholder while the list and tab fall back to the
+    /// filename), with LF line endings.</summary>
+    public static string NewNoteContent(string? title, Guid id)
+    {
+        var heading = title is null ? "#" : "# " + title;
+        return $"---\nzerus-id: {id.ToString("D").ToLowerInvariant()}\n---\n{heading}\n\n";
+    }
 
     /// <summary>Creates <c>folder/title.md</c> (with " 2", " 3"… when taken)
-    /// and returns its vault-relative path. Never overwrites a file.</summary>
-    public static string CreateNote(string root, string folder, string title = DefaultTitle)
+    /// and returns its vault-relative path. Never overwrites a file. Passing
+    /// <c>null</c> creates an unnamed note (<c>Untitled.md</c> with a bare
+    /// <c>#</c> heading so the editor draws its title placeholder).</summary>
+    public static string CreateNote(string root, string folder, string? title = null)
     {
-        title = CleanTitle(title) ?? throw new NoteOperationException("Use a title of up to 250 characters without line breaks.");
-        var fileName = SuggestedFileName(title);
+        string? cleaned = null;
+        if (title is not null)
+        {
+            cleaned = CleanTitle(title) ?? throw new NoteOperationException("Use a title of up to 250 characters without line breaks.");
+        }
+        var fileName = SuggestedFileName(cleaned ?? DefaultTitle);
         var start = folder.Length == 0 ? fileName + ".md" : $"{folder}/{fileName}.md";
         for (var attempt = 0; attempt < 20; attempt++)
         {
@@ -103,7 +114,7 @@ public static partial class NoteOperations
             try
             {
                 using var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                stream.Write(NoteEdit.Utf8.GetBytes(NewNoteContent(title, Guid.NewGuid())));
+                stream.Write(NoteEdit.Utf8.GetBytes(NewNoteContent(cleaned, Guid.NewGuid())));
                 return path;
             }
             catch (IOException) when (File.Exists(full))
@@ -141,7 +152,7 @@ public static partial class NoteOperations
         {
             replaced = replaced[1..];
         }
-        while (NoteEdit.Utf8.GetByteCount(replaced) > 180)
+        while (Math.Max(NoteEdit.Utf8.GetByteCount(replaced), NoteEdit.Utf8.GetByteCount(replaced.Normalize(NormalizationForm.FormD))) > 180)
         {
             var elements = System.Globalization.StringInfo.ParseCombiningCharacters(replaced);
             replaced = replaced[..elements[^1]];

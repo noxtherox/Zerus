@@ -197,14 +197,9 @@ internal static partial class MoveMarkdown
         }
 
         /// <summary>The last line <c>NativeNoteRename.content</c> replaces for
-        /// a setext title: cmark-gfm ends the heading on the line that closes
-        /// it, and the Swift code steps back from that line only when it is
-        /// empty (swift-markdown end column 1).</summary>
-        private int SetextLast(int underline)
-        {
-            var next = underline + 1;
-            return next < _lines.Count && _lines[next].ContentEnd > _lines[next].Start ? next : underline;
-        }
+        /// a setext title: stops at the underline line so a non-empty body line
+        /// immediately following <c>===</c> is never deleted.</summary>
+        private static int SetextLast(int underline) => underline;
 
         /// <summary>cmark <c>add_child</c>: closes blocks that cannot hold the
         /// child, then appends it. Returns the child's depth.</summary>

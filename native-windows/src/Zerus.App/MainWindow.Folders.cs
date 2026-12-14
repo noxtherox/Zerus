@@ -280,10 +280,11 @@ public sealed partial class MainWindow
         try
         {
             var target = plan.Destination;
-            // Tabs and collapsed state follow the folder.
+            // Tabs, collapsed state and collection folder filters follow the folder.
             RetargetFolderTabs(folder, target);
             if (_tabs.CollapsedFolders.Remove(folder)) _tabs.CollapsedFolders.Add(target);
             SaveTabs();
+            Collections.CollectionPrefs.RemapFolder(library.Root, folder, target);
             SidebarFolderRenamed(folder, target);
             var open = _session?.RelativePath;
             await CloseSessionAsync();

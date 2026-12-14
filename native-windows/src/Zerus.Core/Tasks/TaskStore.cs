@@ -124,6 +124,9 @@ public abstract record TaskChange
 
     public sealed record AddCategory(string Name) : TaskChange;
 
+    /// <summary>Renames a category and updates the reviewed tasks assigned to it.</summary>
+    public sealed record RenameCategory(string OriginalName, string Name, IReadOnlySet<string> Assigned) : TaskChange;
+
     /// <summary>Removes a category and clears it from the reviewed tasks.</summary>
     public sealed record DeleteCategory(string Name, IReadOnlySet<string> Assigned) : TaskChange;
 }
@@ -278,6 +281,39 @@ public static class TaskStore
                 }
                 categories.Add(name);
                 value["categoryOptions"] = categories.Cast<object?>().ToList();
+                break;
+            }
+            case TaskChange.RenameCategory rename:
+            {
+                RequireCategories();
+                var oldKey = Key(rename.OriginalName);
+                var nextName = Clean(rename.Name);
+                var nextKey = Key(nextName);
+                if (oldKey.Length == 0)
+                {
+                    throw new NoteOperationException("Choose a category to rename.");
+                }
+                var categories = TaskData.Strings(value.GetValueOrDefault("categoryOptions")) ?? data.Categories.ToList();
+                var index = categories.FindIndex(category => Key(category) == oldKey);
+                if (index < 0)
+                {
+                    throw new NoteOperationException("This category changed or was removed. Reload before renaming.");
+                }
+                if (categories.Where((_, i) => i != index).Any(category => Key(category) == nextKey))
+                {
+                    throw new NoteOperationException("That category already exists.");
+                }
+                if (!Affected("category", text => Key(text) == oldKey).SetEquals(rename.Assigned))
+                {
+                    throw new NoteOperationException("Tasks in this category changed. Review rename again.");
+                }
+                categories[index] = nextName;
+                value["categoryOptions"] = categories.Cast<object?>().ToList();
+                foreach (var task in records.OfType<Dictionary<string, object?>>().Where(task => task.GetValueOrDefault("category") is string text && Key(text) == oldKey))
+                {
+                    task["category"] = nextName;
+                    task["updatedAt"] = now;
+                }
                 break;
             }
             case TaskChange.DeleteCategory remove:

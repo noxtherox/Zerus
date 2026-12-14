@@ -308,6 +308,35 @@ public sealed partial class NoteEditor : UserControl
 
     internal int IndexOf(BlockRow row) => _rows.Children.IndexOf(row);
 
+    /// <summary>True when <paramref name="block"/> is the first block of the note (PR #59 title placeholder).</summary>
+    internal bool IsFirstBlock(Block block) => _session is not null && Blocks.Count > 0 && ReferenceEquals(Blocks[0], block);
+
+    /// <summary>PR #56 (<c>MacBlankSeparator.collapsedHeight</c>): the first blank
+    /// row after ordinary content draws as paragraph spacing rather than a full
+    /// empty line; further blank lines and gaps beside cards/quotes keep full height.</summary>
+    internal double BlankRowHeight(Block block)
+    {
+        var full = Math.Round(EditorStyle.BodySize * EditorStyle.LineHeight);
+        if (_session is null) return full;
+        var blocks = Blocks;
+        var index = -1;
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (ReferenceEquals(blocks[i], block)) { index = i; break; }
+        }
+        if (index <= 0 || block.Quote.Length > 0) return full;
+        var prev = blocks[index - 1];
+        if (prev.Kind is BlockKind.Blank or BlockKind.Code or BlockKind.Table or BlockKind.Rule or BlockKind.Quote || prev.Quote.Length > 0)
+        {
+            return full;
+        }
+        if (index + 1 < blocks.Count && blocks[index + 1].Kind is BlockKind.Code or BlockKind.Table or BlockKind.Rule)
+        {
+            return full;
+        }
+        return Math.Round(EditorStyle.BodySize * Math.Max(0.5, EditorStyle.ParagraphSpacingRatio));
+    }
+
     private BlockRow? RowAt(int index) => index >= 0 && index < _rows.Children.Count ? (BlockRow)_rows.Children[index] : null;
 
     private BlockRow? EditingRow => _rows.Children.OfType<BlockRow>().FirstOrDefault(row => row.IsEditing);
@@ -345,6 +374,17 @@ public sealed partial class NoteEditor : UserControl
                 _rows.Children.RemoveAt(existing);
             }
             _rows.Children.Insert(i, row);
+        }
+        // Blank separator heights depend on their neighbors (PR #56), and the
+        // first row's title placeholder depends on index 0 (PR #59).
+        for (var i = 0; i < _rows.Children.Count; i++)
+        {
+            var row = (BlockRow)_rows.Children[i];
+            if (row.Block.Kind == BlockKind.Blank)
+            {
+                var targetHeight = BlankRowHeight(row.Block);
+                if (Math.Abs(row.Height - targetHeight) > 0.5) row.Refresh();
+            }
         }
         ScheduleFaces();
     }

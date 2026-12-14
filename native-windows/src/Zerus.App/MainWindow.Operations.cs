@@ -104,14 +104,17 @@ public sealed partial class MainWindow
             var images = new MenuFlyoutItem { Text = "Images…", Icon = new FontIcon { Glyph = "" } };
             images.Click += (_, _) => ShowImages(session);
             menu.Items.Insert(1, images);
+            var newRevision = new MenuFlyoutItem { Text = "New Revision", Icon = new FontIcon { Glyph = "" }, IsEnabled = !NoteOperations.IsTrashed(session.RelativePath) && !WindowBusy };
+            newRevision.Click += async (_, _) => await QuickCreateRevisionAsync(session);
+            menu.Items.Insert(1, newRevision);
             var history = new MenuFlyoutItem { Text = "Version History…", Icon = new FontIcon { Glyph = "" } };
             history.Click += (_, _) => ShowHistory(session);
-            menu.Items.Insert(1, history);
+            menu.Items.Insert(2, history);
             // MacWorkspaceView editor menu: Organization History… (moves, pins, archives, property edits).
             var organization = new MenuFlyoutItem { Text = "Organization History…", Icon = new FontIcon { Glyph = "" } };
             organization.Click += (_, _) => ShowOrganizationHistory();
-            menu.Items.Insert(2, organization);
-            menu.Items.Insert(3, new MenuFlyoutSeparator());
+            menu.Items.Insert(3, organization);
+            menu.Items.Insert(4, new MenuFlyoutSeparator());
             AddFocusModeItem(menu);
             menu.ShowAt((FrameworkElement)sender);
         }
@@ -455,23 +458,90 @@ public sealed partial class MainWindow
         try
         {
             var name = NoteOperations.ImportName(Path.GetFileName(picked));
-            var path = session.AbsolutePath;
-            var revision = session.Revision;
-            await Task.Run(() =>
-            {
-                var imported = NoteOperations.ImportAsset(library.Root, name, File.ReadAllBytes(picked));
-                var content = VaultFiles.ReadText(path);
-                var updated = NoteOperations.AppendBlock(content, NoteOperations.AttachmentMarkdown(imported, name));
-                Zerus.Core.History.NoteHistory.SaveNote(library.Root, session.RelativePath, updated, revision);
-            });
-            await session.ReloadAsync();
-            Editor.Reload();
+            var imported = await Task.Run(() => NoteOperations.ImportAsset(library.Root, name, File.ReadAllBytes(picked)));
+            if (!ReferenceEquals(session, _session)) return;
+            // Insert through the editor as one undoable step (preserving prior undo history).
+            Editor.InsertAttachment(NoteOperations.AttachmentMarkdown(imported, name));
+            await session.SaveAsync();
             UpdateSaveStatus();
-            NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
+            if (session.State == SaveState.Saved)
+            {
+                NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
+                RefreshInspector();
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or EditException or NoteOperationException)
         {
             ShowStatus(InfoBarSeverity.Error, "Couldn't attach the file", error.Message);
+        }
+    }
+
+    /// <summary>One-click revision from the inspector Revisions header or note
+    /// menu (<c>MacWorkspace.quickCreateRevision</c>): commits the same plan the
+    /// review sheet uses, prompting when an external document is linked.</summary>
+    internal async Task QuickCreateRevisionAsync(NoteSession session, RevisionExternalChoice? external = null)
+    {
+        if (_library is not { } library || !ReferenceEquals(session, _session) || WindowBusy) return;
+        if (NoteOperations.IsTrashed(session.RelativePath))
+        {
+            ShowStatus(InfoBarSeverity.Warning, "Couldn't create revision", "Restore this note from Trash before changing revisions.");
+            return;
+        }
+        Zerus.Core.History.RevisionExternalFileChoiceException? prompt = null;
+        using (BeginBusy())
+        {
+            await session.SaveAsync();
+            if (session.State is SaveState.Conflict or SaveState.Failed || session.HasUnsavedChanges)
+            {
+                ShowStatus(InfoBarSeverity.Error, "Couldn't create revision", "Save or resolve this note’s draft before changing revisions.");
+                return;
+            }
+            try
+            {
+                if (Recovery.NoteDraftQueue.Guard(library.Root) is { } retained && await Task.Run(() => retained(session.RelativePath)))
+                {
+                    throw new NoteOperationException("Resolve or export this note’s retained recovery draft before restoring a version.");
+                }
+                var root = library.Root;
+                var path = session.RelativePath;
+                var expected = session.Revision;
+                await Task.Run(() =>
+                {
+                    var snapshot = Zerus.Core.History.RevisionEditing.Snapshot(root, path);
+                    if (Metadata.ContentRevision(snapshot.Content) != expected)
+                    {
+                        throw new NoteOperationException("The note changed on disk. Reload it and try again.");
+                    }
+                    var policy = RevisionExternalPrompt.ResolvePolicy(root, snapshot.Content, external);
+                    var plan = Zerus.Core.History.RevisionEditing.Prepare(snapshot, Zerus.Core.History.RevisionAction.Create, policy);
+                    Zerus.Core.History.RevisionEditing.Apply(root, plan);
+                });
+                if (!ReferenceEquals(session, _session)) return;
+                await session.ReloadAsync();
+                Editor.Reload();
+                UpdateSaveStatus();
+                NoteSaved(await Task.Run(() => Vault.ReadNote(library.Root, session.RelativePath)));
+                RefreshInspector();
+                ShowStatus(InfoBarSeverity.Success, "Revision saved", "The current revision is now the newest one.");
+                return;
+            }
+            catch (Zerus.Core.History.RevisionExternalFileChoiceException choice) when (external is null)
+            {
+                prompt = choice;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NoteOperationException or EditException or System.Text.Json.JsonException)
+            {
+                ShowStatus(InfoBarSeverity.Error, "Couldn't create revision", error.Message);
+                return;
+            }
+        }
+        if (prompt is not null && ReferenceEquals(session, _session))
+        {
+            var theme = (Content as FrameworkElement)?.RequestedTheme ?? ElementTheme.Default;
+            if (await RevisionExternalPrompt.ChooseAsync(Content.XamlRoot, prompt.FileName, theme) is { } selected)
+            {
+                await QuickCreateRevisionAsync(session, selected);
+            }
         }
     }
 

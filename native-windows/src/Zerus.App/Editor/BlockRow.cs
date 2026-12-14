@@ -136,13 +136,14 @@ internal sealed partial class BlockRow : Grid
             _ when block.IsListItem => new Thickness(0, 2 * scale, 0, after),
             _ => new Thickness(0, 2 * scale, 0, 2 * scale),
         };
-        MinHeight = block.Kind == BlockKind.Blank ? 10 : 0;
-        Height = block.Kind == BlockKind.Blank ? 10 : double.NaN;
+        var blankHeight = block.Kind == BlockKind.Blank ? _editor.BlankRowHeight(block) : 0;
+        MinHeight = blankHeight;
+        Height = block.Kind == BlockKind.Blank ? blankHeight : double.NaN;
 
         switch (block.Kind)
         {
             case BlockKind.Bullet:
-                _gutter.Child = GutterText(block.Indent >= 4 ? "▪" : block.Indent >= 2 ? "◦" : "•");
+                _gutter.Child = BulletMarker(block.Indent);
                 break;
             case BlockKind.Ordered:
                 _gutter.Child = GutterText(block.ListMarker);
@@ -174,6 +175,23 @@ internal sealed partial class BlockRow : Grid
         }
     }
 
+    /// <summary>PR #57 (<c>drawListBullets</c>): draws bullets optically centred
+    /// on the line's cap height instead of relying on font glyph baselines.</summary>
+    private static FrameworkElement BulletMarker(int indent)
+    {
+        var diameter = Math.Max(4.0, Math.Round(BodySize * 0.36));
+        var lineHeight = BodySize * EditorStyle.LineHeight;
+        // Cap height sits slightly above the vertical midpoint of the line box.
+        var top = Math.Max(0, Math.Round((lineHeight - diameter) * 0.48));
+        var brush = Brush("TextFillColorSecondaryBrush");
+        FrameworkElement shape = indent >= 4
+            ? new Microsoft.UI.Xaml.Shapes.Rectangle { Width = diameter, Height = diameter, Fill = brush, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(6, top, 0, 0) }
+            : indent >= 2
+                ? new Microsoft.UI.Xaml.Shapes.Ellipse { Width = diameter, Height = diameter, Stroke = brush, StrokeThickness = 1.25, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(6, top, 0, 0) }
+                : new Microsoft.UI.Xaml.Shapes.Ellipse { Width = diameter, Height = diameter, Fill = brush, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(6, top, 0, 0) };
+        return shape;
+    }
+
     private static TextBlock GutterText(string text) => new()
     {
         Text = text,
@@ -182,6 +200,18 @@ internal sealed partial class BlockRow : Grid
         HorizontalAlignment = HorizontalAlignment.Left,
         Margin = new Thickness(4, 0, 0, 0),
     };
+
+    /// <summary>PR #59 (<c>drawTitlePlaceholder</c>): empty first-block H1 draws
+    /// an "Untitled" hint outside the text storage, selection, clipboard and undo.</summary>
+    private bool IsTitlePlaceholder =>
+        Block.Kind == BlockKind.Heading && Block.HeadingLevel == 1 && Block.Quote.Length == 0
+        && Block.Text.Length == 0 && _editor.IsFirstBlock(Block);
+
+    private static SolidColorBrush TitlePlaceholderBrush()
+    {
+        var baseColor = Colour(Brush("TextFillColorPrimaryBrush"));
+        return new SolidColorBrush(Windows.UI.Color.FromArgb((byte)Math.Round(baseColor.A * 0.45), baseColor.R, baseColor.G, baseColor.B));
+    }
 
     private void ShowDisplay()
     {
@@ -379,9 +409,16 @@ internal sealed partial class BlockRow : Grid
             }
             if (_runs.Count == 0)
             {
-                // Keep a line's height so empty blocks can be clicked.
-                var spacer = new Run { Text = "​" };
-                paragraph.Inlines.Add(spacer);
+                if (IsTitlePlaceholder)
+                {
+                    paragraph.Inlines.Add(new Run { Text = "Untitled", Foreground = TitlePlaceholderBrush() });
+                }
+                else
+                {
+                    // Keep a line's height so empty blocks can be clicked.
+                    var spacer = new Run { Text = "​" };
+                    paragraph.Inlines.Add(spacer);
+                }
             }
         }
         if (_ghost && _face is not null)
@@ -504,9 +541,15 @@ internal sealed partial class BlockRow : Grid
         }
         var start = run.SourceOffsets.Length > 0 ? run.SourceOffsets[0] : -1;
         var markup = ImageMarkup.Find(Block.Text).FirstOrDefault(found => found.Start == start).Image;
-        // The Mac's image menu (MacMarkdown menu(for:)): Expand image, then
-        // Edit image… and Remove image… in an editable note.
+        // The Mac's image menu (MacMarkdown menu(for:)): Copy image, Reload image
+        // (for web images), Expand image, then Edit image… and Remove image… in an editable note.
         var menu = new MenuFlyout();
+        if (start >= 0)
+        {
+            var copy = new MenuFlyoutItem { Text = "Copy Image" };
+            copy.Click += (_, _) => _editor.CopyImage(this, start);
+            menu.Items.Add(copy);
+        }
         if (RemoteImages.IsRemote(run.Target!))
         {
             // Reload image (MacMarkdown retryMenuImage): always offered for web
@@ -686,6 +729,7 @@ internal sealed partial class BlockRow : Grid
         box.AccentColour = Colour(Brush("AccentTextFillColorPrimaryBrush"));
         box.Spans = Block.Kind == BlockKind.Code ? CodeSpans : null;
         box.Rich = Block.Kind is not (BlockKind.Code or BlockKind.Table);
+        box.Control.PlaceholderText = IsTitlePlaceholder ? "Untitled" : string.Empty;
         box.Restyle();
     }
 
@@ -1716,8 +1760,8 @@ internal sealed partial class BlockRow : Grid
                 e.Handled = true;
                 Wrap("`");
                 break;
-            case VirtualKey.Enter when !multiline && shift && !ctrl && Block.Kind == BlockKind.Paragraph:
-                // A line break inside the paragraph (MacMarkdown insertLineBreak).
+            case VirtualKey.Enter when !multiline && shift && !ctrl && Block.Kind is BlockKind.Paragraph or BlockKind.Quote or BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task:
+                // A line break inside the paragraph, list item or quote (MacMarkdown insertLineBreak).
                 e.Handled = true;
                 _editor.LineBreak(this, _textBox.SelectionStart, _textBox.SelectionLength);
                 break;

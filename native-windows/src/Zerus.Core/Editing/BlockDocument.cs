@@ -466,19 +466,28 @@ public sealed partial class BlockDocument
     public static string OneLine(string text) =>
         text.Contains('\n') ? System.Text.RegularExpressions.Regex.Replace(text, @"[ \t]*\n[ \t]*", " ") : text;
 
-    /// <summary>Shift+Enter in a paragraph: a hard line break (two spaces and
-    /// a newline, as the Mac writes a typed line break). Returns the caret, or
-    /// null for other blocks.</summary>
+    /// <summary>Shift+Enter in a paragraph, list item or quote: a hard line
+    /// break (two spaces and a newline, indented for list items or prefixed for
+    /// quotes, matching MacListEditing/MacMarkdown insertLineBreak). Returns the
+    /// caret, or null for other blocks.</summary>
     public CaretTarget? LineBreak(int index, int start, int length)
     {
         var block = _blocks[index];
-        if (block.Kind != BlockKind.Paragraph) return null;
+        if (block.Kind is not (BlockKind.Paragraph or BlockKind.Quote or BlockKind.Bullet or BlockKind.Ordered or BlockKind.Task))
+        {
+            return null;
+        }
         start = Math.Clamp(start, 0, block.Text.Length);
         length = Math.Clamp(length, 0, block.Text.Length - start);
         var left = block.Text[..start].TrimEnd(' ');
         if (!block.Text.Contains('\n')) block.InnerNewline = Newline;
-        block.SetText(left + "  \n" + block.Text[(start + length)..]);
-        return new CaretTarget(index, left.Length + 3);
+        var continuation = block.IsListItem
+            ? new string(' ', block.ContentColumn)
+            : block.Kind == BlockKind.Quote
+                ? block.Prefix
+                : string.Empty;
+        block.SetText(left + "  \n" + continuation + block.Text[(start + length)..]);
+        return new CaretTarget(index, left.Length + 3 + continuation.Length);
     }
 
     /// <summary>

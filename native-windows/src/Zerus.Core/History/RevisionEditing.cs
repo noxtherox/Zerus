@@ -42,6 +42,35 @@ public sealed record RevisionAction(RevisionActionKind Kind, string? Target = nu
     };
 }
 
+/// <summary>How a revision treats a document linked from outside the vault
+/// (<c>NativeRevisionExternalFiles</c>). Callers must choose explicitly; the
+/// default refuses so nothing changes silently.</summary>
+public abstract record RevisionExternalFiles
+{
+    private RevisionExternalFiles() { }
+
+    /// <summary>Refuse with <see cref="RevisionExternalFileChoiceException"/> so the UI can ask.</summary>
+    public sealed record AskOption : RevisionExternalFiles;
+
+    /// <summary>Keep the external connection as-is; restoring returns to the live original.</summary>
+    public sealed record KeepOriginalOption : RevisionExternalFiles;
+
+    /// <summary>Snapshot these bytes into the vault; the note uses that vault copy going forward.</summary>
+    public sealed record CopyOption(byte[] Bytes) : RevisionExternalFiles;
+
+    public static RevisionExternalFiles Ask { get; } = new AskOption();
+    public static RevisionExternalFiles KeepOriginal { get; } = new KeepOriginalOption();
+    public static RevisionExternalFiles Copy(byte[] bytes) => new CopyOption(bytes);
+}
+
+/// <summary>The note links an external document and the caller has not chosen how a
+/// revision should treat it (<c>NativeRevisionExternalFileChoice</c>).</summary>
+public sealed class RevisionExternalFileChoiceException(string fileName)
+    : NoteOperationException($"“{fileName}” is linked from outside the vault. Choose whether revisions keep its original location or copy it into the vault.")
+{
+    public string FileName { get; } = fileName;
+}
+
 /// <summary>A note and its revision index as read (<c>NativeRevisionSnapshot</c>).
 /// A note without revisions gets the synthetic "initial" revision.</summary>
 public sealed class RevisionSnapshot
@@ -156,11 +185,12 @@ public static partial class RevisionEditing
         return new RevisionSnapshot(root, notePath, bytes, content, index, stored);
     }
 
-    public static RevisionPlan Prepare(RevisionSnapshot snapshot, RevisionAction action) =>
-        Run(() => Prepare(snapshot, action, NewId, () => DateTimeOffset.UtcNow));
+    public static RevisionPlan Prepare(RevisionSnapshot snapshot, RevisionAction action, RevisionExternalFiles? externalFiles = null) =>
+        Run(() => Prepare(snapshot, action, NewId, () => DateTimeOffset.UtcNow, externalFiles ?? RevisionExternalFiles.Ask));
 
-    internal static RevisionPlan Prepare(RevisionSnapshot snapshot, RevisionAction action, Func<string> newId, Func<DateTimeOffset> now)
+    internal static RevisionPlan Prepare(RevisionSnapshot snapshot, RevisionAction action, Func<string> newId, Func<DateTimeOffset> now, RevisionExternalFiles? externalFiles = null)
     {
+        var externalPolicy = externalFiles ?? RevisionExternalFiles.Ask;
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(action);
         var root = snapshot.Root;
@@ -250,13 +280,40 @@ public static partial class RevisionEditing
             }
             if (props.Entry("zerus-file-kind")?.Value?.Display is { } kind)
             {
-                if (kind != "vault" || props.Entry("zerus-file-path")?.Value?.Display is not { } path)
+                if (kind == "vault")
                 {
-                    throw new NoteOperationException("Copy linked external files into the vault before creating a revision.");
+                    if (props.Entry("zerus-file-path")?.Value?.Display is not { } path)
+                    {
+                        throw new NoteOperationException("The linked vault file has no path. Its original data is preserved.");
+                    }
+                    if (IsTrue(props.Entry("zerus-file-managed")?.Value)) owned.Add(path);
+                    next = new AppleFrontmatter(next).Setting("zerus-file-path", AppleValue.FromText(Copy(path, metadata: true)));
+                    next = new AppleFrontmatter(next).Setting("zerus-file-managed", null);
                 }
-                if (IsTrue(props.Entry("zerus-file-managed")?.Value)) owned.Add(path);
-                next = new AppleFrontmatter(next).Setting("zerus-file-path", AppleValue.FromText(Copy(path, metadata: true)));
-                next = new AppleFrontmatter(next).Setting("zerus-file-managed", null);
+                else
+                {
+                    var name = props.Entry("zerus-file-name")?.Value?.Display ?? "The linked file";
+                    switch (externalPolicy)
+                    {
+                        case RevisionExternalFiles.AskOption:
+                            throw new RevisionExternalFileChoiceException(name);
+                        case RevisionExternalFiles.KeepOriginalOption:
+                            break;
+                        case RevisionExternalFiles.CopyOption(var bytes):
+                        {
+                            var last = name.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+                            var clean = Clean(string.IsNullOrEmpty(last) ? "Document" : last);
+                            var destination = folder + "/" + copied.Count.ToString(CultureInfo.InvariantCulture) + "-" + clean;
+                            copies[destination] = bytes;
+                            copied["external:" + destination] = destination;
+                            next = new AppleFrontmatter(next).Setting("zerus-file-kind", AppleValue.FromText("vault"));
+                            next = new AppleFrontmatter(next).Setting("zerus-file-location", null);
+                            next = new AppleFrontmatter(next).Setting("zerus-file-path", AppleValue.FromText(destination));
+                            next = new AppleFrontmatter(next).Setting("zerus-file-managed", null);
+                            break;
+                        }
+                    }
+                }
             }
             if (props.Entry("zerus-attachments") is { } entry)
             {

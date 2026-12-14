@@ -517,6 +517,66 @@ internal static class CollectionPrefs
         }
     }
 
+    /// <summary><c>MacNavigationState.remappedCollections</c>: remaps folder keys
+    /// and folder filters in every stored collection for this vault when a folder
+    /// moves or is renamed; the moved folder's view replaces any stale state at
+    /// the destination.</summary>
+    public static void RemapFolder(string root, string source, string destination)
+    {
+        if (string.Equals(source, destination, StringComparison.Ordinal) || !State.TryGetValue(root, out var vault) || vault.Count == 0)
+        {
+            return;
+        }
+        static bool Within(string path, string prefix) =>
+            string.Equals(path, prefix, StringComparison.Ordinal) || path.StartsWith(prefix + "/", StringComparison.Ordinal);
+        static string RemapPath(string path, string from, string to) =>
+            string.Equals(path, from, StringComparison.Ordinal) ? to
+            : path.StartsWith(from + "/", StringComparison.Ordinal) ? to + path[from.Length..]
+            : path;
+
+        var changed = false;
+        var remapped = new Dictionary<string, StoredFilters>(StringComparer.Ordinal);
+        void Copy(string key, StoredFilters stored)
+        {
+            if (stored.Folders.Count > 0)
+            {
+                var updated = stored.Folders.Select(folder => RemapPath(folder, source, destination)).Distinct(StringComparer.Ordinal).ToList();
+                if (!updated.SequenceEqual(stored.Folders, StringComparer.Ordinal))
+                {
+                    stored.Folders = updated;
+                    changed = true;
+                }
+            }
+            remapped[key] = stored;
+        }
+        foreach (var (key, value) in vault)
+        {
+            if (!key.StartsWith("folder:", StringComparison.Ordinal) || !Within(key[7..], source)) Copy(key, value);
+        }
+        foreach (var (key, value) in vault)
+        {
+            if (key.StartsWith("folder:", StringComparison.Ordinal) && Within(key[7..], source))
+            {
+                var nextKey = "folder:" + RemapPath(key[7..], source, destination);
+                if (!string.Equals(nextKey, key, StringComparison.Ordinal)) changed = true;
+                Copy(nextKey, value);
+            }
+        }
+        if (!changed) return;
+        State[root] = remapped;
+        if (FilePath is { } path)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                NoteEdit.AtomicWrite(path, JsonSerializer.Serialize(State, CollectionJsonContext.Default.DictionaryStringDictionaryStringStoredFilters), expectedRevision: null);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
     public static void Set(string root, string key, StoredFilters filters)
     {
         if (!State.TryGetValue(root, out var vault))

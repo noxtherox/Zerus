@@ -6,8 +6,9 @@
 //   pnpm windows:native:test                  Zerus.Core parity tests
 //   pnpm windows:native:run [vault-folder]    build, then launch (optionally on a vault)
 //   pnpm windows:native:publish               Release Native AOT publish (needs the MSVC linker)
+//   node scripts/native-windows.mjs stage-cli Build and stage zerus.exe + SKILL.md into Assets/CLI
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { arch } from 'node:os';
 import { resolve } from 'node:path';
 
@@ -31,14 +32,48 @@ try {
   throw new Error('The .NET 10 SDK pinned in native-windows/global.json is required: winget install Microsoft.DotNet.SDK.10');
 }
 
+function stageCli({ required = false } = {}) {
+  const cliAssetsDir = resolve(root, 'src/Zerus.App/Assets/CLI');
+  mkdirSync(cliAssetsDir, { recursive: true });
+  const skillSource = resolve('src-tauri/skills/zerus-skill.md');
+  if (existsSync(skillSource)) {
+    copyFileSync(skillSource, resolve(cliAssetsDir, 'SKILL.md'));
+  }
+  try {
+    execFileSync('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '-p', 'zerus-cli', '--release', '--locked'], { stdio: 'inherit', env });
+    const cli = resolve('src-tauri/target/release/zerus.exe');
+    if (!existsSync(cli)) throw new Error(`Built CLI not found: ${cli}`);
+    const cargoToml = readFileSync(resolve('src-tauri/crates/zerus-cli/Cargo.toml'), 'utf8');
+    const expectedVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+    if (expectedVersion) {
+      const actual = execFileSync(cli, ['--version'], { encoding: 'utf8', env }).trim();
+      if (actual !== `zerus ${expectedVersion}`) {
+        throw new Error(`CLI binary version mismatch: expected "zerus ${expectedVersion}", received "${actual}"`);
+      }
+    }
+    copyFileSync(cli, resolve(cliAssetsDir, 'zerus.exe'));
+    console.log(`Bundled the Windows CLI (zerus.exe${expectedVersion ? ` ${expectedVersion}` : ''}) and SKILL.md.`);
+    return true;
+  } catch (error) {
+    if (required) throw error;
+    console.warn(`Skipping the Windows CLI: ${error.code === 'ENOENT' ? 'cargo is not installed' : error.message}`);
+    return false;
+  }
+}
+
 switch (action) {
+  case 'stage-cli':
+    stageCli({ required: true });
+    break;
   case 'build':
+    if (!existsSync(resolve(root, 'src/Zerus.App/Assets/CLI/zerus.exe'))) stageCli();
     dotnet(['build', app, '-r', rid]);
     break;
   case 'test':
     dotnet(['test', '--project', tests]);
     break;
   case 'run': {
+    if (!existsSync(resolve(root, 'src/Zerus.App/Assets/CLI/zerus.exe'))) stageCli();
     dotnet(['build', app, '-r', rid]);
     const exe = resolve(`artifacts/native-windows/bin/Zerus.App/debug_${rid}/Zerus.exe`);
     if (!existsSync(exe)) throw new Error(`Built app not found: ${exe}`);
@@ -48,22 +83,13 @@ switch (action) {
     break;
   }
   case 'publish': {
-    // Bundle the Windows CLI (zerus.exe) when Rust is available, like the
-    // macOS app bundles its CLI; otherwise the CLI settings explain it's absent.
-    try {
-      execFileSync('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '-p', 'zerus-cli', '--release', '--locked'], { stdio: 'inherit', env });
-      const cli = resolve('src-tauri/target/release/zerus.exe');
-      if (existsSync(cli)) {
-        copyFileSync(cli, resolve(root, 'src/Zerus.App/Assets/CLI/zerus.exe'));
-        console.log('Bundled the Windows CLI (zerus.exe).');
-      }
-    } catch (error) {
-      console.warn(`Skipping the Windows CLI: ${error.code === 'ENOENT' ? 'cargo is not installed' : error.message}`);
-    }
+    // Bundle the Windows CLI (zerus.exe) and SKILL.md when Rust is available,
+    // matching macOS native-macos-cli.mjs.
+    stageCli();
     dotnet(['publish', app, '-c', 'Release', '-r', rid]);
     console.log(`Published: ${resolve(`artifacts/native-windows/publish/Zerus.App/release_${rid}`)}`);
     break;
   }
   default:
-    throw new Error('Use build, test, run or publish.');
+    throw new Error('Use build, test, run, publish or stage-cli.');
 }

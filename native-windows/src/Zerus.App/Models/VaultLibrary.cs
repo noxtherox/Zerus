@@ -67,6 +67,8 @@ public sealed partial class NoteItem(ScannedNote note, bool fileRow = false) : S
     /// headings, so a setext title's <c>===</c> never shows.</summary>
     private static string BuildExcerpt(ScannedNote note) => Zerus.Core.Search.NoteSnippet.Excerpt(note.Path, note.Content);
 
+    public override string ToString() => Title;
+
     internal static string FormatRelative(DateTimeOffset time)
     {
         var today = DateTimeOffset.Now.Date;
@@ -126,6 +128,8 @@ public sealed partial class FolderItem(string label, string? path, int depth, in
     public Microsoft.UI.Xaml.Visibility ChevronVisibility => HasChildren ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public string ChevronGlyph => Collapsed ? "" : "";
     public string ChevronName => (Collapsed ? "Expand " : "Collapse ") + Label;
+
+    public override string ToString() => Label;
 
     /// <summary>Identifies the row across rebuilds, to keep the selection.</summary>
     public string Key => Kind == CollectionKind.Folder ? "folder:" + Path : Kind.ToString();

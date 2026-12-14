@@ -65,6 +65,7 @@ final class NativeNoteRenameTests: XCTestCase {
         let cases = [
             ("# Old\r\n\r\nBody ![Missing](assets/missing.png)\r\n", "# New\r\n\r\nBody ![Missing](assets/missing.png)\r\n"),
             ("Old\n===\n\nBody.", "# New\n\nBody."),
+            ("Old\n===\nBody.\n", "# New\nBody.\n"),
             ("```md\n# Example\n```\n\n# Actual\nBody.\n", "# New\n\n```md\n# Example\n```\n\n# Actual\nBody.\n"),
             ("<!-- # Example -->\n\n<script>\n# Literal\n</script>\nBody.", "# New\n\n<!-- # Example -->\n\n<script>\n# Literal\n</script>\nBody.")
         ]

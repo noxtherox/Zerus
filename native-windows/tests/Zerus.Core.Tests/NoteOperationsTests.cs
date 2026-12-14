@@ -26,7 +26,8 @@ public sealed class NoteOperationsTests : IDisposable
         Assert.Equal("Notes/Untitled 2.md", second);
         Assert.Equal("A-B- c-.md", root);
         var content = File.ReadAllText(Full(first));
-        Assert.Matches("^---\nzerus-id: [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\n---\n# Untitled\n\n$", content);
+        Assert.Matches("^---\nzerus-id: [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\n---\n#\n\n$", content);
+        Assert.Equal("Untitled", Vault.ReadNote(_root, first).Title);
         Assert.Equal("# A/B: c?", File.ReadAllText(Full(root)).Split('\n')[3]);
         Assert.Throws<NoteOperationException>(() => NoteOperations.CreateNote(_root, "Notes", "  "));
     }
@@ -37,7 +38,9 @@ public sealed class NoteOperationsTests : IDisposable
         Assert.Equal("_CON", NoteOperations.SuggestedFileName("CON"));
         Assert.Equal("Untitled", NoteOperations.SuggestedFileName("..."));
         Assert.Equal("a-b", NoteOperations.SuggestedFileName(".a#b. "));
-        Assert.Equal(180, System.Text.Encoding.UTF8.GetByteCount(NoteOperations.SuggestedFileName(new string('é', 200))));
+        var accented = NoteOperations.SuggestedFileName(new string('é', 200));
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(accented) <= 180);
+        Assert.Equal(180, System.Text.Encoding.UTF8.GetByteCount(accented.Normalize(System.Text.NormalizationForm.FormD)));
     }
 
     [Fact]

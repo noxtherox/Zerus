@@ -23,7 +23,7 @@ public sealed record SchemaReview(
     public bool Removing => Definition is null;
 
     public string Title => Definition is null ? "Remove folder property"
-        : OriginalName is null ? "Add folder property"
+        : OriginalName is null ? (Definition.Type == PropertyType.Relation ? "Add relation" : "Add folder property")
         : OriginalName != Definition.Name ? "Rename folder property"
         : "Update folder property";
 }
@@ -44,6 +44,43 @@ public sealed record RelationRepairIssue(string Path, string Name, string Reason
 public static class SchemaMaintenance
 {
     internal static string NewId() => Guid.NewGuid().ToString("D");
+
+    /// <summary><c>MacAddRelationRequest.review</c>: prepares a folder-scoped
+    /// relation definition from the note inspector, refusing names already used
+    /// on this note or requiring conversion of existing values on other notes.</summary>
+    public static SchemaReview PrepareInspectorRelation(SchemaSnapshot snapshot, string notePath, string name, string targetFolder, bool multiple, bool showInverse) =>
+        PrepareInspectorRelation(snapshot, notePath, name, targetFolder, multiple, showInverse, NewId);
+
+    internal static SchemaReview PrepareInspectorRelation(SchemaSnapshot snapshot, string notePath, string name, string targetFolder, bool multiple, bool showInverse, Func<string> newId)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (string.IsNullOrEmpty(notePath) || notePath.StartsWith(".trash/", StringComparison.Ordinal) || notePath.StartsWith(".zerus/", StringComparison.Ordinal))
+        {
+            throw new NoteOperationException("The note moved or is unavailable. Reopen Add relation.");
+        }
+        var owner = AppleText.Folder(notePath);
+        var definition = new FolderProperty(
+            AppleText.TrimWhitespaceAndNewlines(name ?? string.Empty),
+            PropertyType.Relation,
+            Owner: owner,
+            RelationTypeKey: targetFolder ?? string.Empty,
+            RelationMultiple: multiple,
+            RelationInverseHidden: !showInverse).ValidatedRelation();
+        var source = snapshot.Notes.FirstOrDefault(note => note.Path == notePath)
+            ?? throw new NoteOperationException("The note moved or is unavailable. Reopen Add relation.");
+        if (new AppleFrontmatter(source.Content).Entry(definition.Name) is not null
+            || snapshot.Effective(notePath).Any(existing => existing.Id == definition.Id))
+        {
+            throw new NoteOperationException($"This note already has a property named “{definition.Name}”. Choose another name.");
+        }
+        var review = Prepare(snapshot, owner, null, definition, newId);
+        // Converting existing values belongs in Folder properties.
+        if (review.NoteChanges.Count > 0)
+        {
+            throw new NoteOperationException("Other notes already use this name. Choose another name or convert those values in Folder properties.");
+        }
+        return review;
+    }
 
     /// <summary><c>prepareMacSchemaReview</c>: plans adding (no
     /// <paramref name="originalName"/>), changing or removing (no

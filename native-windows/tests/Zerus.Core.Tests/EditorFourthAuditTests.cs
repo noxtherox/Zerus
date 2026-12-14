@@ -78,7 +78,10 @@ public sealed class EditorFourthAuditTests
         var crlf = BlockDocument.Parse("ab\r\n");
         crlf.LineBreak(0, 1, 0);
         Assert.Equal("a  \r\nb\r\n", crlf.Serialize());
-        Assert.Null(BlockDocument.Parse("- item\n").LineBreak(0, 2, 0));
+        var list = BlockDocument.Parse("- item\n");
+        Assert.NotNull(list.LineBreak(0, 2, 0));
+        Assert.Equal("- it  \n  em\n", list.Serialize());
+        Assert.Null(BlockDocument.Parse("# Heading\n").LineBreak(0, 2, 0));
         // Enter still splits the paragraph.
         var split = BlockDocument.Parse("one  \ntwo\n");
         split.Split(0, 5);

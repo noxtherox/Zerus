@@ -159,6 +159,13 @@ public static class TaskViews
         return ($"Delete “{list.Name}”?", $"{assigned.Count} tasks move to {data.GeneralName}. Their supporting notes are kept.", new TaskChange.DeleteList(list, assigned));
     }
 
+    /// <summary>The reviewed rename of a category, with confirmation text.</summary>
+    public static (string Title, string Detail, TaskChange Change) RenameCategoryReview(TaskData data, string from, string to)
+    {
+        var assigned = AssignedToCategory(data.Tasks, from);
+        return ($"Rename “{from}” to “{to}”?", $"Update this category on {assigned.Count} task{(assigned.Count == 1 ? "" : "s")}.", new TaskChange.RenameCategory(from, to, assigned));
+    }
+
     /// <summary>The reviewed removal of a category, with the Mac confirmation text.</summary>
     public static (string Title, string Detail, TaskChange Change) DeleteCategoryReview(TaskData data, string category)
     {
