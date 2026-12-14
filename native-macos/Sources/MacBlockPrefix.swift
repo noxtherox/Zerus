@@ -79,9 +79,11 @@ struct MacBlockPrefix {
         return String(quotes[..<last])
     }
     var toggledChecklist: String { replacingMarker(marker.contains("[ ]") ? marker.replacingOccurrences(of: "[ ]", with: "[x]") : marker.replacingOccurrences(of: "[x]", with: "[ ]").replacingOccurrences(of: "[X]", with: "[ ]")) }
+    static let listInset: CGFloat = 16
     var style: NSParagraphStyle {
         let style = MacTypography.current.style(heading: heading, list: list)
-        let offset = CGFloat(depth * 18 + indent * 9)
+        // Markers sit inside the text column, not flush with prose.
+        let offset = CGFloat(depth * 18 + indent * 9) + (list ? Self.listInset : 0)
         style.firstLineHeadIndent = offset; style.headIndent = offset + (list ? Self.markerWidth(display) : 0)
         return style
     }
