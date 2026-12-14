@@ -5335,7 +5335,7 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
             let font = rich.attribute(.font, at: paragraph.location, effectiveRange: nil) as? NSFont ?? MacMarkdown.font("")
             let baseline = line.minY + manager.location(forGlyphAt: glyph).y
             let diameter = (font.pointSize * 0.42).rounded()
-            let center = NSPoint(x: bullet.midX + self.textContainerOrigin.x, y: baseline - font.xHeight / 2 + self.textContainerOrigin.y)
+            let center = NSPoint(x: bullet.midX + self.textContainerOrigin.x, y: baseline - font.capHeight / 2 + self.textContainerOrigin.y)
             NSBezierPath(ovalIn: NSRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)).fill()
         }
     }
