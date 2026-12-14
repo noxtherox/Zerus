@@ -43,12 +43,17 @@ final class MacInspectorPolishTests: XCTestCase {
         XCTAssertTrue(MacVersionTimeline.entries(revisions: [], currentID: nil, snapshots: []).isEmpty)
     }
 
-    func testVersionDatesSayTodayAndYesterday() {
-        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "UTC")!
-        let now = Date(timeIntervalSince1970: 1_797_250_000)
-        XCTAssertTrue(MacVersionTimeline.dateText(now.addingTimeInterval(-60), now: now, calendar: calendar).hasPrefix("Today, "))
-        XCTAssertTrue(MacVersionTimeline.dateText(now.addingTimeInterval(-86_400), now: now, calendar: calendar).hasPrefix("Yesterday, "))
-        XCTAssertFalse(MacVersionTimeline.dateText(now.addingTimeInterval(-86_400 * 5), now: now, calendar: calendar).hasPrefix("Today"))
+    func testVersionDatesStayShort() {
+        // Formatting uses the current time zone, so build the calendar from it.
+        let calendar = Calendar.current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 15))!
+        let today = calendar.date(byAdding: .hour, value: -2, to: now)!
+        XCTAssertEqual(MacVersionTimeline.dateText(today, now: now, calendar: calendar), today.formatted(date: .omitted, time: .shortened))
+        XCTAssertEqual(MacVersionTimeline.dateText(calendar.date(byAdding: .day, value: -1, to: now)!, now: now, calendar: calendar), "Yesterday")
+        let older = calendar.date(byAdding: .day, value: -5, to: now)!
+        XCTAssertEqual(MacVersionTimeline.dateText(older, now: now, calendar: calendar), older.formatted(.dateTime.day().month(.abbreviated)))
+        let lastYear = calendar.date(byAdding: .year, value: -1, to: now)!
+        XCTAssertEqual(MacVersionTimeline.dateText(lastYear, now: now, calendar: calendar), lastYear.formatted(.dateTime.day().month(.abbreviated).year()))
     }
 
     func testVersionHistoryTitle() {

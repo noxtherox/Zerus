@@ -10458,9 +10458,11 @@ the separate drag handle is gone and sections still reorder by dragging their
 title. Section and relation-group counts are removed.
 
 Revisions is renamed **Version history**. It shows the newest four entries of
-saved revisions (ringed dots, the current one filled with a Current badge) and
+saved revisions (ringed dots, the current one filled with a Current badge; dates show the time
+today, then "Yesterday" or the day, with the full date in the tooltip) and
 automatic snapshots (small dots) on one timeline, always including the current
-revision. Rows open that version in the browser, which is now titled Version
+revision, and re-reads versions two seconds after a save so new snapshots appear
+while you write. Rows open that version in the browser, which is now titled Version
 history with Revisions / Automatic snapshots tabs. Each relation group keeps a
 + to link another note; Backlinks are no longer listed in the inspector.
 

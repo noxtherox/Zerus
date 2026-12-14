@@ -325,13 +325,14 @@ enum MacVersionTimeline {
         if let current = all.first(where: \.current), !shown.contains(current) { shown[shown.count - 1] = current }
         return shown
     }
+    /// Short enough to sit beside "Revision 12" and the Current badge in the
+    /// narrowest inspector: today's time, "Yesterday", or the day. The row's
+    /// tooltip carries the full date and time.
     static func dateText(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
-        let time = date.formatted(date: .omitted, time: .shortened)
-        if calendar.isDate(date, inSameDayAs: now) { return "Today, " + time }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday, " + time }
+        if calendar.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        let day = sameYear ? date.formatted(.dateTime.day().month(.abbreviated)) : date.formatted(.dateTime.day().month(.abbreviated).year())
-        return day + ", " + time
+        return sameYear ? date.formatted(.dateTime.day().month(.abbreviated)) : date.formatted(.dateTime.day().month(.abbreviated).year())
     }
 }
 
@@ -376,18 +377,20 @@ private struct MacInspectorVersionRow: View {
         Button(action: open) {
             HStack(spacing: 6) {
                 dot.frame(width: MacInspectorMetrics.iconWidth)
+                // The title keeps its width; long snapshot labels truncate first.
                 Text(entry.title).foregroundStyle(entry.revision ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)).lineLimit(1)
+                    .truncationMode(.tail).layoutPriority(1)
                 if entry.current {
                     Text("Current").macFont(.system(size: 10.5, weight: .semibold)).padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Color.green.opacity(0.18), in: Capsule()).foregroundStyle(.green)
+                        .background(Color.green.opacity(0.18), in: Capsule()).foregroundStyle(.green).fixedSize()
                 }
                 Spacer(minLength: 4)
-                if let date = entry.date { Text(MacVersionTimeline.dateText(date)).macFont(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary).lineLimit(1) }
+                if let date = entry.date { Text(MacVersionTimeline.dateText(date)).macFont(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary).lineLimit(1).fixedSize() }
             }.macFont(.system(size: 12.5)).padding(.horizontal, 6).frame(minHeight: MacInspectorMetrics.rowHeight)
                 .background(hovering ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: MacInspectorMetrics.rowRadius))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { hovering = $0 }
-            .help(entry.revision ? "Open " + entry.title : "Open this automatic snapshot")
+            .help((entry.revision ? "Open " + entry.title : "Open this automatic snapshot") + (entry.date.map { " (" + $0.formatted(date: .abbreviated, time: .shortened) + ")" } ?? ""))
     }
     @ViewBuilder private var dot: some View {
         if entry.revision {
