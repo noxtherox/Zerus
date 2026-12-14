@@ -142,6 +142,32 @@ final class MacBlankSeparatorTests: XCTestCase {
 
     private func location(of text: String, in view: NSTextView) -> Int { (view.string as NSString).range(of: text).location }
 
+    func testCaretExcludesLineSpacingWithoutMovingText() throws {
+        let body = Array(repeating: "This is the person that is", count: 12).joined(separator: " ")
+        try withEditor("# Heading\n" + body + "\nLast") { view, _, window in
+            let manager = try XCTUnwrap(view.layoutManager)
+            let text = view.attributedString()
+            let start = location(of: "This", in: view)
+            let last = location(of: "Last", in: view)
+            let end = last - 1
+            let first = fragment(view, at: start)
+            XCTAssertGreaterThan(fragment(view, at: end).minY, first.minY, "Exercise wrapped text")
+            for index in [location(of: "Heading", in: view), start, end, last] {
+                let font = try XCTUnwrap(text.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+                let range = NSRange(location: index, length: 0)
+                view.setSelectedRange(range)
+                let screen = view.firstRect(forCharacterRange: range, actualRange: nil)
+                let caret = view.convert(window.convertFromScreen(screen), from: nil)
+                let glyph = manager.glyphIndexForCharacter(at: index)
+                let baseline = fragment(view, at: index).minY + manager.location(forGlyphAt: glyph).y
+                XCTAssertEqual(caret.minY - view.textContainerOrigin.y + manager.defaultBaselineOffset(for: font), baseline, accuracy: 0.5)
+                XCTAssertEqual(caret.height, manager.defaultLineHeight(for: font), accuracy: 0.5)
+            }
+            let bodyFont = try XCTUnwrap(text.attribute(.font, at: start, effectiveRange: nil) as? NSFont)
+            XCTAssertEqual(first.height, manager.defaultLineHeight(for: bodyFont) + MacTypography.current.lineSpacing, accuracy: 0.5)
+        }
+    }
+
     func testStoryDrawsSeparatorsAsSpacingInTheEditor() throws {
         try withEditor(story) { view, coordinator, _ in
             let rich = view.attributedString()

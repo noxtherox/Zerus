@@ -5307,14 +5307,25 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
         setOpenSeparator(blankCaretRow())
     }
     func layoutManager(_ layoutManager: NSLayoutManager, shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>, lineFragmentUsedRect: UnsafeMutablePointer<NSRect>, baselineOffset: UnsafeMutablePointer<CGFloat>, in textContainer: NSTextContainer, forGlyphRange glyphRange: NSRange) -> Bool {
-        guard isRichText, glyphRange.length == 1, let text = layoutManager.textStorage else { return false }
+        guard isRichText, glyphRange.length > 0, let text = layoutManager.textStorage else { return false }
         let characters = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        guard characters.length == 1, !isOpenSeparator(characters.location),
-              let height = MacBlankSeparator.collapsedHeight(text, row: characters.location),
-              height < lineFragmentRect.pointee.height else { return false }
-        lineFragmentRect.pointee.size.height = height
-        lineFragmentUsedRect.pointee.size.height = min(lineFragmentUsedRect.pointee.height, height)
-        baselineOffset.pointee = min(baselineOffset.pointee, height)
+        if characters.length == 1, !isOpenSeparator(characters.location),
+           let height = MacBlankSeparator.collapsedHeight(text, row: characters.location),
+           height < lineFragmentRect.pointee.height {
+            lineFragmentRect.pointee.size.height = height
+            lineFragmentUsedRect.pointee.size.height = min(lineFragmentUsedRect.pointee.height, height)
+            baselineOffset.pointee = min(baselineOffset.pointee, height)
+            return true
+        }
+
+        // AppKit sizes the caret from the used rect. Keep the extra leading in
+        // the full fragment so the next line and the glyph baseline stay put.
+        // The last line without a newline already omits that leading.
+        guard characters.location < text.length,
+              NSMaxRange(characters) < text.length || (text.string as NSString).character(at: text.length - 1) == 10,
+              let style = text.attribute(.paragraphStyle, at: characters.location, effectiveRange: nil) as? NSParagraphStyle,
+              style.lineSpacing > 0, style.lineSpacing < lineFragmentUsedRect.pointee.height else { return false }
+        lineFragmentUsedRect.pointee.size.height -= style.lineSpacing
         return true
     }
     private func drawListBullets(_ dirtyRect: NSRect) {
