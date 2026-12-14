@@ -36,6 +36,7 @@ struct MacWorkspaceView: View {
     /// Relation groups ("<note path>|<relation>") the user expanded past the newest few.
     @State private var expandedRelationGroups: Set<String> = []
     @State private var schemaOwner: String?
+    @State private var newRelation: MacAddRelationRequest?
     @State private var propertyName = ""
     @State private var propertyValue = ""
     @State private var filePreview: URL?
@@ -152,6 +153,7 @@ struct MacWorkspaceView: View {
         .macSheet(item: $typedProperty) { edit in MacPropertyEditor(store: store, edit: edit) }
         .macSheet(isPresented: Binding(get: { relationName != nil }, set: { if !$0 { relationName = nil } })) { if let name = relationName { MacRelationEditor(store: store, name: name) } }
         .macSheet(isPresented: Binding(get: { schemaOwner != nil }, set: { if !$0 { schemaOwner = nil } })) { if let owner = schemaOwner { MacSchemaEditor(store: store, owner: owner) } }
+        .macSheet(item: $newRelation) { MacAddRelationView(store: store, request: $0) }
         .macSheet(isPresented: $fileLocations) { MacFileLocationsView(workspace: store) }
         .macSheet(item: $fileHubRequest) { request in MacFileHubEditor(workspace: store, request: request, initialSource: hubInitialSource) { note in Task { await store.openNote(note.path) } } }
         .macSheet(item: $store.previewDocument) { lease in MacLeasedPreview(lease: lease) }
@@ -752,6 +754,11 @@ struct MacWorkspaceView: View {
                         }
                     }
                 }.padding(.bottom, 6)
+            }
+            if let request = MacAddRelationRequest(note: note, workspaceID: store.workspaceID) {
+                MacInspectorAction(title: "Add relation", icon: "plus") { newRelation = request }
+                    .disabled(store.busy || store.schemaMaintenanceSaving)
+                    .help("Define a relation for " + NativeVaultRoot.label(request.owner))
             }
             VStack(alignment: .leading, spacing: 4) {
                 MacInspectorGroupHeader(title: "Backlinks", count: store.backlinks.count, icon: "arrow.uturn.left")
