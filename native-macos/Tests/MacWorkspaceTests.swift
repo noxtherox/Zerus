@@ -121,6 +121,43 @@ final class MacWorkspaceTests: XCTestCase {
         }
     }
 
+    func testAskPanelOpensAndClosesAtMaximumZoom() async throws {
+        let suite = "Zerus-ask-zoom-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        preferences.set(150, forKey: "zerus.mac.interfaceZoom")
+        try await withVault(["Work/Alpha.md": "# Alpha\n"]) { _, store in
+            await store.openCollection("Work", folder: true)
+            store.viewMode = "Gallery"
+            let host = NSHostingView(rootView: MacWorkspaceViewport(store: store).defaultAppStorage(preferences))
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: 0, width: 1500, height: 900), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.makeKeyAndOrderFront(nil)
+            defer { window.contentView = nil; window.close() }
+
+            @MainActor func promptIsVisible() -> Bool {
+                func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+                return descendants(host).compactMap { $0 as? NSTextField }.contains { field in
+                    guard let prompt = field.placeholderString,
+                          ["Ask about your notes…", "Set up on-device AI to ask"].contains(prompt),
+                          !field.isHiddenOrHasHiddenAncestor else { return false }
+                    return host.bounds.intersects(field.convert(field.visibleRect, to: host))
+                }
+            }
+            for visible in [true, false] {
+                store.showLocalChat = visible
+                // A partially opened inspector is already visible. Let AppKit
+                // finish the transition before asking it to reverse direction.
+                for _ in 0..<24 {
+                    host.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                XCTAssertEqual(promptIsVisible(), visible)
+            }
+        }
+    }
+
     func testWorkspaceSearchFieldsTakePointerFocusAndTypingAtInterfaceZoom() async throws {
         let suite = "Zerus-search-pointer-" + UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -131,7 +168,7 @@ final class MacWorkspaceTests: XCTestCase {
                 let standalone = mode == "Tasks" || mode == "External Notes"
                 await store.openCollection(standalone ? mode : "Work", folder: !standalone)
                 if !standalone { store.viewMode = mode }
-                let host = NSHostingView(rootView: MacZoomViewport { MacWorkspaceView(store: store) }.defaultAppStorage(preferences))
+                let host = NSHostingView(rootView: MacWorkspaceViewport(store: store).defaultAppStorage(preferences))
                 let window = NSWindow(contentRect: NSRect(x: -20000, y: 0, width: 960, height: 850), styleMask: [.titled, .closable], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
                 defer { window.contentView = nil; window.close() }

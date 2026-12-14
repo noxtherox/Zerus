@@ -3,6 +3,22 @@ import AppKit
 import PDFKit
 import WebKit
 
+/// Keep the inspector's native split view at window scale so pointer events
+/// reach the same coordinates as the controls in each zoomed pane.
+struct MacWorkspaceViewport: View {
+    let store: MacWorkspace
+    @AppStorage("zerus.mac.interfaceZoom") private var percentage = 100
+
+    var body: some View {
+        let factor = MacInterfaceZoom.factor(percentage)
+        MacZoomViewport(separatesToolbar: false) { MacWorkspaceView(store: store) }
+            .inspector(isPresented: Binding(get: { store.showLocalChat && !CloudAIFeature.enabled && store.root != nil }, set: { store.showLocalChat = $0 })) {
+                MacZoomViewport(separatesToolbar: false) { MacLocalChatPanel(store: store) }
+                    .inspectorColumnWidth(min: 300 * factor, ideal: 380 * factor, max: 560 * factor)
+            }
+    }
+}
+
 struct MacWorkspaceView: View {
     @Environment(\.macTheme) private var theme
     private var macAccent: Color { theme.color(.accent) }
@@ -129,9 +145,6 @@ struct MacWorkspaceView: View {
         .macSheet(isPresented: $store.showSearch) { MacSearchView(workspace: store) }
         .macSheet(item: $store.missingNoteLink) { request in MacMissingNoteLinkView(workspace: store, request: request) }
         .macSheet(isPresented: $store.showChat) { MacChatView(store: store) }
-        .inspector(isPresented: Binding(get: { store.showLocalChat && !CloudAIFeature.enabled && store.root != nil }, set: { store.showLocalChat = $0 })) {
-            MacLocalChatPanel(store: store).inspectorColumnWidth(min: 300, ideal: 380, max: 560)
-        }
         .macSheet(isPresented: $settings) { MacSettingsView(workspace: store) }
         .macSheet(isPresented: $newNoteSheet) { MacNewNoteSheet(workspace: store) }
         .macSheet(item: $exportRequest, onDismiss: { store.editorSheetActive = false; DispatchQueue.main.async { sendEditor("focus") } }) { request in MacNoteExportView(request: request) }

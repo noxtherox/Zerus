@@ -406,7 +406,9 @@ The native app currently includes:
 - **Workspace and navigation:** a fully hideable folders sidebar; persistent
   note, folder and global-view tabs, pins, separate windows,
   compact layouts and interface zoom. Back and Forward reuse the current tab.
-  Sidebar shortcuts can be hidden and restored from Settings. Tabs stay within content panes and never
+  The Ask panel shares the workspace zoom. You can click and type in collection
+  search at every zoom level, including 150%. Sidebar shortcuts can be hidden
+  and restored from Settings. Tabs stay within content panes and never
   span above the sidebar. Gallery, Kanban, Table and Calendar show
   either the collection or the opened note. List retains its adjacent editor.
 - **Editing:** AppKit rich text and literal Source mode, inline formatting,
@@ -421,8 +423,9 @@ The native app currently includes:
   New notes show an editable **Untitled** placeholder. Bullets sit inside
   the text column, and blank lines between paragraphs appear as spacing.
   Unchanged syntax and UTF-8 BOM/line endings are preserved. Title-based
-  filenames follow edited titles when you leave a note; custom filenames are kept. The code-block
-  creation setting does not prevent editing existing blocks.
+  filenames follow edited titles when you leave a note. Custom filenames are kept.
+  Renaming a title underlined with `===` preserves the text immediately below it.
+  The code-block creation setting does not prevent editing existing blocks.
 - **Code, tables and images:** editable code cards and sheets, basic syntax
   colours, conversion back to literal text from the vault-editor Paragraph menu, GFM table
   cells with row/column insertion, removal and movement, alignment and width
