@@ -93,6 +93,7 @@ final class MacWorkspace {
         if let previous = oldValue, previous != selection { scheduleTitleFileSync(previous) }
         // Undo is offered only on the note the relation was removed from.
         if relationUndo != nil, relationUndo?.sourcePath != selection { relationUndo = nil }
+        if attachmentUndo != nil, attachmentUndo?.notePath != selection { attachmentUndo = nil }
     } }
     /// Title each note had when last opened, used to tell whether its file
     /// name still follows the title (see `MacTitleFileSync`).
@@ -172,6 +173,9 @@ final class MacWorkspace {
     var moveConflict: NativeMoveConflict?
     /// The last relation removal on the selected note, which can be undone on both sides.
     var relationUndo: MacRelationUndo?
+    @ObservationIgnored private var versionHistoryRefresh: Task<Void, Never>?
+    /// The last attachment removal on the selected note, which can be undone.
+    var attachmentUndo: MacAttachmentUndo?
     var saveStatus: String {
         get { draftState.saveStatus }
         set { if draftState.saveStatus != newValue { draftState.saveStatus = newValue } }
@@ -1324,6 +1328,7 @@ final class MacWorkspace {
                 if let i = notes.firstIndex(where: { $0.path == original.path }) { notes[i] = updated }
                 if body == updated.parts.body { saveStatus = "Saved"; drafts.removeValue(forKey: original.path); removeDraft(original) }
                 cacheCurrentSnapshot()
+                scheduleVersionHistoryRefresh()
                 return true
             } catch { saveStatus = "Save blocked — draft retained"; issue = error.localizedDescription; return false }
         }
@@ -1695,6 +1700,19 @@ final class MacWorkspace {
             try await io.write(note.path, data: Data(text.utf8), expected: Data(note.content.utf8))
             apply(try await io.scan()); await reloadCurrent()
         } catch { issue = error.localizedDescription }
+    }
+    /// Each save adds an automatic snapshot. Re-read the note's versions after
+    /// typing pauses, so the inspector's Version history stays current without
+    /// reading history on every keystroke save.
+    func scheduleVersionHistoryRefresh() {
+        guard !paneLayout.collapsed.contains(.revisions), let path = selection else { return }
+        versionHistoryRefresh?.cancel()
+        let origin = generation
+        versionHistoryRefresh = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled, self.generation == origin, self.selection == path else { return }
+            await self.loadInspector()
+        }
     }
     func loadInspector() async {
         guard let io, let path = selection else { return }

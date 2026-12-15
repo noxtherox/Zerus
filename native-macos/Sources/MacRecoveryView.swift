@@ -36,7 +36,7 @@ struct MacRecoveryView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack { Text(review == nil ? "Revisions & history" : "Review recovery").macFont(.title2.bold()); Spacer(); if busy { ProgressView().controlSize(.small) }; Button("Done") { dismiss() }.disabled(busy) }
+            HStack { Text(review == nil ? "Version history" : "Review recovery").macFont(.title2.bold()); Spacer(); if busy { ProgressView().controlSize(.small) }; Button("Done") { dismiss() }.disabled(busy) }
             if let review { reviewPane(review) }
             else if let snapshot { browser(snapshot) }
             else { ContentUnavailableView("Loading recovery", systemImage: "clock.arrow.circlepath", description: Text("Save the current note and read its saved versions.")) }
@@ -61,7 +61,7 @@ struct MacRecoveryView: View {
     private func browser(_ snapshot: MacRecoverySnapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Picker("Saved versions", selection: $history) { Text("Revisions").tag(false); Text("Automatic history").tag(true) }.pickerStyle(.segmented).frame(width: 370).onChange(of: history) { selected = history ? snapshot.history?.versions.first?.id : snapshot.revisions?.index.currentID; loadAnnotation(); issue = nil }
+                Picker("Saved versions", selection: $history) { Text("Revisions").tag(false); Text("Automatic snapshots").tag(true) }.pickerStyle(.segmented).frame(width: 370).onChange(of: history) { selected = history ? snapshot.history?.versions.first?.id : snapshot.revisions?.index.currentID; loadAnnotation(); issue = nil }
                 Spacer(); Button("Refresh") { Task { await reload() } }
             }
             Text(snapshot.note.title).macFont(.headline)

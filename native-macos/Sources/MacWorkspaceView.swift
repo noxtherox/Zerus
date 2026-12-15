@@ -51,6 +51,9 @@ struct MacWorkspaceView: View {
     @State private var relationRemoval: MacRelationRemoval?
     /// Relation groups ("<note path>|<relation>") the user expanded past the newest few.
     @State private var expandedRelationGroups: Set<String> = []
+    /// Notes whose attachment list is expanded past the first few files.
+    @State private var expandedAttachments: Set<String> = []
+    @State private var attachmentRemoval: MacAttachmentRemoval?
     @State private var schemaOwner: String?
     @State private var newRelation: MacAddRelationRequest?
     @State private var propertyName = ""
@@ -655,11 +658,39 @@ struct MacWorkspaceView: View {
     }
     private func inspectorSection<Content: View>(_ section: MacPaneSection, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            MacPaneHeader(workspace: store, section: section, newRevision: section == .revisions && store.selection != nil ? { if let path = store.selection { quickRevision(path) } } : nil)
+            MacPaneHeader(workspace: store, section: section, actions: paneActions(section))
             if !store.paneLayout.collapsed.contains(section) {
                 VStack(alignment: .leading, spacing: 2) { content() }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+    private func paneActions(_ section: MacPaneSection) -> [MacPaneAction] {
+        let noNote = store.current == nil || store.busy
+        switch section {
+        case .properties:
+            return [.init(title: "Add property…", disabled: noNote) { typedProperty = .init(name: "", value: nil, definition: nil) }]
+        case .revisions:
+            return [
+                .init(title: "Save revision", disabled: noNote || store.preparingToClose) { if let path = store.selection { quickRevision(path) } },
+                .init(title: "Open version history…", disabled: store.selection == nil) { openVersionHistory() },
+            ]
+        case .relations:
+            let request = store.current.flatMap { MacAddRelationRequest(note: $0, workspaceID: store.workspaceID) }
+            return [.init(title: "Add relation…", disabled: request == nil || store.busy || store.schemaMaintenanceSaving) { if let request { newRelation = request } }]
+        case .attachments:
+            return [
+                .init(title: "Add file…", disabled: noNote) { attachFile() },
+                .init(title: "Images…", disabled: store.current == nil) { images = true },
+            ]
+        case .outline:
+            return []
+        }
+    }
+    /// Opens the version browser on `entry`, or on the current revision.
+    private func openVersionHistory(_ entry: MacVersionEntry? = nil) {
+        guard let path = store.selection else { return }
+        let currentID = store.revisions?.index.currentID
+        recoveryRequest = .init(workspaceID: store.workspaceID, path: path, history: entry.map { !$0.revision } ?? false, selectedID: entry?.id ?? currentID)
     }
     /// Creates a revision in one click. A document linked from outside the
     /// vault asks first whether to keep its location or copy it in.
@@ -700,17 +731,13 @@ struct MacWorkspaceView: View {
                         toggle: { on in Task { await store.setProperty(definition.name, value: .checkbox(on)) } })
                 }
             }
-            MacInspectorAction(title: "Add property", icon: "plus") { typedProperty = .init(name: "", value: nil, definition: nil) }
         case .revisions:
             MacInspectorRecoveryContent(state: store.inspectorRecovery) {
                 let live = store.revisions.map { snapshot in snapshot.index.revisions.filter { $0.deletedAt == nil } } ?? []
                 let current = store.revisions.flatMap { snapshot in live.first { $0.id == snapshot.index.currentID } }
                 if store.revisionIssue != nil { Label("Revisions unavailable — browse for details", systemImage: "exclamationmark.triangle").macFont(.system(size: 12)).foregroundStyle(.orange).padding(.horizontal, 6) }
-                MacInspectorRevisionCard(current: current, count: live.count, browse: {
-                    if let path = store.selection { recoveryRequest = .init(workspaceID: store.workspaceID, path: path, selectedID: current?.id) }
-                }, history: {
-                    if let path = store.selection { recoveryRequest = .init(workspaceID: store.workspaceID, path: path, history: true) }
-                })
+                let entries = MacVersionTimeline.entries(revisions: live, currentID: current?.id, snapshots: store.history?.versions ?? [])
+                MacInspectorVersionTimeline(entries: entries, open: { openVersionHistory($0) }, showAll: { openVersionHistory() })
                 if store.historyIssue != nil { Label("History unavailable — browse for details", systemImage: "exclamationmark.triangle").macFont(.system(size: 12)).foregroundStyle(.orange).padding(.horizontal, 6) }
             }
         case .relations:
@@ -720,17 +747,37 @@ struct MacWorkspaceView: View {
                 .id((store.selection ?? "") + store.workspaceID.uuidString)
                 .padding(.horizontal, 6)
         case .attachments:
-            if let note = store.current {
-                ForEach(store.currentResources, id: \.self) { value in
-                    MacInspectorFileRow(name: (value as NSString).lastPathComponent) {
-                        if let root = store.root, let url = try? VaultFiles.resolveResource(value, notePath: note.path, root: root) { filePreview = url }
-                    }
+            attachmentsContent
+        }
+    }
+    @ViewBuilder private var attachmentsContent: some View {
+        if let note = store.current {
+            if let undo = store.attachmentUndo, undo.workspaceID == store.workspaceID, undo.notePath == note.path {
+                MacRelationUndoBanner(text: "Removed “\(undo.name)”", undoHelp: "Put the attachment back in the note", disabled: store.busy,
+                                      undo: { Task { await store.undoAttachmentRemoval() } }, dismiss: { store.attachmentUndo = nil })
+            }
+            let resources = store.currentResources
+            let expanded = expandedAttachments.contains(note.path)
+            if resources.isEmpty {
+                Text("No attachments").macFont(.system(size: 12)).foregroundStyle(.tertiary).padding(.horizontal, 6)
+            }
+            ForEach(expanded ? resources : Array(resources.prefix(MacRelationRows.collapsedLimit)), id: \.self) { value in
+                let url = store.root.flatMap { try? VaultFiles.resolveResource(value, notePath: note.path, root: $0) }
+                MacInspectorFileRow(name: (value as NSString).lastPathComponent,
+                                    reveal: url.map { url in { NSWorkspace.shared.activateFileViewerSelecting([url]) } },
+                                    remove: store.busy ? nil : { Task { attachmentRemoval = await store.prepareAttachmentRemoval(value) } }) {
+                    if let url { filePreview = url }
                 }
             }
-            HStack(spacing: 0) {
-                MacInspectorAction(title: "Add file", icon: "paperclip") { attachFile() }
-                MacInspectorAction(title: "Images", icon: "photo.on.rectangle") { images = true }
+            if resources.count > MacRelationRows.collapsedLimit {
+                MacInspectorShowMoreButton(hidden: expanded ? 0 : resources.count - MacRelationRows.collapsedLimit, help: expanded ? "Show only the first attachments" : "Show every attachment") {
+                    if expanded { expandedAttachments.remove(note.path) } else { expandedAttachments.insert(note.path) }
+                }
             }
+            Color.clear.frame(height: 0)
+                .confirmationDialog("Remove attachment?", isPresented: Binding(get: { attachmentRemoval != nil }, set: { if !$0 { attachmentRemoval = nil } })) {
+                    Button("Remove", role: .destructive) { if let removal = attachmentRemoval { Task { await store.commitAttachmentRemoval(removal) } } }
+                } message: { Text(attachmentRemoval?.message ?? "") }
         }
     }
     @ViewBuilder private var relationsContent: some View {
@@ -748,9 +795,9 @@ struct MacWorkspaceView: View {
                 let rows = relationRows(targets)
                 let shown = expanded ? rows : Array(rows.prefix(MacRelationRows.collapsedLimit))
                 VStack(alignment: .leading, spacing: 4) {
-                    MacInspectorGroupHeader(title: definition.name, count: targets.count) { relationName = definition.name }
+                    MacInspectorGroupHeader(title: definition.name) { relationName = definition.name }
                     if targets.isEmpty {
-                        Text("None linked").macFont(.system(size: 12)).foregroundStyle(.quaternary).padding(.horizontal, 6)
+                        Text("None linked").macFont(.system(size: 12)).foregroundStyle(.tertiary).padding(.horizontal, 6)
                     }
                     ForEach(shown, id: \.offset) { row in
                         let text = row.text, target = row.target, reference = row.reference
@@ -762,24 +809,16 @@ struct MacWorkspaceView: View {
                         }
                     }
                     if rows.count > MacRelationRows.collapsedLimit {
-                        MacInspectorShowMoreButton(hidden: rows.count - shown.count) {
+                        MacInspectorShowMoreButton(hidden: rows.count - shown.count, help: expanded ? "Show only the newest linked notes" : "Show all linked notes") {
                             if expanded { expandedRelationGroups.remove(groupKey) } else { expandedRelationGroups.insert(groupKey) }
                         }
                     }
                 }.padding(.bottom, 6)
             }
-            if let request = MacAddRelationRequest(note: note, workspaceID: store.workspaceID) {
-                MacInspectorAction(title: "Add relation", icon: "plus") { newRelation = request }
-                    .disabled(store.busy || store.schemaMaintenanceSaving)
-                    .help("Define a relation for " + NativeVaultRoot.label(request.owner))
+            if relations.isEmpty {
+                Text("No relations for this folder").macFont(.system(size: 12)).foregroundStyle(.tertiary).padding(.horizontal, 6)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                MacInspectorGroupHeader(title: "Backlinks", count: store.backlinks.count, icon: "arrow.uturn.left")
-                if store.backlinks.isEmpty { Text("No notes link here yet").macFont(.system(size: 12)).foregroundStyle(.quaternary).padding(.horizontal, 6) }
-                ForEach(store.backlinks) { linked in
-                    MacInspectorNoteLink(title: linked.title, detail: NativeVaultRoot.label(linked.folder), icon: store.folderIcon(linked.folder)) { Task { await store.openNote(linked.path) } }
-                }
-            }
+            Color.clear.frame(height: 0)
             .confirmationDialog("Remove relation?", isPresented: Binding(get: { relationRemoval != nil }, set: { if !$0 { relationRemoval = nil } })) {
                 Button("Remove", role: .destructive) { if let removal = relationRemoval { Task { await store.commitRelationRemoval(removal) } } }
             } message: { Text(relationRemovalMessage) }
