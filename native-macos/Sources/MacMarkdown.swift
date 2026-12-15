@@ -5312,8 +5312,14 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
         if characters.length == 1, !isOpenSeparator(characters.location),
            let height = MacBlankSeparator.collapsedHeight(text, row: characters.location),
            height < lineFragmentRect.pointee.height {
+            // AppKit sizes the caret from the used rect. Keep a text-height
+            // used rect centred on the short row, so a caret resting on the
+            // separator is an ordinary caret instead of a stub.
+            let style = text.attribute(.paragraphStyle, at: characters.location, effectiveRange: nil) as? NSParagraphStyle
+            let caret = max(height, lineFragmentUsedRect.pointee.height - (style?.lineSpacing ?? 0))
             lineFragmentRect.pointee.size.height = height
-            lineFragmentUsedRect.pointee.size.height = min(lineFragmentUsedRect.pointee.height, height)
+            lineFragmentUsedRect.pointee.origin.y = lineFragmentRect.pointee.minY - ((caret - height) / 2).rounded()
+            lineFragmentUsedRect.pointee.size.height = caret
             baselineOffset.pointee = min(baselineOffset.pointee, height)
             return true
         }
@@ -5695,5 +5701,20 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
             }
         }
         super.mouseDown(with: event)
+        // A click in the gap between two blocks lands on the block below.
+        if let row = restingSeparator() { setSelectedRange(NSRange(location: row + 1, length: 0)) }
     }
+    /// The collapsed separator the caret rests on. It is spacing between two
+    /// blocks, not a line, so navigation passes over it as in other Markdown
+    /// editors. Return still makes a real line (see `openSeparator`).
+    private func restingSeparator() -> Int? {
+        guard let row = blankCaretRow(), !isOpenSeparator(row), let text = textStorage,
+              MacBlankSeparator.collapsedHeight(text, row: row) != nil else { return nil }
+        return row
+    }
+    // Repeating the move keeps AppKit's remembered column for Up and Down.
+    override func moveDown(_ sender: Any?) { super.moveDown(sender); if restingSeparator() != nil { super.moveDown(sender) } }
+    override func moveUp(_ sender: Any?) { super.moveUp(sender); if restingSeparator() != nil { super.moveUp(sender) } }
+    override func moveRight(_ sender: Any?) { super.moveRight(sender); if restingSeparator() != nil { super.moveRight(sender) } }
+    override func moveLeft(_ sender: Any?) { super.moveLeft(sender); if restingSeparator() != nil { super.moveLeft(sender) } }
 }

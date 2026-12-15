@@ -262,23 +262,52 @@ final class MacBlankSeparatorTests: XCTestCase {
         }
     }
 
-    func testArrowKeysAcrossASeparatorKeepTheLayoutStill() throws {
+    func testArrowKeysPassOverSeparatorsWithoutMovingTheLayout() throws {
         try withEditor(story) { view, coordinator, window in
             let raw = view.string as NSString
             let rows = [location(of: "Every", in: view), location(of: "WireID", in: view), location(of: "Acceptance", in: view)]
             let before = rows.map { fragment(view, at: $0).minY }
-            view.setSelectedRange(NSRange(location: location(of: "Every", in: view), length: 0))
-            var visitedSeparator = false
-            for _ in 0..<8 {
-                press(view, window, "↓")
+            func onBlankRow() -> Bool {
                 let caret = view.selectedRange().location
-                if caret < raw.length, raw.paragraphRange(for: NSRange(location: caret, length: 0)).length == 1 { visitedSeparator = true }
-                XCTAssertEqual(rows.map { fragment(view, at: $0).minY }, before, "Navigation must not reflow the note")
+                return caret < raw.length && raw.paragraphRange(for: NSRange(location: caret, length: 0)).length == 1
             }
-            XCTAssertTrue(visitedSeparator, "The blank line stays reachable with the keyboard")
-            press(view, window, "↑↑↑")
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            var visited: [Int] = []
+            for _ in 0..<12 {
+                press(view, window, "↓")
+                XCTAssertFalse(onBlankRow(), "The gap between blocks is not a line to stop on")
+                XCTAssertEqual(rows.map { fragment(view, at: $0).minY }, before, "Navigation must not reflow the note")
+                visited.append(raw.paragraphRange(for: NSRange(location: min(view.selectedRange().location, raw.length - 1), length: 0)).location)
+            }
+            for row in [rows[0], rows[2]] { XCTAssertTrue(visited.contains(row), "Down reaches every block") }
+            for _ in 0..<12 { press(view, window, "↑"); XCTAssertFalse(onBlankRow()) }
+            XCTAssertEqual(view.selectedRange().location, 0)
+            // Left and right step straight between the neighbouring blocks.
+            let heading = location(of: "Acceptance Criteria", in: view), end = heading - 2
+            view.setSelectedRange(NSRange(location: heading, length: 0))
+            view.moveLeft(nil); XCTAssertEqual(view.selectedRange().location, end)
+            view.moveRight(nil); XCTAssertEqual(view.selectedRange().location, heading)
             XCTAssertEqual(rows.map { fragment(view, at: $0).minY }, before)
             XCTAssertEqual(coordinator.lastMarkdown, story)
+        }
+    }
+
+    func testCaretOnASeparatorKeepsTextHeight() throws {
+        try withEditor(story) { view, _, window in
+            let manager = try XCTUnwrap(view.layoutManager)
+            let rows = [location(of: "Every", in: view), location(of: "WireID", in: view), location(of: "Acceptance", in: view)]
+            let before = rows.map { fragment(view, at: $0).minY }
+            for row in blankRows(view.attributedString()) {
+                let font = try XCTUnwrap(view.attributedString().attribute(.font, at: row, effectiveRange: nil) as? NSFont)
+                let range = NSRange(location: row, length: 0)
+                view.setSelectedRange(range)
+                let caret = view.convert(window.convertFromScreen(view.firstRect(forCharacterRange: range, actualRange: nil)), from: nil)
+                let gap = fragment(view, at: row).offsetBy(dx: 0, dy: view.textContainerOrigin.y)
+                XCTAssertLessThan(gap.height, 15, "The row itself stays spacing")
+                XCTAssertEqual(caret.height, manager.defaultLineHeight(for: font), accuracy: 0.5, "The caret must not shrink to the gap")
+                XCTAssertEqual(caret.midY, gap.midY, accuracy: 1, "The caret is centred on the gap")
+            }
+            XCTAssertEqual(rows.map { fragment(view, at: $0).minY }, before, "A taller caret must not reflow the note")
         }
     }
 
