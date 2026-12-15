@@ -11,7 +11,12 @@ struct MacWorkspaceViewport: View {
 
     var body: some View {
         let factor = MacInterfaceZoom.factor(percentage)
+        // The workspace draws its own title bar, so it starts at the window's
+        // top edge. The inspector hosts its content in a split view that
+        // restores the title-bar inset, so the inset is dropped here, inside
+        // it, rather than around the whole viewport.
         MacZoomViewport(separatesToolbar: false) { MacWorkspaceView(store: store) }
+            .ignoresSafeArea(.container, edges: .top)
             .inspector(isPresented: Binding(get: { store.showLocalChat && !CloudAIFeature.enabled && store.root != nil }, set: { store.showLocalChat = $0 })) {
                 MacZoomViewport(separatesToolbar: false) { MacLocalChatPanel(store: store) }
                     .inspectorColumnWidth(min: 300 * factor, ideal: 380 * factor, max: 560 * factor)
@@ -1112,7 +1117,7 @@ private struct MacTrafficLights: NSViewRepresentable {
         private static let spacing: CGFloat = 23
         private let onFullScreen: (Bool) -> Void
         private var observers: [NSObjectProtocol] = []
-        init(onFullScreen: @escaping (Bool) -> Void) { self.onFullScreen = onFullScreen; super.init(frame: .zero) }
+        init(onFullScreen: @escaping (Bool) -> Void) { self.onFullScreen = onFullScreen; super.init(frame: .zero); identifier = .init("zerus.titleBar") }
         required init?(coder: NSCoder) { nil }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() {

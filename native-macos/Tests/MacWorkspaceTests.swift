@@ -121,6 +121,34 @@ final class MacWorkspaceTests: XCTestCase {
         }
     }
 
+    /// The app-drawn title bar replaces the system one, so it must start at
+    /// the window's top edge instead of below the hidden title bar.
+    func testTitleBarReachesTheTopOfAHiddenTitleBarWindow() async throws {
+        let suite = "Zerus-title-bar-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        try await withVault(["Work/Alpha.md": "# Alpha\n"]) { _, store in
+            await store.openCollection("Work", folder: true)
+            let host = NSHostingView(rootView: MacWorkspaceViewport(store: store).defaultAppStorage(preferences))
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: 0, width: 1400, height: 850), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.titleVisibility = .hidden
+            window.contentView = host
+            window.makeKeyAndOrderFront(nil)
+            defer { window.contentView = nil; window.close() }
+            func nodes(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(nodes) }
+            for chat in [false, true] {
+                store.showLocalChat = chat
+                for _ in 0..<24 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(25)) }
+                XCTAssertLessThan(window.contentLayoutRect.maxY, window.frame.height, "The fixture must reserve a native title bar")
+                let bar = try XCTUnwrap(nodes(host).first { $0.identifier?.rawValue == "zerus.titleBar" })
+                let frame = bar.convert(bar.bounds, to: nil)
+                XCTAssertEqual(frame.maxY, window.frame.height, accuracy: 1, "Ask panel open: \(chat)")
+                XCTAssertEqual(frame.height, 52, accuracy: 1, "Ask panel open: \(chat)")
+            }
+        }
+    }
+
     func testAskPanelOpensAndClosesAtMaximumZoom() async throws {
         let suite = "Zerus-ask-zoom-" + UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
