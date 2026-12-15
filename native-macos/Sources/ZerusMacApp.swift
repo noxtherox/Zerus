@@ -15,7 +15,7 @@ struct MacWindow: View {
     @StateObject private var holder = MacWorkspaceHolder()
     private var store: MacWorkspace { holder.store }
     @AppStorage("zerus.mac.appearance") private var appearance = "light"
-    var body: some View { MacWorkspaceViewport(store: store).ignoresSafeArea(.container, edges: .top).frame(minWidth: 600, minHeight: 620).modifier(MacThemeHost()).disabled(store.preparingToClose).background(MacWindowCloseProtector(workspace: store).frame(width: 0, height: 0)).preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil) }
+    var body: some View { MacWorkspaceViewport(store: store).frame(minWidth: 600, minHeight: 620).modifier(MacThemeHost()).disabled(store.preparingToClose).background(MacWindowCloseProtector(workspace: store).frame(width: 0, height: 0)).preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil) }
 }
 @MainActor final class MacWorkspaceHolder: ObservableObject { let store = MacWorkspace() }
 final class MacAppDelegate: NSObject, NSApplicationDelegate {
