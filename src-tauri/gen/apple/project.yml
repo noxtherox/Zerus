@@ -51,7 +51,7 @@ targets:
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        CFBundleShortVersionString: 0.3.88
+        CFBundleShortVersionString: 0.3.89
         CFBundleVersion: "56"
         ITSAppUsesNonExemptEncryption: false
         CFBundleURLTypes:
