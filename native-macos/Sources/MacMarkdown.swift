@@ -5278,11 +5278,20 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
               raw.paragraphRange(for: NSRange(location: selection.location, length: 0)) == NSRange(location: selection.location, length: 1) else { return nil }
         return selection.location
     }
+    /// With non-contiguous layout, AppKit answers a relayout by centring the
+    /// selection and then restoring the scroll origin. That round trip can
+    /// reach the screen as a jump, so scrolling waits while a row is re-laid.
+    private var relayingRow = false
+    override func scrollToVisible(_ rect: NSRect) -> Bool { relayingRow ? false : super.scrollToVisible(rect) }
+    override func scroll(_ point: NSPoint) { if !relayingRow { super.scroll(point) } }
     private func invalidateRow(_ location: Int) {
         guard let manager = layoutManager, location < (textStorage?.length ?? 0) else { return }
         let row = (string as NSString).paragraphRange(for: NSRange(location: location, length: 0))
+        let nested = relayingRow; relayingRow = true; defer { relayingRow = nested }
         manager.invalidateLayout(forCharacterRange: row, actualCharacterRange: nil)
         manager.invalidateDisplay(forCharacterRange: row)
+        // Fill the gap now, so no later pass re-lays it with scrolling enabled.
+        manager.ensureLayout(forCharacterRange: row)
     }
     private func setOpenSeparator(_ value: Int?) {
         guard value != openSeparator else { return }

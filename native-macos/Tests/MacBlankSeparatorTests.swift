@@ -142,6 +142,33 @@ final class MacBlankSeparatorTests: XCTestCase {
 
     private func location(of text: String, in view: NSTextView) -> Int { (view.string as NSString).range(of: text).location }
 
+    /// Re-laying the rows after an edit must not scroll the note away and
+    /// back: AppKit's round trip showed as the whole note jumping while typing.
+    func testTypingNeverMovesTheScrollPosition() throws {
+        let blocks = (0..<40).map { "Paragraph \($0) keeps the note taller than the window." } + ["Typing target.", "## Supervisor", "Closing paragraph."]
+        try withEditor(blocks.joined(separator: "\n\n") + "\n") { view, _, window in
+            let clip = try XCTUnwrap(view.enclosingScrollView?.contentView)
+            view.scrollToEndOfDocument(nil)
+            view.setSelectedRange(NSRange(location: NSMaxRange((view.string as NSString).range(of: "Typing target.")), length: 0))
+            view.layoutManager?.ensureLayout(for: try XCTUnwrap(view.textContainer))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            let origin = clip.bounds.origin
+            XCTAssertGreaterThan(origin.y, 0, "The note must be scrolled for this test to mean anything")
+            let caret = view.convert(window.convertFromScreen(view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)), from: nil)
+            XCTAssertTrue(view.visibleRect.contains(NSPoint(x: caret.midX, y: caret.midY)), "The caret starts on screen")
+            var moves: [CGFloat] = []
+            clip.postsBoundsChangedNotifications = true
+            let observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: nil) { _ in
+                MainActor.assumeIsolated { moves.append(clip.bounds.origin.y) }
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            press(view, window, " this is jumping")
+            XCTAssertEqual(moves, [], "Typing with the caret on screen must not scroll")
+            XCTAssertEqual(clip.bounds.origin, origin)
+            XCTAssertTrue(view.string.contains("Typing target. this is jumping"))
+        }
+    }
+
     func testCaretExcludesLineSpacingWithoutMovingText() throws {
         let body = Array(repeating: "This is the person that is", count: 12).joined(separator: " ")
         try withEditor("# Heading\n" + body + "\nLast") { view, _, window in
