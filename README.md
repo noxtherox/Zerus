@@ -59,10 +59,10 @@ same vault with a text editor, Git, sync software, or any other Markdown tool.
   and note-relation fields. Relations synchronize additions and removals in
   both notes; older unpaired relations are upgraded when the vault loads.
   Hiding an inverse field affects its visibility only. On macOS, choose
-  **Relations → Add relation** in the inspector to define a relation for the
-  note’s folder. Click **+** beside the relation to link notes. Backlinks from note text
-  appear alongside relations, above the heading outline. Values remain readable
-  YAML frontmatter.
+  **Add relation…** from the **⋯** menu beside **Relations** in the inspector
+  to define a relation for the note’s folder. Click **+** beside a relation to
+  link notes. The Mac inspector lists explicit relations only. Values remain
+  readable YAML frontmatter.
 - **Global search** — press ⌘F (Ctrl+F on Windows) or use Search to
   find notes, external notes, files, saved links, tasks, and AI conversations.
   Matches include note bodies and frontmatter keys/values, with titles ranked
@@ -119,21 +119,22 @@ same vault with a text editor, Git, sync software, or any other Markdown tool.
   is remembered per vault on this device and follows folder renames.
   Move backward and
   forward through navigation history and restore earlier versions of a note.
-- **Properties pane layout** — drag section handles or use each section's menu
-  to reorder Properties, Revisions, Relations, Outline, and Attachments. Click a
-  section heading to collapse or expand it. The same controls and a reset are in
-  **Settings → General → Properties pane**. The layout applies to all notes in
+- **Properties pane layout** — on macOS, drag a section title or use its **⋯**
+  menu to reorder Properties, Version history, Relations, Outline, and Attachments.
+  Right-click a title to open the same menu. On Windows and the web, drag the
+  section handles. Click a heading to collapse or expand it. To change or reset
+  the layout, open **Settings → General → Properties pane**. The layout applies to all notes in
   the vault and is stored in `.zerus/properties-pane.json`, so it travels with
   the vault. Mobile uses the saved order and collapsed state for its available
   sections. On desktop, **Keep open** preserves the pane's last open or closed
   state across notes and app restarts. Closing it keeps it closed until you
   open it again. With the option off, changing notes closes the pane.
-- **Deliberate revisions** — use the Revisions section in note properties on
-  desktop, iOS, or the web to keep versions you choose to preserve. **New revision**
-  copies the current content and vault files into a new editable version; older
-  revisions are read-only and retain their own file bytes. **Make current** copies
-  an older revision into a new numbered version. Numbers and creation dates are
-  automatic, and revisions remain indefinitely until explicitly deleted.
+- **Deliberate revisions** — on macOS, choose **Save revision** from the **⋯**
+  menu beside **Version history**. On Windows, iOS, and the web, use **New revision**
+  under **Revisions**. Zerus copies the current content and vault files into a new
+  editable version. Older revisions are read-only and retain their own file bytes.
+  **Make current** copies an older revision into a new numbered version. Zerus
+  assigns numbers and dates automatically and keeps revisions until you delete them.
   Title, properties, folder, pinned status, and archive status belong to the whole
   note. Deleting or restoring a note carries all its revisions with it. Individual
   revisions go to Trash; deleting the current one selects the latest remaining
@@ -141,7 +142,7 @@ same vault with a text editor, Git, sync software, or any other Markdown tool.
   Emptying Trash permanently removes deleted revisions and unreferenced revision
   files. Revision data lives in `.zerus/revisions/`, separately from automatic
   history, and must travel with the vault. Import standalone Markdown notes
-  before creating revisions. On macOS, click **New revision** in the inspector.
+  before creating revisions.
   For a linked document, **Copy into Vault** saves a snapshot and switches the
   note to that copy. **Keep Original Location** keeps a live link, so restoring
   the revision shows the document’s current contents. Remote web resources remain
@@ -287,7 +288,7 @@ vault-wide property definitions and display metadata live under `.zerus/`.
 
 - [Node.js 22.19 or newer](https://nodejs.org/) and [pnpm](https://pnpm.io/)
 - [Rust](https://www.rust-lang.org/tools/install) for the bundled CLI and Tauri
-- Xcode and XcodeGen for [native macOS development](#native-development-and-packaging)
+- Xcode and XcodeGen for [macOS](#native-development-and-packaging) and [iOS](docs/native-ios.md) development
 - [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for Windows
 
 ### Install and run
@@ -422,6 +423,8 @@ The native app currently includes:
   retain editable Source mode.
   New notes show an editable **Untitled** placeholder. Bullets sit inside
   the text column, and blank lines between paragraphs appear as spacing.
+  The caret stays full height between paragraphs and skips visual gaps.
+  Typing in long notes keeps the viewport steady while the caret is visible.
   Unchanged syntax and UTF-8 BOM/line endings are preserved. Title-based
   filenames follow edited titles when you leave a note. Custom filenames are kept.
   Renaming a title underlined with `===` preserves the text immediately below it.
@@ -439,6 +442,12 @@ The native app currently includes:
   preserving dimensions and other attributes. Covers use bounded local
   thumbnails; they never fetch remote images. Unknown languages and very large code blocks remain editable without
   syntax colouring.
+- **Inspector** — **Version history** combines saved revisions and automatic
+  snapshots in a four-entry timeline that includes the current revision. Select an entry to inspect
+  it or choose **Show all versions** for the full history. **Attachments** shows
+  five files before **Show all**. Right-click a file and choose **Remove attachment…**
+  to remove its links from the note. Zerus moves the file to Trash only if no
+  other note links to it. Undo restores the original text and file.
 - **Organization and collections:** typed/inherited properties, paired
   relations and backlinks, reviewed schema/legacy-relation repairs, bulk
   properties and moves, durable reviewed organization Undo/Redo, and shared
