@@ -2662,9 +2662,11 @@ struct MacRichEditor: NSViewRepresentable {
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         let view = MacEditorTextView(); view.isRichText = !document.source; view.importsGraphics = false; view.allowsUndo = true
         view.layoutManager?.delegate = view
-        // Lay out visible/requested ranges, rather than filling the whole note
-        // during idle time. Jumps can skip preceding offscreen paragraphs.
-        view.layoutManager?.allowsNonContiguousLayout = true
+        // Lay out from the top down to what is shown, never the whole note
+        // during idle time. Skipping offscreen paragraphs leaves estimated
+        // heights above the viewport, and every edit that re-estimates them
+        // makes the writing jump.
+        view.layoutManager?.allowsNonContiguousLayout = false
         view.layoutManager?.backgroundLayoutEnabled = false
         view.isAutomaticQuoteSubstitutionEnabled = false; view.isAutomaticDashSubstitutionEnabled = false
         view.isAutomaticSpellingCorrectionEnabled = true; view.isContinuousSpellCheckingEnabled = true
