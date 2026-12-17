@@ -47,7 +47,7 @@ final class MacDocumentTests: XCTestCase {
             XCTAssertEqual(coordinator.lastMarkdown, "# Meeting\n\n")
             view.insertNewline(nil)
             view.insertText("Agenda", replacementRange: view.selectedRange())
-            XCTAssertTrue(coordinator.lastMarkdown.hasPrefix("# Meeting\nAgenda"))
+            XCTAssertEqual(coordinator.lastMarkdown, "# Meeting\n\nAgenda\n")
         }
     }
 
@@ -1859,7 +1859,7 @@ final class MacDocumentTests: XCTestCase {
         for (source, target, expected) in [
             ("9. Parent\r   - Child\r10. Sibling\r", "Parent", "9. Parent\r10. New\r    - Child\r10. Sibling\r"),
             ("# Before\r\r```swift\rlet a = 1\r```\r", "let a = 1", "# Before\r\r```swift\rlet a = 1\rNew\r```\r"),
-            ("# Before\r\rLast", "Last", "# Before\r\rLast\rNew")
+            ("# Before\r\rLast", "Last", "# Before\r\rLast\r\rNew")
         ] {
             try withHostedEditor(MacRichEditor(markdown: source, source: false, editable: true, onChange: { _ in }, onLink: { _ in })) { view, coordinator, _ in
                 let body = (view.string as NSString).range(of: target)
@@ -3752,13 +3752,13 @@ final class MacDocumentTests: XCTestCase {
                     let selected = NSRange(location: tail.location + offset, length: 0)
                     view.setSelectedRange(selected); view.insertNewline(nil)
                     let left = String("Tail".prefix(offset)), right = String("Tail".dropFirst(offset))
-                    let split = before.replacingOccurrences(of: "Tail" + ending, with: left + ending + right + ending)
+                    let split = before.replacingOccurrences(of: "Tail" + ending, with: left + ending + ending + right + ending)
                     XCTAssertEqual(coordinator.lastMarkdown, split, "Detached Return must have the same newline meaning as plain Return")
                     coordinator.action("undo"); XCTAssertEqual(coordinator.lastMarkdown, before)
                     XCTAssertEqual(view.selectedRange(), selected)
                     coordinator.action("redo"); XCTAssertEqual(coordinator.lastMarkdown, split)
                     view.insertText("After", replacementRange: view.selectedRange())
-                    XCTAssertEqual(coordinator.lastMarkdown, before.replacingOccurrences(of: "Tail" + ending, with: left + ending + "After" + right + ending), "A detached paragraph must not revive its old list")
+                    XCTAssertEqual(coordinator.lastMarkdown, before.replacingOccurrences(of: "Tail" + ending, with: left + ending + ending + "After" + right + ending), "A detached paragraph must not revive its old list")
                 }
             }
         }

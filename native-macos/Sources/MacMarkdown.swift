@@ -2704,6 +2704,7 @@ struct MacRichEditor: NSViewRepresentable {
         view.dismissLinkPreview = { [weak coordinator = context.coordinator] in coordinator?.notePreview.hide() }
         view.handleTableKey = { [weak coordinator = context.coordinator] backward in guard let coordinator else { return false }; return coordinator.moveTableCell(backward: backward) || coordinator.indentList(backward: backward) }
         view.handleCodeExit = { [weak coordinator = context.coordinator] in coordinator?.exitCode() ?? false }
+        view.handleSoftReturn = { [weak coordinator = context.coordinator] in coordinator?.softReturn() ?? false }
         view.handleBlockBackspace = { [weak coordinator = context.coordinator] in coordinator?.backspaceTextBlock() ?? false }
         view.handleSelectedReturn = { [weak coordinator = context.coordinator] in
             guard let coordinator, let view = coordinator.view, !coordinator.source, view.isEditable, !view.hasMarkedText() else { return false }
@@ -3234,6 +3235,7 @@ struct MacRichEditor: NSViewRepresentable {
             var initialExport: MacMarkdown.Export?
             let value = source ? NSAttributedString(string: markdown, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular), .foregroundColor: NSColor.labelColor]) : MacMarkdown.render(markdown, root: parent.root, path: parent.path, images: parent.images, initialExport: { initialExport = $0 })
             view.textStorage?.setAttributedString(value)
+            (view as? MacEditorTextView)?.clearOpenSeparator()
             // Rendering already supplies code colours and paragraph styles.
             // Do not repeat that work on the first ordinary prose keystroke.
             dirtyCodeBlocks = []
@@ -3926,9 +3928,104 @@ struct MacRichEditor: NSViewRepresentable {
                 case .refused(let message):
                     if let message { parent.onPasteError(message) } else { NSSound.beep() }
                     return true
-                case .notList, .unchanged: return false
+                case .notList, .unchanged:
+                    return backspaceParagraphSeparator()
                 }
             }
+        }
+        private func backspaceParagraphSeparator() -> Bool {
+            guard let view, !source, view.isEditable, !pasting, !view.hasMarkedText(),
+                  view.undoManager?.isUndoing != true, view.undoManager?.isRedoing != true,
+                  codeAtCaret() == nil, cellAtCaret() == nil else { return false }
+            let selection = view.selectedRange()
+            guard selection.length == 0, selection.location >= 2 else { return false }
+            let original = view.attributedString(), raw = original.string as NSString
+            let cursor = selection.location
+            let atEOF = cursor == raw.length && raw.character(at: cursor - 1) == 10
+            let paragraph: NSRange
+            let isEmptyRow: Bool
+            let block: String
+            if atEOF {
+                paragraph = NSRange(location: cursor, length: 0)
+                isEmptyRow = true
+                block = ""
+            } else {
+                paragraph = raw.paragraphRange(for: NSRange(location: cursor, length: 0))
+                guard cursor == paragraph.location else { return false }
+                let attrs = original.attributes(at: paragraph.location, effectiveRange: nil)
+                guard attrs[.macListContext] == nil, attrs[.macEmptyParagraph] as? Bool != true,
+                      [.macCode, .macTable, .macRule, .macRuleGap, .macListCard].allSatisfy({ attrs[$0] == nil }) else { return false }
+                block = attrs[.macBlock] as? String ?? ""
+                let prefix = MacBlockPrefix(block)
+                guard block.isEmpty || (prefix?.heading == true && prefix?.depth == 0) else { return false }
+                isEmptyRow = raw.substring(with: paragraph).trimmingCharacters(in: .newlines).isEmpty
+            }
+            let prevRow = raw.paragraphRange(for: NSRange(location: cursor - 1, length: 0))
+            guard MacBlankSeparator.collapsedHeight(original, row: prevRow.location) != nil else { return false }
+            let rich = NSMutableAttributedString(attributedString: original)
+            if isEmptyRow {
+                guard prevRow.location > 0 else { return false }
+                let prevPrevRow = raw.paragraphRange(for: NSRange(location: prevRow.location - 1, length: 0))
+                guard !raw.substring(with: prevPrevRow).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+                if paragraph.length == 1 {
+                    rich.deleteCharacters(in: NSRange(location: prevRow.location, length: NSMaxRange(paragraph) - prevRow.location))
+                } else {
+                    rich.deleteCharacters(in: NSRange(location: prevRow.location - 1, length: cursor - (prevRow.location - 1)))
+                }
+                let caret = prevRow.location - 1
+                var typing = caret > 0 && caret <= rich.length ? rich.attributes(at: max(0, caret - 1), effectiveRange: nil) : typingAttributes(block: "")
+                for key in [NSAttributedString.Key.macOriginal, .macSignature, .macParagraphID, .macParagraphSource, .macParagraphSignature, .macHardBreak, .macListBreak, .macEmptyParagraph, .macLiteral, .attachment] { typing.removeValue(forKey: key) }
+                typedCharacter = nil
+                commit(rich, selection: NSRange(location: caret, length: 0), typing: typing, name: "Delete paragraph")
+                return true
+            }
+            if MacBlankSeparator.isTrailingSeparator(original, row: prevRow.location) {
+                let prevPrevRow = raw.paragraphRange(for: NSRange(location: prevRow.location - 1, length: 0))
+                let hasExtraBlankAbove: Bool
+                if prevPrevRow.location > 0 {
+                    let above = raw.paragraphRange(for: NSRange(location: prevPrevRow.location - 1, length: 0))
+                    hasExtraBlankAbove = MacBlankSeparator.isPlainBlankRow(original, raw: raw, at: above.location) && MacBlankSeparator.collapsedHeight(original, row: above.location) == nil
+                } else {
+                    hasExtraBlankAbove = false
+                }
+                let removeRange = hasExtraBlankAbove
+                    ? prevPrevRow
+                    : NSRange(location: prevPrevRow.location, length: NSMaxRange(prevRow) - prevPrevRow.location)
+                rich.deleteCharacters(in: removeRange)
+                typedCharacter = nil
+                commit(rich, selection: NSRange(location: cursor - removeRange.length, length: 0), typing: view.typingAttributes, name: "Delete blank line")
+                return true
+            }
+            guard block.isEmpty, prevRow.location > 0 else { return false }
+            let prevPrevRow = raw.paragraphRange(for: NSRange(location: prevRow.location - 1, length: 0))
+            let prevAttrs = original.attributes(at: prevPrevRow.location, effectiveRange: nil)
+            let prevBlock = prevAttrs[.macBlock] as? String ?? ""
+            guard prevBlock.isEmpty, prevAttrs[.macListContext] == nil, prevAttrs[.macEmptyParagraph] as? Bool != true,
+                  [.macCode, .macTable, .macRule, .macRuleGap, .macListCard].allSatisfy({ prevAttrs[$0] == nil }) else { return false }
+            let removeRange = NSRange(location: prevRow.location - 1, length: NSMaxRange(prevRow) - (prevRow.location - 1))
+            rich.deleteCharacters(in: removeRange)
+            let mergedRange = (rich.string as NSString).paragraphRange(for: NSRange(location: prevPrevRow.location, length: 0))
+            for key in [NSAttributedString.Key.macOriginal, .macSignature, .macParagraphID, .macParagraphSource, .macParagraphSignature] {
+                rich.removeAttribute(key, range: mergedRange)
+            }
+            let caret = prevRow.location - 1
+            var typing = caret > 0 && caret <= rich.length ? rich.attributes(at: max(0, caret - 1), effectiveRange: nil) : typingAttributes(block: "")
+            for key in [NSAttributedString.Key.macOriginal, .macSignature, .macParagraphID, .macParagraphSource, .macParagraphSignature, .macHardBreak, .macListBreak, .macEmptyParagraph, .macLiteral, .attachment] { typing.removeValue(forKey: key) }
+            typedCharacter = nil
+            commit(rich, selection: NSRange(location: caret, length: 0), typing: typing, name: "Merge paragraph")
+            return true
+        }
+        func softReturn() -> Bool {
+            guard active, parent.isCurrent(), let view, !source, view.isEditable, !pasting, !view.hasMarkedText() else { return false }
+            if codeAtCaret() != nil { return false }
+            let original = view.attributedString(), raw = original.string as NSString
+            let location = view.selectedRange().location
+            if raw.length > 0, location < raw.length || location == raw.length && !raw.hasSuffix("\n") {
+                let row = raw.paragraphRange(for: NSRange(location: min(location, raw.length - 1), length: 0))
+                if original.attribute(.macRule, at: row.location, effectiveRange: nil) != nil { return false }
+            }
+            view.insertLineBreak(nil)
+            return true
         }
         private func commitListDeletion(_ edit: MacListEditing.Edit, original: NSAttributedString, range: NSRange, name: String) {
             if let typing = edit.typing { commit(edit.text, selection: edit.selection, typing: typing, name: name); return }
@@ -4262,7 +4359,7 @@ struct MacRichEditor: NSViewRepresentable {
             let contextual = asSource == true ? value : MacMarkdown.refreshingListGapOwners(MacMarkdown.refreshingListContexts(value))
             let ordered = asSource == true ? nil : MacMarkdown.normalizingOrderedLists(contextual)
             let prepared = ordered?.text ?? contextual, mapped = ordered?.selection(selection) ?? selection
-            view.textStorage?.setAttributedString(prepared); view.setSelectedRange(mapped)
+            view.textStorage?.setAttributedString(prepared); (view as? MacEditorTextView)?.clearOpenSeparator(); view.setSelectedRange(mapped)
             if var typing {
                 if ordered != nil, prepared.length > 0 {
                     let attrs = prepared.attributes(at: min(mapped.location, prepared.length - 1), effectiveRange: nil)
@@ -4733,8 +4830,10 @@ struct MacRichEditor: NSViewRepresentable {
                     let right = NSRange(location: cursor, length: NSMaxRange(paragraph) - cursor)
                     rich.removeAttribute(.macListContext, range: right)
                     var newline = typing; newline[.macListContext] = orphan
-                    rich.insert(NSAttributedString(string: "\n", attributes: newline), at: cursor)
-                    commit(rich, selection: NSRange(location: cursor + 1, length: 0), typing: typing, name: "Split paragraph")
+                    let insertion = NSMutableAttributedString(string: "\n", attributes: newline)
+                    insertion.append(NSAttributedString(string: "\n", attributes: typing))
+                    rich.insert(insertion, at: cursor)
+                    commit(rich, selection: NSRange(location: cursor + 2, length: 0), typing: typing, name: "Split paragraph")
                     return false
                 }
                 if selectedReturn {
@@ -4743,8 +4842,40 @@ struct MacRichEditor: NSViewRepresentable {
                     commit(rich, selection: NSRange(location: cursor + 2, length: 0), typing: typing, name: "Split paragraph")
                     return false
                 }
-                textView.typingAttributes = typing
-                return admittingNativeTyping(textView)
+                let plainLine = raw.substring(with: paragraph).trimmingCharacters(in: .newlines)
+                if plainLine.isEmpty {
+                    textView.typingAttributes = typing
+                    return admittingNativeTyping(textView)
+                }
+                let rich = NSMutableAttributedString(attributedString: original)
+                let contentEnd = hasNewline ? NSMaxRange(paragraph) - 1 : NSMaxRange(paragraph)
+                let selection: NSRange
+                if cursor == contentEnd && hasNewline {
+                    let after = NSMaxRange(paragraph)
+                    if after + 1 == raw.length, raw.character(at: after) == 10,
+                       MacBlankSeparator.collapsedHeight(original, row: after) != nil {
+                        rich.insert(NSAttributedString(string: "\n", attributes: typing), at: raw.length)
+                        selection = NSRange(location: raw.length, length: 0)
+                    } else {
+                        rich.insert(NSAttributedString(string: "\n\n", attributes: typing), at: after)
+                        selection = NSRange(location: after + 1, length: 0)
+                    }
+                } else if cursor == contentEnd {
+                    rich.insert(NSAttributedString(string: "\n\n", attributes: typing), at: cursor)
+                    selection = NSRange(location: cursor + 2, length: 0)
+                } else if cursor == paragraph.location {
+                    rich.insert(NSAttributedString(string: "\n\n", attributes: typing), at: paragraph.location)
+                    selection = NSRange(location: paragraph.location + 2, length: 0)
+                } else {
+                    rich.insert(NSAttributedString(string: "\n\n", attributes: typing), at: cursor)
+                    let splitRange = NSRange(location: paragraph.location, length: paragraph.length + 2)
+                    for key in [NSAttributedString.Key.macOriginal, .macSignature, .macParagraphID, .macParagraphSource, .macParagraphSignature] {
+                        rich.removeAttribute(key, range: splitRange)
+                    }
+                    selection = NSRange(location: cursor + 2, length: 0)
+                }
+                commit(rich, selection: selection, typing: typing, name: "Split paragraph")
+                return false
             }
             let line = raw.substring(with: paragraph).trimmingCharacters(in: .newlines)
             let rich = NSMutableAttributedString(attributedString: original)
@@ -4772,6 +4903,34 @@ struct MacRichEditor: NSViewRepresentable {
                 return false
             }
             let next = MacBlockPrefix(block)?.next ?? block
+            let isRootHeading = MacBlockPrefix(block)?.heading == true && MacBlockPrefix(block)?.depth == 0 && context == nil && !blankHead
+            if isRootHeading, ruleReturn == nil {
+                var plainTyping = typingAttributes(block: "")
+                plainTyping[.macLineEnding] = attrs[.macLineEnding] ?? "\n"
+                let contentEnd = hasNewline ? NSMaxRange(paragraph) - 1 : NSMaxRange(paragraph)
+                if cursor == contentEnd && hasNewline {
+                    let after = NSMaxRange(paragraph)
+                    let selection: NSRange
+                    if after + 1 == raw.length, raw.character(at: after) == 10,
+                       MacBlankSeparator.collapsedHeight(original, row: after) != nil {
+                        rich.insert(NSAttributedString(string: "\n", attributes: plainTyping), at: raw.length)
+                        selection = NSRange(location: raw.length, length: 0)
+                    } else {
+                        rich.insert(NSAttributedString(string: "\n\n", attributes: plainTyping), at: after)
+                        selection = NSRange(location: after + 1, length: 0)
+                    }
+                    commit(rich, selection: selection, typing: plainTyping, name: "Continue paragraph")
+                    return false
+                } else if cursor == contentEnd {
+                    var headingEnd = attrs
+                    for key in [NSAttributedString.Key.macOriginal, .macSignature, .macParagraphID, .macParagraphSource, .macParagraphSignature] { headingEnd.removeValue(forKey: key) }
+                    let inserted = NSMutableAttributedString(string: "\n", attributes: headingEnd)
+                    inserted.append(NSAttributedString(string: "\n", attributes: plainTyping))
+                    rich.insert(inserted, at: cursor)
+                    commit(rich, selection: NSRange(location: cursor + 2, length: 0), typing: plainTyping, name: "Continue paragraph")
+                    return false
+                }
+            }
             let delta = (MacBlockPrefix(next)?.listPadding ?? 0) - (MacBlockPrefix(block)?.listPadding ?? 0)
             var followingDescendants: [MacMarkdown.NativeListItem] = []
             if MacBlockPrefix(next)?.list == true, delta != 0 {
@@ -4826,7 +4985,13 @@ struct MacRichEditor: NSViewRepresentable {
             let emptyRuleBoundary = ruleReturn != nil && context?.continuation == true && cursor == paragraph.location
             if !emptyContinuation && !emptyRuleBoundary { replacement.append(NSAttributedString(string: "\n", attributes: attrs)) }
             let splitQuote = selectedReturn && MacBlockPrefix(block)?.list != true && MacBlockPrefix(block)?.heading != true
+            let splitHeading = isRootHeading && !emptyContinuation && !emptyRuleBoundary
             if splitQuote { replacement.append(NSAttributedString(string: "\n", attributes: attrs)) }
+            else if splitHeading {
+                var sep = typingAttributes(block: "")
+                sep[.macLineEnding] = attrs[.macLineEnding] ?? "\n"
+                replacement.append(NSAttributedString(string: "\n", attributes: sep))
+            }
             let nextParagraph = NSMutableAttributedString(attributedString: MacMarkdown.settingBlock(right, to: next, removingMarker: cursor == paragraph.location))
             nextParagraph.addAttribute(.macLineEnding, value: attrs[.macLineEnding] ?? "\n", range: NSRange(location: 0, length: nextParagraph.length))
             if MacBlockPrefix(next)?.list == true {
@@ -4864,7 +5029,7 @@ struct MacRichEditor: NSViewRepresentable {
             var typing = typingAttributes(block: next)
             typing[.macLineEnding] = attrs[.macLineEnding] ?? "\n"
             if nextParagraph.length > 0, let context = nextParagraph.attribute(.macListContext, at: 0, effectiveRange: nil) { typing[.macListContext] = context }
-            var selection = NSRange(location: paragraph.location + left.length + (emptyContinuation || emptyRuleBoundary ? 0 : 1) + (splitQuote ? 1 : 0) + (MacMarkdown.displayPrefix(next) as NSString).length, length: 0)
+            var selection = NSRange(location: paragraph.location + left.length + (emptyContinuation || emptyRuleBoundary ? 0 : 1) + (splitQuote || splitHeading ? 1 : 0) + (MacMarkdown.displayPrefix(next) as NSString).length, length: 0)
             if let target = ruleReturnChild {
                 let minimum = paragraph.location + replacement.length
                 var receiver: (NSRange, MacListContext)?
@@ -5295,6 +5460,7 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
         // Fill the gap now, so no later pass re-lays it with scrolling enabled.
         manager.ensureLayout(forCharacterRange: row)
     }
+    func clearOpenSeparator() { setOpenSeparator(nil) }
     private func setOpenSeparator(_ value: Int?) {
         guard value != openSeparator else { return }
         let old = openSeparator; openSeparator = value
@@ -5307,15 +5473,29 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
     override func didChangeText() {
         super.didChangeText()
         guard isRichText else { return }
-        // A separator depends on the row above it. Rows after the edit
-        // may have gained or lost that content without being edited.
+        // A separator depends on the rows around it. Blank rows before and
+        // after the edit may have gained or lost neighbouring content.
         let raw = string as NSString
-        var next = NSMaxRange(raw.paragraphRange(for: NSRange(location: min(selectedRange().location, raw.length), length: 0)))
-        for _ in 0..<2 where next < raw.length {
-            invalidateRow(next)
-            next = NSMaxRange(raw.paragraphRange(for: NSRange(location: next, length: 0)))
+        guard raw.length > 0 else { setOpenSeparator(nil); return }
+        let current = raw.paragraphRange(for: NSRange(location: min(selectedRange().location, raw.length), length: 0))
+        var previous = current.location
+        for _ in 0..<2 where previous > 0 {
+            let row = raw.paragraphRange(for: NSRange(location: previous - 1, length: 0))
+            if row.length == 1, raw.character(at: row.location) == 10 { invalidateRow(row.location) }
+            previous = row.location
         }
-        setOpenSeparator(blankCaretRow())
+        var next = NSMaxRange(current)
+        for _ in 0..<2 where next < raw.length {
+            let row = raw.paragraphRange(for: NSRange(location: next, length: 0))
+            if row.length == 1, raw.character(at: row.location) == 10 { invalidateRow(row.location) }
+            next = NSMaxRange(row)
+        }
+        if let blank = blankCaretRow(), let text = textStorage,
+           MacBlankSeparator.collapsedHeight(text, row: blank) != nil {
+            setOpenSeparator(blank)
+        } else {
+            setOpenSeparator(nil)
+        }
     }
     func layoutManager(_ layoutManager: NSLayoutManager, shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>, lineFragmentUsedRect: UnsafeMutablePointer<NSRect>, baselineOffset: UnsafeMutablePointer<CGFloat>, in textContainer: NSTextContainer, forGlyphRange glyphRange: NSRange) -> Bool {
         guard isRichText, glyphRange.length > 0, let text = layoutManager.textStorage else { return false }
@@ -5660,6 +5840,7 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
     }
     var handleTableKey: ((Bool) -> Bool)?
     var handleCodeExit: (() -> Bool)?
+    var handleSoftReturn: (() -> Bool)?
     var handleLinkKey: ((UInt16) -> Bool)?
     override func keyDown(with event: NSEvent) {
         if let drag = imageDrag { imageDrag = nil; drag.finish(nil); needsDisplay = true; if event.keyCode == 53 { return } }
@@ -5668,6 +5849,9 @@ private final class MacEditorTextView: NSTextView, NSLayoutManagerDelegate {
         if !hasMarkedText(), event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty, handleLinkKey?(event.keyCode) == true { return }
         if event.keyCode == 48, !event.modifierFlags.contains(.command), handleTableKey?(event.modifierFlags.contains(.shift)) == true { return }
         if event.keyCode == 36, event.modifierFlags.contains(.command), handleCodeExit?() == true { return }
+        if (event.keyCode == 36 || event.keyCode == 76), !hasMarkedText(),
+           event.modifierFlags.intersection([.command, .control, .option, .shift]) == [.shift],
+           handleSoftReturn?() == true { return }
         super.keyDown(with: event)
     }
     var toggleChecklist: ((Int) -> Void)?
