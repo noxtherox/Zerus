@@ -40,14 +40,30 @@ final class MacBlankSeparatorTests: XCTestCase {
         XCTAssertEqual(MacMarkdown.markdown(rich), story)
     }
 
-    func testOnlyTheFirstOfSeveralBlankLinesCollapses() {
-        let source = "Alpha\n\n\n\nBeta\n"
-        let rich = MacMarkdown.render(source), blanks = blankRows(rich)
-        XCTAssertEqual(blanks.count, 3)
-        XCTAssertNotNil(MacBlankSeparator.collapsedHeight(rich, row: blanks[0]))
-        XCTAssertNil(MacBlankSeparator.collapsedHeight(rich, row: blanks[1]), "Deliberate extra space stays visible")
-        XCTAssertNil(MacBlankSeparator.collapsedHeight(rich, row: blanks[2]))
-        XCTAssertEqual(MacMarkdown.markdown(rich), source)
+    func testOuterBlankLinesCollapseWhileInnerEmptyParagraphsStayVisible() {
+        let two = "Alpha\n\n\nBeta\n"
+        let twoRich = MacMarkdown.render(two), twoBlanks = blankRows(twoRich)
+        XCTAssertEqual(twoBlanks.count, 2)
+        XCTAssertNotNil(MacBlankSeparator.collapsedHeight(twoRich, row: twoBlanks[0]))
+        XCTAssertNil(MacBlankSeparator.collapsedHeight(twoRich, row: twoBlanks[1]), "A deliberate extra blank line stays visible")
+        XCTAssertEqual(MacMarkdown.markdown(twoRich), two)
+
+        let three = "Alpha\n\n\n\nBeta\n"
+        let threeRich = MacMarkdown.render(three), threeBlanks = blankRows(threeRich)
+        XCTAssertEqual(threeBlanks.count, 3)
+        XCTAssertNotNil(MacBlankSeparator.collapsedHeight(threeRich, row: threeBlanks[0]), "Leading separator after Alpha collapses")
+        XCTAssertNil(MacBlankSeparator.collapsedHeight(threeRich, row: threeBlanks[1]), "Inner empty paragraph stays full height")
+        XCTAssertNotNil(MacBlankSeparator.collapsedHeight(threeRich, row: threeBlanks[2]), "Trailing separator before Beta collapses")
+        XCTAssertEqual(MacMarkdown.markdown(threeRich), three)
+
+        let four = "Alpha\n\n\n\n\nBeta\n"
+        let fourRich = MacMarkdown.render(four), fourBlanks = blankRows(fourRich)
+        XCTAssertEqual(fourBlanks.count, 4)
+        XCTAssertNotNil(MacBlankSeparator.collapsedHeight(fourRich, row: fourBlanks[0]))
+        XCTAssertNil(MacBlankSeparator.collapsedHeight(fourRich, row: fourBlanks[1]))
+        XCTAssertNil(MacBlankSeparator.collapsedHeight(fourRich, row: fourBlanks[2]))
+        XCTAssertNotNil(MacBlankSeparator.collapsedHeight(fourRich, row: fourBlanks[3]))
+        XCTAssertEqual(MacMarkdown.markdown(fourRich), four)
     }
 
     func testSoftLinesAndLooseListsKeepTheirLayout() {
@@ -128,6 +144,7 @@ final class MacBlankSeparatorTests: XCTestCase {
             let chars: String, code: UInt16, flags: NSEvent.ModifierFlags
             switch character {
             case "⏎": chars = "\r"; code = 36; flags = []
+            case "↵": chars = "\r"; code = 36; flags = [.shift]
             case "↓": chars = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!)); code = 125; flags = [.numericPad, .function]
             case "↑": chars = String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)); code = 126; flags = [.numericPad, .function]
             case "⌫": chars = "\u{7f}"; code = 51; flags = []
@@ -213,29 +230,52 @@ final class MacBlankSeparatorTests: XCTestCase {
         }
     }
 
-    func testReturnTwiceThenTypingNeverMovesTheLineBeingWritten() throws {
-        let source = "# Title\n\nFirst\n\nLast\n"
+    func testReturnCreatesAMarkdownParagraphWithoutDoubleJumpOrReflow() throws {
+        let source = "# Title\n\nFirst\n\n## Inspector\n"
         try withEditor(source) { view, coordinator, window in
             let normal = fragment(view, at: location(of: "First", in: view)).height
-            let last = fragment(view, at: location(of: "Last", in: view)).minY
+            let inspectorBefore = fragment(view, at: location(of: "Inspector", in: view)).minY
+            let separatorBefore = fragment(view, at: location(of: "Inspector", in: view) - 1).height
+            XCTAssertLessThan(separatorBefore, normal / 2)
+
             view.setSelectedRange(NSRange(location: NSMaxRange((view.string as NSString).range(of: "First")), length: 0))
             press(view, window, "⏎")
-            let opened = view.selectedRange().location
-            XCTAssertEqual(fragment(view, at: opened).height, normal, accuracy: 0.5, "The new line keeps its full height while the caret is on it")
+            let caret = view.selectedRange().location
+            let newLineY = fragment(view, at: caret).minY
+            let inspectorAfterReturn = fragment(view, at: location(of: "Inspector", in: view)).minY
+            // Leading and trailing separators both stay collapsed; Inspector moves
+            // down by exactly one new paragraph row plus one collapsed separator.
+            XCTAssertEqual(fragment(view, at: caret).height, normal, accuracy: 0.5)
+            XCTAssertEqual(fragment(view, at: caret - 1).height, separatorBefore, accuracy: 0.5, "Leading separator collapses immediately")
+            XCTAssertEqual(fragment(view, at: caret + 1).height, separatorBefore, accuracy: 0.5, "Existing separator before Inspector stays collapsed")
+            XCTAssertEqual(inspectorAfterReturn - inspectorBefore, normal + separatorBefore, accuracy: 0.5, "No double-line jump on Return")
+
+            // Arrow navigation away and back must not reflow the layout.
+            press(view, window, "↓")
+            XCTAssertEqual(view.selectedRange().location, location(of: "Inspector", in: view), "Down skips the collapsed trailing separator")
+            XCTAssertEqual(fragment(view, at: location(of: "Inspector", in: view)).minY, inspectorAfterReturn, accuracy: 0.5, "Leaving the empty paragraph must not snap Inspector")
+            press(view, window, "↑")
+            XCTAssertEqual(view.selectedRange().location, caret, "Up returns cleanly to the empty paragraph")
+            XCTAssertEqual(fragment(view, at: location(of: "Inspector", in: view)).minY, inspectorAfterReturn, accuracy: 0.5)
+
+            // Backspace once on the empty paragraph restores the original note and layout.
+            press(view, window, "⌫")
+            XCTAssertEqual(coordinator.lastMarkdown, source, "One Backspace removes the new paragraph without eating the original separator")
+            XCTAssertEqual(fragment(view, at: location(of: "Inspector", in: view)).minY, inspectorBefore, accuracy: 0.5)
+
+            // Return again and type a new paragraph without moving a single pixel.
             press(view, window, "⏎")
-            XCTAssertLessThan(fragment(view, at: opened).height, normal / 2, "The first blank line becomes spacing once the caret moves on")
-            let caret = view.selectedRange().location, line = fragment(view, at: caret).minY
+            let writeAt = view.selectedRange().location
+            XCTAssertEqual(fragment(view, at: writeAt).minY, newLineY, accuracy: 0.5)
             for character in "Second" {
                 press(view, window, String(character))
-                XCTAssertEqual(fragment(view, at: caret).minY, line, accuracy: 0.5, "The line being written stays still")
+                XCTAssertEqual(fragment(view, at: writeAt).minY, newLineY, accuracy: 0.5, "The line being written stays still")
+                XCTAssertEqual(fragment(view, at: location(of: "Inspector", in: view)).minY, inspectorAfterReturn, accuracy: 0.5, "Following heading stays still while typing")
             }
-            XCTAssertEqual(coordinator.lastMarkdown, "# Title\n\nFirst\n\nSecond\n\nLast\n")
-            // The old separator below now follows content again and is spacing.
-            let below = location(of: "Last", in: view) - 1
+            XCTAssertEqual(coordinator.lastMarkdown, "# Title\n\nFirst\n\nSecond\n\n## Inspector\n")
+            let below = location(of: "Inspector", in: view) - 1
             XCTAssertNotNil(MacBlankSeparator.collapsedHeight(view.attributedString(), row: below))
             XCTAssertLessThan(fragment(view, at: below).height, normal / 2)
-            // Only the new line and one separator were added above "Last".
-            XCTAssertEqual(fragment(view, at: location(of: "Last", in: view)).minY - last, fragment(view, at: caret).height + fragment(view, at: below).height, accuracy: 0.5)
             for _ in 0..<12 where coordinator.lastMarkdown != source { coordinator.action("undo") }
             XCTAssertEqual(coordinator.lastMarkdown, source)
             let rich = view.attributedString()
@@ -250,7 +290,7 @@ final class MacBlankSeparatorTests: XCTestCase {
     func testWritingAStoryByHandAtTheEndOfANote() throws {
         try withEditor("# Title\n") { view, coordinator, window in
             view.setSelectedRange(NSRange(location: NSMaxRange((view.string as NSString).range(of: "Title")), length: 0))
-            let typed = "⏎⏎Problem text.⏎⏎# Acceptance Criteria⏎⏎- First⏎Second⏎"
+            let typed = "⏎Problem text.⏎# Acceptance Criteria⏎- First⏎Second⏎"
             for key in typed {
                 let caret = view.selectedRange().location, before = fragment(view, at: caret).minY
                 press(view, window, String(key))
@@ -261,18 +301,40 @@ final class MacBlankSeparatorTests: XCTestCase {
             XCTAssertEqual(coordinator.lastMarkdown, "# Title\n\nProblem text.\n\n# Acceptance Criteria\n\n- First\n- Second\n- \n")
             let rich = view.attributedString()
             let separators = blankRows(rich).filter { MacBlankSeparator.collapsedHeight(rich, row: $0) != nil }
-            XCTAssertEqual(separators.count, 3, "Each blank line typed between blocks is drawn as spacing")
+            XCTAssertEqual(separators.count, 3, "Each blank line between blocks is drawn as spacing")
             for row in separators { XCTAssertLessThan(fragment(view, at: row).height, 16) }
         }
     }
 
-    func testSingleReturnKeepsOrdinaryLines() throws {
-        try withEditor("Alpha\n") { view, coordinator, window in
+    func testShiftReturnInsertsSoftNewlineAcrossBlocksAndKeepsSourceModeLiteral() throws {
+        try withEditor("Alpha\n\n## Inspector\n") { view, coordinator, window in
+            let inspectorBefore = fragment(view, at: location(of: "Inspector", in: view)).minY
+            let sepBefore = fragment(view, at: location(of: "Inspector", in: view) - 1).height
             view.setSelectedRange(NSRange(location: 5, length: 0))
-            press(view, window, "⏎Beta⏎Gamma")
-            let alpha = fragment(view, at: 0), beta = fragment(view, at: location(of: "Beta", in: view))
-            XCTAssertEqual(beta.minY, alpha.maxY, accuracy: 0.5, "Lines without a blank line between them are unchanged")
-            XCTAssertEqual(coordinator.lastMarkdown, "Alpha\nBeta\nGamma\n")
+            press(view, window, "↵Beta")
+            XCTAssertEqual(coordinator.lastMarkdown, "Alpha  \nBeta\n\n## Inspector\n")
+            XCTAssertEqual(fragment(view, at: location(of: "Inspector", in: view) - 1).height, sepBefore, accuracy: 0.5, "Soft newline keeps the separator below collapsed")
+            XCTAssertLessThan(fragment(view, at: location(of: "Inspector", in: view)).minY - inspectorBefore, 30, "Soft newline adds only one wrapped line, not a paragraph gap")
+            // Backspacing the soft newline returns cleanly.
+            for _ in 0..<5 { press(view, window, "⌫") }
+            XCTAssertEqual(coordinator.lastMarkdown, "Alpha\n\n## Inspector\n")
+            XCTAssertEqual(fragment(view, at: location(of: "Inspector", in: view)).minY, inspectorBefore, accuracy: 0.5)
+        }
+        try withEditor("- First\n") { view, coordinator, window in
+            view.setSelectedRange(NSRange(location: NSMaxRange((view.string as NSString).range(of: "First")), length: 0))
+            press(view, window, "↵more")
+            XCTAssertEqual(coordinator.lastMarkdown, "- First  \n  more\n")
+        }
+        try withEditor("> First\n") { view, coordinator, window in
+            view.setSelectedRange(NSRange(location: NSMaxRange((view.string as NSString).range(of: "First")), length: 0))
+            press(view, window, "↵more")
+            XCTAssertEqual(coordinator.lastMarkdown, "> First  \n> more\n")
+        }
+        try withEditor("Alpha\n", source: true) { view, coordinator, window in
+            view.setSelectedRange(NSRange(location: 5, length: 0))
+            press(view, window, "↵Beta")
+            XCTAssertEqual(coordinator.lastMarkdown, "Alpha\nBeta\n", "Source mode keeps Shift+Return as a plain newline")
+            XCTAssertFalse(view.string.contains("\u{2028}"))
         }
     }
 
@@ -280,7 +342,7 @@ final class MacBlankSeparatorTests: XCTestCase {
         try withEditor("First\n\nLast\n") { view, coordinator, window in
             let normal = fragment(view, at: 0).height
             view.setSelectedRange(NSRange(location: 5, length: 0))
-            press(view, window, "⏎⏎⏎X")
+            press(view, window, "⏎⏎X")
             let raw = view.string as NSString
             XCTAssertEqual(coordinator.lastMarkdown, "First\n\n\nX\n\nLast\n")
             XCTAssertLessThan(fragment(view, at: 6).height, normal / 2, "The first blank line is spacing")
@@ -338,20 +400,33 @@ final class MacBlankSeparatorTests: XCTestCase {
         }
     }
 
-    func testLeavingANewBlankLineTurnsItIntoSpacing() throws {
-        try withEditor("First\nLast\n") { view, coordinator, window in
+    func testMidParagraphReturnAndBackspaceAreSymmetrical() throws {
+        try withEditor("FirstSecond\n") { view, coordinator, window in
             let normal = fragment(view, at: 0).height
             view.setSelectedRange(NSRange(location: 5, length: 0))
             press(view, window, "⏎")
-            let blank = view.selectedRange().location
-            XCTAssertEqual(fragment(view, at: blank).height, normal, accuracy: 0.5)
-            view.setSelectedRange(NSRange(location: 0, length: 0))
-            XCTAssertLessThan(fragment(view, at: blank).height, normal / 2)
-            XCTAssertEqual(coordinator.lastMarkdown, "First\n\nLast\n")
-            // Backspace at the start of the next paragraph removes the separator.
+            XCTAssertEqual(coordinator.lastMarkdown, "First\n\nSecond\n")
+            XCTAssertLessThan(fragment(view, at: 6).height, normal / 2, "The separator between split paragraphs collapses immediately")
+            press(view, window, "⌫")
+            XCTAssertEqual(coordinator.lastMarkdown, "FirstSecond\n", "Backspace at the start of the second paragraph merges them back in one step")
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 5, length: 0))
+            coordinator.action("undo")
+            XCTAssertEqual(coordinator.lastMarkdown, "First\n\nSecond\n")
+            coordinator.action("undo")
+            XCTAssertEqual(coordinator.lastMarkdown, "FirstSecond\n")
+        }
+        try withEditor("First\n\nLast\n") { view, coordinator, window in
+            view.setSelectedRange(NSRange(location: 5, length: 0))
+            press(view, window, "⏎⏎")
+            XCTAssertEqual(coordinator.lastMarkdown, "First\n\n\n\n\nLast\n")
+            // Backspacing at the start of Last removes one visible empty paragraph at a time.
             view.setSelectedRange(NSRange(location: location(of: "Last", in: view), length: 0))
             press(view, window, "⌫")
-            XCTAssertEqual(coordinator.lastMarkdown, "First\nLast\n")
+            XCTAssertEqual(coordinator.lastMarkdown, "First\n\n\n\nLast\n")
+            press(view, window, "⌫")
+            XCTAssertEqual(coordinator.lastMarkdown, "First\n\nLast\n")
+            press(view, window, "⌫")
+            XCTAssertEqual(coordinator.lastMarkdown, "FirstLast\n")
         }
     }
 
